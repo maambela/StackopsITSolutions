@@ -4,6 +4,7 @@ const { buildDashboardIntelligenceContexts } = require('./intelligence/dashboard
 const { buildRiskEngine } = require('./intelligence/risk-engine');
 const { DateTime } = require('luxon');
 const { buildCompactIntelligenceContext, sizeBytes } = require('./intelligence/compact-context-builder');
+const { reportingTask } = require('./intelligence/reporting-policy');
 const { hydrateTenantSnapshot, canonicalEvidenceSql, logicalContextBytesSql } = require('./intelligence/tenant-snapshot-storage');
 const { connectionUnusable, createSqlPayloadDiagnostics, markSnapshotFailure, sourceEvidenceCounts, sqlPayloadErrorMessage } =
     require('./intelligence/sql-payload-diagnostics');
@@ -1368,15 +1369,15 @@ ${JSON.stringify(context)}`;
     }
 
     return {
-        buildTenantAIContext,
-        buildCompactContext,
+        buildTenantAIContext: reportingTask(buildTenantAIContext),
+        buildCompactContext: reportingTask(buildCompactContext),
         getCompactContext,
-        createSnapshot,
-        createSnapshotFromBuiltContext,
-        bootstrap,
-        bootstrapAvailableTenants,
-        analyseSnapshot,
-        runPeriodIntelligence,
+        createSnapshot: reportingTask(createSnapshot),
+        createSnapshotFromBuiltContext: reportingTask(createSnapshotFromBuiltContext),
+        bootstrap: reportingTask(bootstrap),
+        bootstrapAvailableTenants: reportingTask(bootstrapAvailableTenants, true),
+        analyseSnapshot: reportingTask(analyseSnapshot),
+        runPeriodIntelligence: reportingTask(runPeriodIntelligence),
         getIntelligencePeriods,
         getLatest,
         getPowerBIData,

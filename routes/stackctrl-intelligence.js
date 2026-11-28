@@ -1,4 +1,5 @@
 const express = require('express');
+const { requireReporting } = require('../services/intelligence/reporting-policy');
 
 function createStackCTRLIntelligenceRouter({
     authenticateToken,
@@ -9,6 +10,7 @@ function createStackCTRLIntelligenceRouter({
 }) {
     const router = express.Router();
     router.use(authenticateToken);
+    router.use((req, res, next) => req.method === 'POST' ? requireReporting(req, res, next) : next());
 
     async function resolveCompany(req) {
         const requestedValue = req.body?.companyId || req.query?.companyId;
@@ -46,6 +48,9 @@ function createStackCTRLIntelligenceRouter({
     }
 
     function sendError(res, error, label) {
+        if (error.code === 'INTELLIGENCE_REPORTING_SUSPENDED') {
+            return res.status(409).json({ success: false, code: error.code, message: error.message });
+        }
         const status = error.statusCode ||
             (/not found/i.test(error.message) ? 404 :
                 /required|unsupported|valid company/i.test(error.message) ? 400 :

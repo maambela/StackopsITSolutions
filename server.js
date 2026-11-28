@@ -48,6 +48,8 @@ const {
 const { getCloudflareNetworkSecuritySummary } = require('./services/cloudflare');
 const { createAzureOpenAIService } = require('./services/azure-openai');
 const { createStackCTRLIntelligenceService } = require('./services/stackctrl-intelligence');
+const { reportingEnabled, reportingAllowed, requireReporting, assertReportingAllowed, runReporting, drainReporting } =
+    require('./services/intelligence/reporting-policy');
 const { createSqlPayloadDiagnostics, onSqlPayloadConnection, sqlPayloadErrorMessage } = require('./services/intelligence/sql-payload-diagnostics');
 const { createStackCTRLIntelligenceScheduler, DEFAULT_OUTPUT_TYPES } = require('./services/intelligence/scheduler');
 const { buildSavedIdentityDashboard } = require('./services/intelligence/identity-dashboard-source');
@@ -3061,12 +3063,13 @@ setTimeout(() => {
     });
 }, 8000);
 
-setInterval(runSunbirdReportAutomation, 60 * 60 * 1000);
-setTimeout(() => {
-    runSunbirdReportAutomation().catch(error => {
+function runSunbirdReportingTick() {
+    return runReporting(runSunbirdReportAutomation, true).catch(error => {
         console.error('[Reports Automation] Startup run failed:', error.message);
     });
-}, 30000);
+}
+const sunbirdReportInterval = reportingEnabled() ? setInterval(runSunbirdReportingTick, 60 * 60 * 1000) : null;
+const sunbirdReportStartup = reportingEnabled() ? setTimeout(runSunbirdReportingTick, 30000) : null;
 
 // --- END INVOICE AUTOMATION ---
 
@@ -3397,6 +3400,7 @@ async function writeSunbirdReportLog({
     metadata = null,
     actorUserId = null
 }) {
+    if (!reportingAllowed()) return;
     const entry = {
         companyId,
         reportId,
@@ -5082,6 +5086,7 @@ async function loadSunbirdLatestDailyReportSummary(companyId, before) {
     };
 }
 async function saveSunbirdReport(companyId, reportType, periodStart, periodEnd, generatedByUserId = null, includeAi = false, { enterpriseRunId = null, publishCurrent = false } = {}) {
+    assertReportingAllowed();
     await writeSunbirdReportLog({
         companyId,
         eventType: `${reportType}_report_generation_started`,
@@ -5203,6 +5208,7 @@ async function notifySunbirdHourlyAutomation({ companyId, report = null, run = {
     return { recipients, pdfBytes: pdf?.length || 0 };
 }
 async function finalizeSunbirdHourlyAutomation({ companyId, run = {}, now = new Date() } = {}) {
+    assertReportingAllowed();
     const status = String(run.status || 'failed').toLowerCase();
     const success = ['completed', 'completed_with_warnings'].includes(status);
     const state = { runId: run.runId || null, snapshotId: run.snapshotId || null, reportId: null };
@@ -5236,6 +5242,7 @@ async function finalizeSunbirdHourlyAutomation({ companyId, run = {}, now = new 
     }
 }
 async function finalizeSunbirdDailyAutomation({ companyId, run = {}, now = new Date(), pipelineExecutionId = null } = {}) {
+    assertReportingAllowed();
     const status = String(run.status || 'failed').toLowerCase();
     if (!run.runId || !['completed', 'completed_with_warnings'].includes(status)) {
         throw new Error(`Enterprise Deep Analysis did not complete successfully (status: ${status}).`);
@@ -7162,7 +7169,10 @@ async function getReportContext(req, res) {
         res.status(403).json({ success: false, message: 'Sunbird reports are not available for this account' });
         return null;
     }
-    const settings = await ensureSunbirdReportSettings(context.companyId, null);
+    const settings = req.method !== 'GET' || reportingAllowed()
+        ? await ensureSunbirdReportSettings(context.companyId, null)
+        : (await readSunbirdReportRows('Saved report settings',
+            'SELECT * FROM SunbirdReportSettings WHERE CompanyID = ? LIMIT 1', [context.companyId]))[0] || {};
     return { context, settings };
 }
 
@@ -7176,18 +7186,19 @@ app.get('/api/sunbird/reports', authenticateToken, async (req, res) => {
             return;
         }
         const { context, settings } = reportContext;
-        await ensureSunbirdReportsPublicationSchema();
+        if (reportingAllowed()) await ensureSunbirdReportsPublicationSchema();
         operation.step('report_context_resolved', { companyId: context.companyId });
         const range = getReportRange(req.query, settings.ActiveSince);
         const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 12));
         // Reconcile a real completed pipeline only when this tenant has no current
         // published daily report. This restores pre-publication runs without fabricating data.
-        try {
-            const [currentRows] = await pool.query(
-                `SELECT ID FROM SunbirdReports WHERE CompanyID = ? AND ReportType = 'daily' AND IsCurrent = 1 LIMIT 1`,
-                [context.companyId]
-            );
-            if (!currentRows.length && typeof enterpriseIntelligenceService?.publishCompletedRun === 'function') {
+        if (reportingAllowed()) {
+            await runReporting(async () => {
+                const [currentRows] = await pool.query(
+                    `SELECT ID FROM SunbirdReports WHERE CompanyID = ? AND ReportType = 'daily' AND IsCurrent = 1 LIMIT 1`,
+                    [context.companyId]
+                );
+                if (currentRows.length || typeof enterpriseIntelligenceService?.publishCompletedRun !== 'function') return;
                 const [completedRuns] = await pool.query(
                     `SELECT ID, SnapshotID FROM StackCTRLEnterpriseReportRuns
                      WHERE CompanyID = ? AND SnapshotID IS NOT NULL
@@ -7206,10 +7217,10 @@ app.get('/api/sunbird/reports', authenticateToken, async (req, res) => {
                         reportId: publication.reportId || null
                     });
                 }
-            }
-        } catch (reconciliationError) {
-            console.error('[Reports] Completed pipeline reconciliation failed:', reconciliationError.message);
-            operation.step('completed_pipeline_report_reconciliation_failed', { error: reconciliationError.message });
+            }, true).catch(reconciliationError => {
+                console.error('[Reports] Completed pipeline reconciliation failed:', reconciliationError.message);
+                operation.step('completed_pipeline_report_reconciliation_failed', { error: reconciliationError.message });
+            });
         }
         // Load independent saved-data panels in parallel. Each read has its own SQL
         // and application deadline and returns an empty list on failure, so a slow
@@ -7461,7 +7472,7 @@ app.get('/api/sunbird/reports/live-evidence', authenticateToken, async (req, res
         res.status(500).json({ success: false, message: 'Live evidence could not be loaded.' });
     }
 });
-app.post('/api/sunbird/reports/generate', authenticateToken, async (req, res) => {
+app.post('/api/sunbird/reports/generate', authenticateToken, requireReporting, (req, res) => runReporting(async () => {
     const operation = beginSunbirdOperation(req, 'report_generate');
     try {
         const reportContext = await getReportContext(req, res);
@@ -7508,7 +7519,7 @@ app.post('/api/sunbird/reports/generate', authenticateToken, async (req, res) =>
         console.error('[Reports] Generate error:', error);
         res.status(500).json({ success: false, message: error.message });
     }
-});
+}));
 
 app.get('/api/sunbird/reports/:id/pdf', authenticateToken, async (req, res) => {
     const startTime = Date.now();
@@ -18281,7 +18292,7 @@ const enterpriseIntelligenceService = createEnterpriseIntelligenceService({
 });
 const stackCTRLIntelligenceAutomation = createStackCTRLServerAutomation({
     schedulerService: stackCTRLIntelligenceScheduler,
-    enabled: !['false', '0', 'no'].includes(String(process.env.STACKCTRL_SERVER_AUTOMATION_ENABLED || 'true').toLowerCase()),
+    enabled: reportingEnabled() && !['false', '0', 'no'].includes(String(process.env.STACKCTRL_SERVER_AUTOMATION_ENABLED || 'true').toLowerCase()),
     intervalMs: process.env.STACKCTRL_SERVER_AUTOMATION_INTERVAL_MS,
     startupDelayMs: process.env.STACKCTRL_SERVER_AUTOMATION_STARTUP_DELAY_MS
 });
@@ -18290,7 +18301,7 @@ const enterpriseDailyIntelligenceScheduler = {
 };
 const enterpriseIntelligenceAutomation = createStackCTRLServerAutomation({
     schedulerService: enterpriseDailyIntelligenceScheduler,
-    enabled: ['true', '1', 'yes'].includes(String(process.env.ENTERPRISE_AI_AUTOMATION_ENABLED || 'false').toLowerCase()),
+    enabled: reportingEnabled() && ['true', '1', 'yes'].includes(String(process.env.ENTERPRISE_AI_AUTOMATION_ENABLED || 'false').toLowerCase()),
     intervalMs: process.env.ENTERPRISE_AI_AUTOMATION_INTERVAL_MS || (15 * 60 * 1000),
     startupDelayMs: process.env.ENTERPRISE_AI_AUTOMATION_STARTUP_DELAY_MS || (60 * 1000)
 });
@@ -18430,11 +18441,11 @@ app.get('/admin/intelligence', (_req, res) => {
 });
 
 // We freeze currently stored tenant data after deployment so the intelligence history starts immediately.
-setTimeout(() => {
+const intelligenceBootstrapTimer = reportingEnabled() ? setTimeout(() => {
     stackCTRLIntelligenceService.bootstrapAvailableTenants().catch(error => {
         console.error('[StackCTRL Intelligence] Deployment bootstrap failed:', error.message);
     });
-}, 15000);
+}, 15000) : null;
 
 // ============================================
 // SYSTEM PROMPT
@@ -19525,6 +19536,7 @@ if (require.main === module) {
     stackCTRLIntelligenceAutomation.start();
     // Enterprise reporting runs separately because domain batches may take much longer than compact intelligence.
     enterpriseIntelligenceAutomation.start();
+    if (!reportingEnabled()) logRuntimeOperation('intelligence_reporting_suspended');
     const memUsage = process.memoryUsage();
     console.log(`\n${'='.repeat(60)}`);
     console.log(`✅ Server running on port ${PORT}`);
@@ -19555,7 +19567,10 @@ if (require.main === module) {
     operationsEvidenceAutomation.stop();
     stackCTRLIntelligenceAutomation.stop();
     enterpriseIntelligenceAutomation.stop();
-    server.close(() => process.exit(0));
+    clearInterval(sunbirdReportInterval);
+    clearTimeout(sunbirdReportStartup);
+    clearTimeout(intelligenceBootstrapTimer);
+    Promise.allSettled([drainReporting(), new Promise(resolve => server.close(resolve))]).then(() => process.exit(0));
     setTimeout(() => process.exit(1), 10000).unref();
     }
 

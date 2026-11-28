@@ -1,4 +1,5 @@
 const { logicalContextBytesSql } = require('./intelligence/tenant-snapshot-storage');
+const { reportingEnabled, reportingTask } = require('./intelligence/reporting-policy');
 
 function parseJson(value, fallback = null) {
     if (value == null) return fallback;
@@ -112,6 +113,7 @@ function createAdminIntelligenceService({
         ]);
         return {
             azure,
+            reportingEnabled: reportingEnabled(),
             latestSuccessfulRun: normalizeRow(latestCompleted[0][0]),
             latestFailedRun: normalizeRow(latestFailed[0][0]),
             latestRun: normalizeRow(latestRun[0][0]),
@@ -435,11 +437,11 @@ function createAdminIntelligenceService({
         getSystemStatus,
         getTenants,
         getTenant,
-        createSnapshot,
-        buildCompactContext,
-        runAnalysis,
-        runFullTest,
-        runPeriod
+        createSnapshot: reportingTask(createSnapshot),
+        buildCompactContext: reportingTask(buildCompactContext),
+        runAnalysis: reportingTask(runAnalysis),
+        runFullTest: reportingTask(runFullTest),
+        runPeriod: reportingTask(runPeriod)
     };
 }
 

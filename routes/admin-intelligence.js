@@ -1,5 +1,6 @@
 const express = require('express');
 const { snapshotFailureCode, withSnapshotSqlRequest } = require('../services/intelligence/sql-payload-diagnostics');
+const { requireReporting } = require('../services/intelligence/reporting-policy');
 
 const snapshotFailureMessages = {
     SNAPSHOT_SQL_PAYLOAD_TOO_LARGE: 'Snapshot data exceeds the database packet limit. The previous snapshot remains available.',
@@ -21,8 +22,12 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
         }
         next();
     });
+    router.use((req, res, next) => req.method === 'POST' ? requireReporting(req, res, next) : next());
 
     function sendError(res, error, label) {
+        if (error.code === 'INTELLIGENCE_REPORTING_SUSPENDED') {
+            return res.status(409).json({ success: false, code: error.code, message: error.message });
+        }
         console.error(`[StackCTRL Admin Intelligence] ${label}:`, error.message);
         const rateLimited = error?.enterpriseStatus === 'failed_rate_limited' || error?.azureMetadata?.rateLimited;
         const retryAfterMs = Number(error?.azureMetadata?.retryAfterMs || error?.azureMetadata?.lastRetryDelayMs || 0) || null;
@@ -85,6 +90,7 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
             const result = await adminIntelligenceService.createSnapshot(companyId, req.user);
             res.status(201).json({ success: true, ...result });
         } catch (error) {
+            if (error.code === 'INTELLIGENCE_REPORTING_SUSPENDED') return sendError(res, error, 'Snapshot creation');
             const code = snapshotFailureCode(error);
             res.status(500).json({ success: false, code, message: snapshotFailureMessages[code], requestId });
         }

@@ -1,4 +1,5 @@
 const { DateTime } = require('luxon');
+const { reportingTask } = require('./intelligence/reporting-policy');
 const { buildDashboardIntelligenceContext } = require('./intelligence/dashboard-context');
 const { getExplicitSecurityIocs } = require('./intelligence/security-ioc');
 const { hydrateTenantSnapshot, canonicalEvidenceSql } = require('./intelligence/tenant-snapshot-storage');
@@ -10093,12 +10094,12 @@ Return exactly these top-level fields:
         domains: ENTERPRISE_DOMAINS.map(domain => ({ ...domain, ...enterpriseDomainDescriptor(domain) })),
         buildDomainPackage,
         buildDomainBatchPackage,
-        runEnterpriseReport,
-        runEnterpriseSynthesis,
-        publishCompletedRun,
-        runRollupReport,
-        runScheduledTick,
-        runDailyAutomationTick,
+        runEnterpriseReport: reportingTask(runEnterpriseReport),
+        runEnterpriseSynthesis: reportingTask(runEnterpriseSynthesis),
+        publishCompletedRun: reportingTask(publishCompletedRun),
+        runRollupReport: reportingTask(runRollupReport),
+        runScheduledTick: reportingTask(runScheduledTick, true),
+        runDailyAutomationTick: reportingTask(runDailyAutomationTick, true),
         getAdminData,
         getAdminProgress,
         getAdminDomainDetail,

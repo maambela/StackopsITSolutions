@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { DateTime } = require('luxon');
 const { buildHistoricalIntelligence } = require('./historical-engine');
+const { reportingTask } = require('./reporting-policy');
 const { hydrateTenantSnapshot, canonicalEvidenceSql } = require('./tenant-snapshot-storage');
 const { createSqlPayloadDiagnostics, onSqlPayloadConnection, sourceEvidenceCounts, sqlPayloadErrorMessage, withSnapshotSqlRequest } =
     require('./sql-payload-diagnostics');
@@ -921,17 +922,17 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
     }
 
     return {
-        runTenantDataCollection,
-        createScheduledSnapshot,
-        getHistoricalSnapshotContext,
-        runScheduledAzureAnalysis,
-        detectCriticalIntelligenceTriggers,
+        runTenantDataCollection: reportingTask(runTenantDataCollection),
+        createScheduledSnapshot: reportingTask(createScheduledSnapshot),
+        getHistoricalSnapshotContext: reportingTask(getHistoricalSnapshotContext),
+        runScheduledAzureAnalysis: reportingTask(runScheduledAzureAnalysis),
+        detectCriticalIntelligenceTriggers: reportingTask(detectCriticalIntelligenceTriggers),
         preventDuplicateScheduledRuns,
-        runScheduledTick,
-        runNow,
+        runScheduledTick: reportingTask(runScheduledTick, true),
+        runNow: reportingTask(runNow),
         getSchedulerStatus,
         getHistory,
-        ensureTenantSchedules,
+        ensureTenantSchedules: reportingTask(ensureTenantSchedules),
         findCriticalSignals
     };
 }
