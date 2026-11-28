@@ -33,6 +33,21 @@ test('Company 1 audit attributes a publication and distinguishes physical, reuse
         const other = await collect(25, '2026-11-27T09:00:00Z');
         const repeat = await collect(1, '2026-11-27T10:00:00Z');
         assert.equal(first.snapshotId, 4893);
+        await pool.query(fs.readFileSync(require.resolve('../sql/stackctrl-network-evidence-consumer-view.sql'), 'utf8'));
+        const [inventory] = await pool.query(fs.readFileSync(require.resolve('../sql/stackctrl-network-evidence-reader-inventory.sql'), 'utf8'));
+        assert.ok(inventory.some(row => row.TABLE_SCHEMA === database), 'inventory includes views in the application database');
+        assert.deepEqual(inventory.filter(row => row.TABLE_SCHEMA === database).map(row => [row.TABLE_NAME.toLowerCase(), row.SECURITY_TYPE]), [
+            ['vw_stackctrlnetworkevidencerecords', 'INVOKER']
+        ]);
+        const viewRecords = async id => (await pool.query(
+            'SELECT SnapshotID, RecordSourceSnapshotID, ProcessedEvidenceJson FROM vw_StackCTRLNetworkEvidenceRecords ' +
+            'WHERE CompanyID = 1 AND SnapshotID = ? ORDER BY RecordID', [id]
+        ))[0];
+        const aliasRecords = await viewRecords(repeat.snapshotId);
+        assert.equal(aliasRecords.length, apps.length);
+        assert.ok(aliasRecords.every(row => row.SnapshotID === repeat.snapshotId && row.RecordSourceSnapshotID === first.snapshotId));
+        assert.deepEqual(aliasRecords.map(row => row.ProcessedEvidenceJson), (await viewRecords(first.snapshotId)).map(row => row.ProcessedEvidenceJson));
+        assert.deepEqual(await viewRecords(other.snapshotId), []);
 
         const [attributionSql, inventorySql] = fs.readFileSync(
             require.resolve('../sql/stackctrl-company-1-network-evidence-audit.sql'), 'utf8'
@@ -57,6 +72,7 @@ test('Company 1 audit attributes a publication and distinguishes physical, reuse
         const [[invalid]] = await pool.query(inventorySql);
         assert.equal(invalid.StorageStatus, 'invalid_reference');
         assert.equal(invalid.ReusedNativeRecordBytes, null);
+        assert.deepEqual(await viewRecords(repeat.snapshotId), []);
     } finally {
         try {
             await pool?.end();

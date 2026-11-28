@@ -12,6 +12,28 @@ Use the next ordinary Company 1 observations. A physical publication is expected
 
 Keep `STACKCTRL_INTELLIGENCE_REPORTING_ENABLED=false`. This phase applies to Network Evidence records and uses the existing tables. The tenant Intelligence snapshot format remains unchanged.
 
+### Company 1 activation checklist
+
+| Consumer | Compatibility and required verification |
+|---|---|
+| Operational Network dashboard and application history | The live dashboard retrieves Cloudflare data independently. The stored evidence adapter resolves and validates references before reading children. |
+| StackCTRL Power BI raw API | The enterprise export reads saved tenant snapshots through the tenant snapshot loader. It does not join the Network Evidence tables. |
+| Power BI SQL datasets | The checked-in enterprise views do not read Network Evidence children. The deployed view definitions behind datasets including `vw_PowerBI_SnapshotContext` and `vw_PowerBI_Metrics` are external to this repository. |
+| Direct SQL, Power BI, and Fabric outside the application | Run the [read-only inventory](../sql/stackctrl-network-evidence-reader-inventory.sql) with visibility into reporting schemas. Check external dataset source queries, gateway and scheduled exports, and any stored SQL used by consumers. A join from a logical snapshot ID directly to the child table returns no rows for a reused observation. |
+
+Keep reference writes disabled until the final two rows are verified and incompatible app revisions have retired. If an authorised direct SQL consumer needs logical observations and records together, the [optional reader view](../sql/stackctrl-network-evidence-consumer-view.sql) gives it an upgrade path. Apply the view only with separate DDL approval. It uses the caller's existing grants and does not provide tenant access control. Keep the caller's existing authorization checks and filter on CompanyID and SnapshotID. Test the consumer against both a physical observation and an equivalent reused observation on a disposable or test database. The composite key for a logical observation is `(SnapshotID, RecordID)`. `RecordSourceSnapshotID` and `RecordCollectedAt` identify the physical source and its original collection time.
+
+When the checks are complete, apply these four revision environment settings together. No storage migration is required for the application reader.
+
+```dotenv
+NETWORK_EVIDENCE_COLLECTION_ENABLED=true
+NETWORK_EVIDENCE_DEDUPLICATION_ENABLED=true
+NETWORK_EVIDENCE_DEDUPLICATION_COMPANY_IDS=1
+STACKCTRL_INTELLIGENCE_REPORTING_ENABLED=false
+```
+
+Verify the next two ordinary Company 1 observations with the [Company 1 storage audit](../sql/stackctrl-company-1-network-evidence-audit.sql). Changed evidence may produce two physical observations. An identical observation should resolve to its source with matching logical counts and no extra physical children. If a reader fails, set `NETWORK_EVIDENCE_DEDUPLICATION_ENABLED=false` in a new compatible revision, drain reference-enabled writers, and keep the compatible application reader and any migrated SQL views in use. Existing reference observations continue to depend on their original physical rows.
+
 ## Phase 5 — Reduce time spent waiting for database connections
 
 Network Evidence now uses the same bounded checkout path as the Backup payload cache. A cancelled collector exits the checkout immediately. A connection returned by mysql2 after cancellation or timeout is released once. A collector without an earlier cancellation waits at most 30 seconds for this checkout. The shared pool size and server settings stay in place.
