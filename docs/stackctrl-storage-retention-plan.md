@@ -14,6 +14,8 @@ The audit returns `invalid_reference` or `record_count_mismatch` before assignin
 
 Track header and anchor growth separately. For tenant snapshots and schedule summaries, use bounded samples of known primary keys and compare bytes per column. For saved reports, keep existing report outputs and track duplicated sections before designing a new writer format.
 
+Use the [large-table assessment and rebuild runbook](stackctrl-large-table-storage-runbook.md) for the seven highest-priority tables.
+
 ## Company 1 dry run
 
 Set the existing database connection settings explicitly in the shell (`DB_HOST` or `DB_SOCKET_PATH`, `DB_NAME`, `DB_USER`, and the account's connection credentials). Use a read-only account through the approved private connection. The cutoff is a UTC date supplied by the operator.
