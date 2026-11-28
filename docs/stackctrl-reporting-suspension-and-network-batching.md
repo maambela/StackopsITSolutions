@@ -2,6 +2,14 @@
 
 ## Configuration and rollout
 
+### Minimum gate for an already deployed reporting pause
+
+Deploy the reviewed Phase 3 image at `e3e52b6c`. Before shifting traffic, confirm that the serving writer is Phase 2 compatible and the new revision keeps `STACKCTRL_INTELLIGENCE_REPORTING_ENABLED=false`, `NETWORK_EVIDENCE_COLLECTION_ENABLED=true`, the 32 MiB packet limit, and the current service resources. Phase 2 and Phase 3 share the same publication lease and storage layout, so their rolling overlap does not require a separate bridge. An older reporting-enabled revision still needs to be out of service to enforce the reporting pause.
+
+After shifting traffic, check one normal Network dashboard load and the next scheduled publication using the query below. Require a successful complete publication, with fewer child INSERTs than records on a multi-record snapshot and no new ownership, rollback, or connection failure. A fresh skip means collection can reuse a snapshot and the first batched write still needs observation. Roll back to the paused Phase 2 revision if publication or dashboard service regresses. No forced collision, test write, or export of older Cloud SQL logs is required.
+
+### Full sequence when starting before the reporting pause
+
 1. Deploy the suspension commit `6095a7b4` first. Set `STACKCTRL_INTELLIGENCE_REPORTING_ENABLED=false` on the new revision. Keep `NETWORK_EVIDENCE_COLLECTION_ENABLED=true`, the 32 MiB MySQL packet limit, the legacy tenant snapshot writer and the existing Cloud Run resource settings. Check the settings reapplied by the existing Cloud Build trigger before using it.
 2. Move traffic to the paused revision. The flag applies to each revision. Earlier instances can continue admitted work or run background jobs while active. Check old revision tags, traffic, instance state and recent publishing activity before considering the transition complete. Keep the protected Enterprise daily trigger in place because it still launches Identity backfill.
 3. Verify one normal operational dashboard read, one saved Intelligence report or saved PDF, and a single manual Create Snapshot request. The manual request should return HTTP 409 with `INTELLIGENCE_REPORTING_SUSPENDED`. An authenticated external Enterprise tick should return HTTP 200 with `status: "disabled"`. Observe an independent scheduled Network Evidence publication or a normal Phase 2 fresh/busy result.
@@ -15,8 +23,8 @@ resource.type="cloud_run_revision"
 resource.labels.service_name="stackops-backend"
 resource.labels.revision_name="REPLACE_WITH_REVISION"
 (
-  jsonPayload.event =~ "^(intelligence_reporting_suspended|network_evidence_records_published|network_evidence_refresh_skipped_(fresh|busy|disabled)|snapshot_sql_payload_exceeds_limit|snapshot_transaction_rollback_failed)$"
-  OR textPayload =~ "intelligence_reporting_suspended|network_evidence_records_published|network_evidence_refresh_skipped_(fresh|busy|disabled)|snapshot_sql_payload_exceeds_limit|snapshot_transaction_rollback_failed"
+  jsonPayload.event =~ "^(intelligence_reporting_suspended|network_evidence_records_published|network_evidence_refresh_skipped_(fresh|busy|disabled)|snapshot_sql_payload_exceeds_limit|snapshot_sql_execution_failed|snapshot_transaction_rollback_failed)$"
+  OR textPayload =~ "intelligence_reporting_suspended|network_evidence_records_published|network_evidence_refresh_skipped_(fresh|busy|disabled)|snapshot_sql_payload_exceeds_limit|snapshot_sql_execution_failed|snapshot_transaction_rollback_failed|Network Evidence.*Collection failed|ownership expired before publication"
   OR (
     httpRequest.requestMethod="POST"
     AND httpRequest.requestUrl =~ "/api/admin/intelligence/tenant/1/snapshot($|[?])"
