@@ -18,6 +18,8 @@ The versioned allowlist covers the seven priority tables, their Network/Identity
 
 A short read-only transaction captures per-table high-water keys. The export streams Company 1 rows in key order, bounded by those keys, and keeps only a small buffer of result rows. It does not hold a transaction open across the export. The archive therefore has a fixed key range and is not a cross-table point-in-time snapshot. A transaction that commits a lower key late or a row updated during export can create drift. Before any cleanup, compare exact source rows and coverage using reconciliation, then recheck the proposed IDs when applying the separately approved batch.
 
+Network Evidence reads up to eight checkpoints in one streamed query on the same connection. Checkpoint sizes, verification, and resume behaviour stay compatible with version 1 archives. If a larger query reaches the MySQL time limit, the exporter continues from the last sealed checkpoint using one page per query. This reduces database round trips. Compression and file syncing still happen for each checkpoint.
+
 ## Verify and restore
 
 ```powershell

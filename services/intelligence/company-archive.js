@@ -13,6 +13,7 @@ const {
 } = require('./company-archive-catalog');
 
 const version = 1;
+const networkReadPages = 8;
 const partName = index => String(index).padStart(9, '0') + '.ndjson.gz';
 const encode = value => JSON.stringify(value) + '\n';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -72,13 +73,13 @@ function testRow(table, row, last) {
     return key;
 }
 
-function page(connection, table, after) {
+function page(connection, table, after, limit = table.pageSize) {
     const key = quote(table.key);
     const bound = table.key === 'ID' ? 'CAST(? AS UNSIGNED)' : '?';
     const columns = table.columns.map(column => quote(column.name)).join(', ');
     const sql = 'SELECT /*+ MAX_EXECUTION_TIME(15000) */ ' + columns + ' FROM ' + quote(table.name) +
         ' WHERE ' + scope(table.name) + ' AND ' + key + ' <= ' + bound + (after === null ? '' : ' AND ' + key + ' > ' + bound) +
-        ' ORDER BY ' + key + ' LIMIT ' + table.pageSize;
+        ' ORDER BY ' + key + ' LIMIT ' + limit;
     const driver = connection.connection;
     const stream = driver.query(rowQuery(table, sql, after === null ? [table.upper] : [table.upper, after]))
         .stream({ highWaterMark: 2 });
@@ -95,7 +96,7 @@ function page(connection, table, after) {
     return stream;
 }
 
-async function writePart(directory, manifest, table, cursor, connection) {
+async function writePart(directory, manifest, table, cursor, first, rows, endOfWindow) {
     const file = path.join(directory, table.name, partName(cursor.parts));
     let count = 0;
     let last = cursor.last;
@@ -105,13 +106,14 @@ async function writePart(directory, manifest, table, cursor, connection) {
         const header = encode(partHeader(manifest, table, cursor));
         hash.update(header);
         yield header;
-        if (table.upper !== null) {
-            for await (const row of page(connection, table, last)) {
-                last = testRow(table, row, last);
-                count++;
-                const line = encode(row);
-                hash.update(line);
-                yield line;
+        for (let item = first; !item.done; item = await rows.next()) {
+            last = testRow(table, item.value, last);
+            const line = encode(item.value);
+            hash.update(line);
+            yield line;
+            if (++count === table.pageSize) {
+                if (endOfWindow && !(await rows.next()).done) throw new Error('Archive query exceeded its row limit.');
+                break;
             }
         }
         digest = hash.digest('hex');
@@ -123,6 +125,24 @@ async function writePart(directory, manifest, table, cursor, connection) {
         createWriteStream(temporary, { mode: 0o600, flags: 'wx' })
     ));
     return nextCursor(cursor, count, last, digest);
+}
+
+async function writeWindow(directory, manifest, table, entry, connection, pages) {
+    const limit = table.pageSize * pages;
+    const source = table.upper === null ? Readable.from([]) : page(connection, table, entry.cursor.last, limit);
+    const rows = source[Symbol.asyncIterator]();
+    try {
+        for (let part = 0; part < pages; part++) {
+            const first = await rows.next();
+            // Only an empty query from the latest sealed cursor can close a table.
+            if (first.done && part > 0) return;
+            const before = entry.cursor;
+            entry.cursor = await writePart(directory, manifest, table, before, first, rows, part === pages - 1);
+            if (entry.cursor.rows - before.rows < table.pageSize) return;
+        }
+    } finally {
+        source.destroy();
+    }
 }
 
 async function* archiveLines(stream) {
@@ -320,9 +340,18 @@ async function exportArchive(directory, openSource) {
                 validateSchema(manifest, await readCatalog(connection, names));
                 for (const table of manifest.tables) {
                     const entry = tables.get(table.name);
+                    let pages = table.name === 'StackCTRLNetworkEvidence' ? networkReadPages : 1;
                     await fs.mkdir(path.join(directory, table.name), { recursive: true, mode: 0o700 });
                     while (!entry.cursor.finished) {
-                        entry.cursor = await writePart(directory, manifest, table, entry.cursor, connection);
+                        const before = entry.cursor.parts;
+                        try {
+                            await writeWindow(directory, manifest, table, entry, connection, pages);
+                        } catch (error) {
+                            if (entry.cursor.parts > before) retries = 0;
+                            if (pages === 1 || error.code !== 'ER_QUERY_TIMEOUT') throw error;
+                            pages = 1;
+                            continue;
+                        }
                         retries = 0;
                     }
                 }

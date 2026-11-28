@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { Readable } = require('node:stream');
 const test = require('node:test');
 const { promisify } = require('node:util');
 const mysql = require('mysql2/promise');
@@ -88,30 +89,59 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
                 JSON.stringify({ accountScope: 'a'.repeat(64), recordSourceSnapshotId: 4893 }), 'b'.repeat(64)]
         );
         await source.query("INSERT INTO StackCTRLNetworkEvidence (SnapshotID,CompanyID,TenantKey,EvidenceKind,Name,ProcessedEvidenceJson,CollectedAt) VALUES (4893,1,'sunbird','access_app','Fixture',?,'2020-01-01')", [payload]);
+        await source.query(
+            'INSERT INTO StackCTRLNetworkEvidenceSnapshots (ID,CompanyID,TenantKey,CollectionTrigger,SourceEndpoint,' +
+            'CollectionStatus,CollectedAt,ServiceCoverageJson,AccessActivityJson,DashboardMetricsJson) ' +
+            "VALUES (4895,1,'sunbird','scheduled','fixture','failed','2020-01-02',JSON_OBJECT(),JSON_OBJECT(),JSON_OBJECT())"
+        );
+        await source.query(
+            'INSERT INTO StackCTRLNetworkEvidence (SnapshotID,CompanyID,TenantKey,EvidenceKind,Name,ProcessedEvidenceJson,CollectedAt) VALUES ?',
+            [Array.from({ length: 4100 }, (_, index) => [4895, 1, 'sunbird', 'access_app', String(index), payload, '2020-01-02'])]
+        );
 
+        const isNetworkRead = sql => sql?.includes('FROM ' + mysql.escapeId('StackCTRLNetworkEvidence')) && sql.includes('ORDER BY ');
+        let groupedReads = 0;
         await assert.rejects(exportArchive(archive, async () => {
             const connection = await openReader();
             const query = connection.connection.query.bind(connection.connection);
             connection.connection.query = function (argument, ...rest) {
-                if (argument?.sql?.includes('FROM ' + mysql.escapeId('StackCTRLTenantEvidenceSnapshots')) &&
-                    argument.sql.includes('ORDER BY ')) throw new Error('simulated command stop');
+                if (isNetworkRead(argument?.sql)) {
+                    assert.match(argument.sql, /LIMIT 4096$/);
+                    if (++groupedReads === 2) throw new Error('simulated command stop');
+                }
                 return query(argument, ...rest);
             };
             return connection;
         }), /command stop/);
         await assert.rejects(verifyArchive(archive), /incomplete/);
+        const networkFolder = path.join(archive, 'StackCTRLNetworkEvidence');
+        assert.equal((await fs.readdir(networkFolder)).length, 8, 'one SELECT published eight regular checkpoints');
+        const networkLast = path.join(networkFolder, '000000007.ndjson.gz');
+        const networkCheckpoint = await fs.readFile(networkLast);
         const first = path.join(archive, 'StackCTRLNetworkEvidenceSnapshots', '000000000.ndjson.gz');
         const initialBytes = await fs.readFile(first);
         await fs.writeFile(first + '.test.partial', 'unpublished interrupted output');
         await source.query("INSERT INTO StackCTRLTenantEvidenceSnapshots (ID,CompanyID) VALUES (9007199254740994,1)");
-        let killed = false;
+        let killed = false, timedOut = false, singlePageReads = 0;
         await exportArchive(archive, async () => {
             const connection = await openReader();
             const query = connection.connection.query.bind(connection.connection);
             connection.connection.query = function (argument, ...rest) {
+                const networkRead = isNetworkRead(argument?.sql);
+                if (networkRead && killed && !timedOut) {
+                    assert.match(argument.sql, /LIMIT 4096$/);
+                    timedOut = true;
+                    return { stream: () => new Readable({
+                        objectMode: true,
+                        read() { this.destroy(Object.assign(new Error('simulated MySQL timeout'), { code: 'ER_QUERY_TIMEOUT' })); }
+                    }) };
+                }
+                if (networkRead && timedOut) {
+                    assert.match(argument.sql, /LIMIT 512$/);
+                    singlePageReads++;
+                }
                 const command = query(argument, ...rest);
-                if (!killed && argument?.sql?.includes('FROM ' + mysql.escapeId('StackCTRLTenantEvidenceSnapshots')) &&
-                    argument.sql.includes('ORDER BY ')) {
+                if (networkRead && !killed) {
                     killed = true;
                     const original = command.stream.bind(command);
                     command.stream = (...options) => {
@@ -125,10 +155,15 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
             return connection;
         });
         assert.ok(killed);
+        assert.ok(timedOut);
+        assert.equal(singlePageReads, 2, 'remaining short page and fresh empty query close the table');
+        assert.deepEqual(await fs.readFile(networkLast), networkCheckpoint);
         assert.deepEqual(await fs.readFile(first), initialBytes);
         const args = [require.resolve('../scripts/stackctrl-company-archive.js'), 'verify', archive];
         const { stdout } = await promisify(execFile)(process.execPath, args);
         const checked = JSON.parse(stdout);
+        assert.equal(checked.tables.StackCTRLNetworkEvidence.rows, 4101);
+        assert.equal(checked.tables.StackCTRLNetworkEvidence.parts, 10);
         assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.rows, 4);
         assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.last, preciseIds[1]);
         assert.equal(checked.tables.StackCTRLIntelligenceScheduleRuns.rows, 1);
