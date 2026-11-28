@@ -8,20 +8,9 @@
 
 ## Read-only measurements
 
-Use a short, indexed sample. Replace the example snapshot IDs with known IDs for the same company. This estimates native JSON bytes and does not measure InnoDB disk allocation or the escaped mysql2 command size.
+Run the [Company 1 audit](../sql/stackctrl-company-1-network-evidence-audit.sql) to verify snapshot 4893 and sample the five latest complete observations. It resolves and validates reused record sources, counts physical children, and reports new and reused native JSON bytes separately. Reused bytes measure the size of the existing records used by that observation. They must not be added to physical storage. The statements have a three-second execution budget.
 
-```sql
-SELECT /*+ MAX_EXECUTION_TIME(3000) */ ID, CollectionStatus, SourceFetchedAt,
-       EvidenceRecordCount, JSON_EXTRACT(SourceAuditJson, '$.recordSourceSnapshotId') AS record_source_id
-FROM StackCTRLNetworkEvidenceSnapshots
-WHERE CompanyID = 1 AND ID IN (4884);
-
-SELECT /*+ MAX_EXECUTION_TIME(3000) */ SnapshotID, COUNT(*) AS physical_rows,
-       SUM(JSON_STORAGE_SIZE(ProcessedEvidenceJson)) AS native_json_bytes
-FROM StackCTRLNetworkEvidence FORCE INDEX (ix_network_evidence_snapshot)
-WHERE CompanyID = 1 AND SnapshotID IN (4884)
-GROUP BY SnapshotID;
-```
+The audit returns `invalid_reference` or `record_count_mismatch` before assigning bytes to an observation with unverifiable storage. Measurements cover native JSON bytes. InnoDB disk allocation and escaped mysql2 statement sizes require separate measurements. The last five observations are enough for an activation spot check. They cannot demonstrate that an older anchor has no dependants.
 
 Track header and anchor growth separately. For tenant snapshots and schedule summaries, use bounded samples of known primary keys and compare bytes per column. For saved reports, keep existing report outputs and track duplicated sections before designing a new writer format.
 
