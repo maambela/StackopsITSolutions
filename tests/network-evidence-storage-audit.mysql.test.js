@@ -34,10 +34,11 @@ test('Company 1 audit attributes a publication and distinguishes physical, reuse
         const repeat = await collect(1, '2026-11-27T10:00:00Z');
         assert.equal(first.snapshotId, 4893);
         await pool.query(fs.readFileSync(require.resolve('../sql/stackctrl-network-evidence-consumer-view.sql'), 'utf8'));
+        await pool.query('CREATE PROCEDURE fixture_network_consumer() SELECT ID FROM StackCTRLNetworkEvidence LIMIT 1');
         const [inventory] = await pool.query(fs.readFileSync(require.resolve('../sql/stackctrl-network-evidence-reader-inventory.sql'), 'utf8'));
-        assert.ok(inventory.some(row => row.TABLE_SCHEMA === database), 'inventory includes views in the application database');
-        assert.deepEqual(inventory.filter(row => row.TABLE_SCHEMA === database).map(row => [row.TABLE_NAME.toLowerCase(), row.SECURITY_TYPE]), [
-            ['vw_stackctrlnetworkevidencerecords', 'INVOKER']
+        assert.deepEqual(inventory.filter(row => row.ObjectSchema === database).map(row => [row.ObjectType, row.ObjectName.toLowerCase(), row.SecurityMode]), [
+            ['PROCEDURE', 'fixture_network_consumer', 'DEFINER'],
+            ['VIEW', 'vw_stackctrlnetworkevidencerecords', 'INVOKER']
         ]);
         const viewRecords = async id => (await pool.query(
             'SELECT SnapshotID, RecordSourceSnapshotID, ProcessedEvidenceJson FROM vw_StackCTRLNetworkEvidenceRecords ' +
