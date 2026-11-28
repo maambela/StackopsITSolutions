@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { once } = require('node:events');
 const vm = require('node:vm');
 const { randomUUID } = require('node:crypto');
 const mysql = require('mysql2/promise');
@@ -11,7 +12,7 @@ const { hasEmailDashboardState, mergeVerifiedEmailSources, readEmailReportRefres
 const { NETWORK_EVIDENCE_SCHEMA, createNetworkEvidenceStore } = require('../services/intelligence/network-evidence-store');
 const { buildNetworkDashboardPayload } = require('../services/intelligence/network-dashboard-processor');
 const { cloudflareNetworkSecurityAdapter } = require('../services/intelligence/source-adapters');
-const { createTrackedCollectorRegistry } = require('../services/intelligence/collector-runtime');
+const { createTrackedCollectorRegistry, acquireConnectionWithDeadline } = require('../services/intelligence/collector-runtime');
 const { createHash } = require('node:crypto');
 
 async function verifyNetworkPublication(pool) {
@@ -134,6 +135,35 @@ async function verifyNetworkBatchLimits(pool) {
     assert.deepEqual(intact, [{ ID: first.snapshotId }]);
 }
 
+async function verifyBoundedPoolCheckout(options, database, t) {
+    const pool = mysql.createPool({ ...options, database, connectionLimit: 1 });
+    try {
+        const held = await pool.getConnection();
+        try {
+            const controller = new AbortController();
+            const queued = once(pool, 'enqueue');
+            const pending = acquireConnectionWithDeadline(pool, { timeoutMs: 1000, signal: controller.signal });
+            await queued;
+            const start = performance.now();
+            const reason = new Error('cancelled pending checkout');
+            controller.abort(reason);
+            await assert.rejects(pending, error => error === reason);
+            t.diagnostic(`Aborted a queued checkout in ${(performance.now() - start).toFixed(2)} ms with a 1000 ms timeout.`);
+            await assert.rejects(acquireConnectionWithDeadline(pool, { timeoutMs: 1000 }), { code: 'STACKCTRL_OPERATION_TIMEOUT' });
+        } finally {
+            held.release();
+        }
+        const recovered = await acquireConnectionWithDeadline(pool, { timeoutMs: 1000 });
+        try {
+            assert.equal(recovered.threadId, held.threadId);
+        } finally {
+            recovered.release();
+        }
+    } finally {
+        await pool.end();
+    }
+}
+
 async function verifyNetworkDeduplication(pool) {
     const events = [];
     const store = createNetworkEvidenceStore({
@@ -153,11 +183,25 @@ async function verifyNetworkDeduplication(pool) {
     const [headers] = await pool.query('SELECT ID, SourceAuditJson, SourceFetchedAt FROM StackCTRLNetworkEvidenceSnapshots WHERE CompanyID = ? ORDER BY ID', [companyId]);
     assert.equal(headers[2].SourceFetchedAt.toISOString(), '2026-11-27T08:00:00.000Z');
     assert.deepEqual(headers.map(row => row.SourceAuditJson.recordSourceSnapshotId), [undefined, first.snapshotId, first.snapshotId]);
-    const read = () => cloudflareNetworkSecurityAdapter({ pool, companyId,
+    let readPlan;
+    let indexUnavailable = false;
+    const database = { async query(sql, params) {
+        if (sql.includes('FORCE INDEX (ix_network_evidence_snapshot)')) {
+            if (indexUnavailable) throw Object.assign(new Error('fixture missing index'), { code: 'ER_KEY_DOES_NOT_EXITS' });
+            [[readPlan]] = await pool.query('EXPLAIN ' + sql, params);
+        }
+        return pool.query(sql, params);
+    } };
+    const read = () => cloudflareNetworkSecurityAdapter({ pool: database, companyId,
         capability: { isEnabled: true, isExpected: true, profileKey: 'sunbird', refreshMode: 'stored_only', freshnessThresholdMinutes: 60 } });
     const loaded = await read();
     assert.equal(loaded.sourceLineage.evidenceSnapshotId, repeated.snapshotId);
     assert.deepEqual(loaded.evidence.find(item => item.evidenceType === 'accessApps').data, apps);
+    assert.equal(readPlan.key, 'ix_network_evidence_snapshot');
+    assert.doesNotMatch(readPlan.Extra || '', /filesort/i);
+    indexUnavailable = true;
+    assert.deepEqual((await read()).evidence.find(item => item.evidenceType === 'accessApps').data, apps);
+    indexUnavailable = false;
     assert.deepEqual(events.filter(event => event.event === 'network_evidence_records_published').map(event => event.insertCommands), [12, 0, 0]);
     const [[children]] = await pool.query('SELECT COUNT(*) AS n FROM StackCTRLNetworkEvidence WHERE CompanyID = ?', [companyId]);
     assert.equal(children.n, apps.length);
@@ -223,7 +267,7 @@ async function verifyNetworkCollectorRefresh(pool, source) {
 
 test('isolated MySQL serializes claims, fences old writers and rolls back failed publication', {
     skip: process.env.STACKCTRL_ISOLATED_MYSQL_TEST !== '1'
-}, async () => {
+}, async t => {
     // This test only targets the explicitly started disposable local instance.
     // Snapshots store UTC DATETIME values. Mirror the UTC application runtime on local hosts too.
     const connectionOptions = { host: '127.0.0.1', port: 13387, user: 'root', password: '', timezone: 'Z' };
@@ -357,6 +401,7 @@ test('isolated MySQL serializes claims, fences old writers and rolls back failed
         await verifyNetworkPublication(pool);
         await verifyNetworkBatchLimits(pool);
         await verifyNetworkDeduplication(pool);
+        await verifyBoundedPoolCheckout(connectionOptions, database, t);
         await verifyNetworkCollectorRefresh(pool, source);
     } finally {
         await pool?.end();

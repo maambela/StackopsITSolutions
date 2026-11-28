@@ -1578,12 +1578,15 @@ async load(pool, companyId, capability) {
                     };
                 }
                 const recordSourceSnapshotId = await resolveNetworkEvidenceSource(pool, snapshot);
-                const evidenceRows = await queryRows(
-                    pool,
-                    `SELECT EvidenceKind, ProcessedEvidenceJson FROM StackCTRLNetworkEvidence
-                     WHERE SnapshotID = ? AND CompanyID = ? AND TenantKey = ? ORDER BY ID`,
-                    [recordSourceSnapshotId, companyId, snapshot.TenantKey]
-                );
+                const indexHint = ' FORCE INDEX (ix_network_evidence_snapshot)';
+                const evidenceSql = `SELECT EvidenceKind, ProcessedEvidenceJson
+                     FROM StackCTRLNetworkEvidence${indexHint}
+                     WHERE SnapshotID = ? AND CompanyID = ? AND TenantKey = ? ORDER BY ID`;
+                const params = [recordSourceSnapshotId, companyId, snapshot.TenantKey];
+                const evidenceRows = await queryRows(pool, evidenceSql, params).catch(error => {
+                    if (error.code !== 'ER_KEY_DOES_NOT_EXITS') throw error;
+                    return queryRows(pool, evidenceSql.replace(indexHint, ''), params);
+                });
                 if (evidenceRows.length !== Number(snapshot.EvidenceRecordCount)) {
                     return {
                         records: [],

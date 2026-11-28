@@ -9,3 +9,11 @@ MySQL 8.4.7 verified three observations of 2,973 records. The first needed 12 ch
 Deploy the compatible reader with `NETWORK_EVIDENCE_DEDUPLICATION_ENABLED=false` or unset. Before enabling writes, confirm that every deployed reader and direct SQL consumer follows `SourceAuditJson.recordSourceSnapshotId` or uses the application API. Retire older incompatible readers before setting the flag to `true`. Once any reference has been written, roll back by disabling new reference writes and keeping a compatible reader. Existing physical anchors must remain available for as long as retained observations reference them.
 
 Keep `STACKCTRL_INTELLIGENCE_REPORTING_ENABLED=false`. This phase applies to Network Evidence records and uses the existing tables. The tenant Intelligence snapshot format remains unchanged.
+
+## Phase 5 — Reduce time spent waiting for database connections
+
+Network Evidence now uses the same bounded checkout path as the Backup payload cache. A cancelled collector exits the checkout immediately. A connection returned by mysql2 after cancellation or timeout is released once. A collector without an earlier cancellation waits at most 30 seconds for this checkout. The shared pool size and server settings stay in place.
+
+In an isolated MySQL pool with one connection held, aborting a queued checkout returned the original cancellation and a subsequent checkout reused the same physical connection after the earlier holder released it. The timeout path also returned the late checkout. The scoped archived-evidence read uses the existing `(SnapshotID, ID)` index, which avoided a filesort in the native test. Databases missing that index use the previous optimizer-selected plan.
+
+The mysql2 queue entry can remain until the pool is able to hand out a connection. Production monitoring should distinguish checkout timeouts from failures after a transaction begins. No pool resizing or server flag change is required.

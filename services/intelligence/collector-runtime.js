@@ -127,21 +127,39 @@ async function runAbortableOperation({ operation, timeoutMs = 15000, signal = nu
 
 async function acquireConnectionWithDeadline(pool, { timeoutMs = 30000, signal = null, label = 'Database connection' } = {}) {
     if (!pool || typeof pool.getConnection !== 'function') throw new Error('Database pool does not support getConnection');
-    let deadlinePassed = false;
-    const acquisition = Promise.resolve().then(() => pool.getConnection()).then(connection => {
-        if (deadlinePassed) {
-            if (typeof connection.release === 'function') connection.release();
-            else if (typeof connection.destroy === 'function') connection.destroy();
-            throw operationTimeoutError(label, Math.max(1000, Number(timeoutMs) || 30000));
-        }
-        return connection;
+    signal?.throwIfAborted();
+    const deadlineMs = Math.max(1000, Number(timeoutMs) || 30000);
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = () => {
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+        };
+        const fail = error => {
+            if (settled) return;
+            finish();
+            reject(error);
+        };
+        const abort = () => fail(signal.reason);
+        const timer = setTimeout(() => fail(operationTimeoutError(label, deadlineMs)), deadlineMs);
+        signal?.addEventListener('abort', abort, { once: true });
+        Promise.resolve().then(() => settled ? null : pool.getConnection()).then(connection => {
+            if (!connection) return;
+            if (!settled) {
+                finish();
+                resolve(connection);
+                return;
+            }
+            // mysql2 may hand out a connection after the caller stopped waiting.
+            try {
+                if (typeof connection.release === 'function') connection.release();
+                else connection.destroy?.();
+            } catch {
+                try { connection.destroy?.(); } catch { /* The caller already settled. */ }
+            }
+        }, fail);
     });
-    try {
-        return await runAbortableOperation({ operation: () => acquisition, timeoutMs, signal, label, onTimeout: () => { deadlinePassed = true; } });
-    } catch (error) {
-        deadlinePassed = true;
-        throw error;
-    }
 }
 
 async function runDatabaseOperationWithDeadline({ connection, operation, timeoutMs = 30000, signal = null, label = 'Database operation' } = {}) {

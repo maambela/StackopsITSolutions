@@ -4,6 +4,7 @@ const { buildRiskEngine } = require('./risk-engine');
 const { assertCollectionOwner } = require('./graph-collection-ownership');
 const { connectionUnusable, createSqlPayloadDiagnostics, measureQuery } = require('./sql-payload-diagnostics');
 const { matchesNetworkObservation, resolveNetworkEvidenceSource } = require('./network-evidence-reference');
+const { acquireConnectionWithDeadline } = require('./collector-runtime');
 
 const networkRecordInsert = 'INSERT INTO StackCTRLNetworkEvidence ' +
     '(SnapshotID, CompanyID, TenantKey, EvidenceKind, SourceID, Name, Status, ProcessedEvidenceJson, CollectedAt) VALUES ';
@@ -331,7 +332,9 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
             dashboardMetrics: evidence.dashboardMetrics
         })).digest('hex');
         signal?.throwIfAborted();
-        const connection = typeof pool.getConnection === 'function' ? await pool.getConnection() : pool;
+        const connection = typeof pool.getConnection === 'function'
+            ? await acquireConnectionWithDeadline(pool, { signal, label: 'Network Evidence database connection' })
+            : pool;
         const ownsConnection = connection !== pool;
         const diagnostics = createSqlPayloadDiagnostics(connection, {
             companyId, logger, evidenceCounts: { cloudflare_network_security: evidence.evidenceRows.length }

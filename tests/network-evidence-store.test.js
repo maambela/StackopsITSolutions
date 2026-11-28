@@ -246,7 +246,7 @@ function networkCollectorFixture() {
                     row.SourceFetchedAt > new Date(`${params[2].replace(' ', 'T')}Z`));
                 return [matching.map(row => ({ ...row, AccountScope: JSON.parse(row.SourceAuditJson).accountScope }))];
             }
-            assert.match(sql, /FROM StackCTRLNetworkEvidence\s+WHERE SnapshotID = \?/);
+            assert.match(sql, /FROM StackCTRLNetworkEvidence FORCE INDEX \(ix_network_evidence_snapshot\)\s+WHERE SnapshotID = \?/);
             return [children.filter(row => row.SnapshotID === params[0])];
         }
     };
