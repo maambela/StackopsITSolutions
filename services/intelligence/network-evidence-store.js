@@ -3,6 +3,7 @@ const { buildNetworkDashboardSource } = require('./network-dashboard-source');
 const { buildRiskEngine } = require('./risk-engine');
 const { assertCollectionOwner } = require('./graph-collection-ownership');
 const { connectionUnusable, createSqlPayloadDiagnostics, measureQuery } = require('./sql-payload-diagnostics');
+const { matchesNetworkObservation, resolveNetworkEvidenceSource } = require('./network-evidence-reference');
 
 const networkRecordInsert = 'INSERT INTO StackCTRLNetworkEvidence ' +
     '(SnapshotID, CompanyID, TenantKey, EvidenceKind, SourceID, Name, Status, ProcessedEvidenceJson, CollectedAt) VALUES ';
@@ -283,7 +284,8 @@ function deriveNetworkEvidence(payload = {}) {
     };
 }
 
-function createNetworkEvidenceStore({ pool, logger = console, now = () => new Date() } = {}) {
+function createNetworkEvidenceStore({ pool, logger = console, now = () => new Date(),
+    reuseIdenticalEvidence = process.env.NETWORK_EVIDENCE_DEDUPLICATION_ENABLED === 'true' } = {}) {
     if (!pool?.query) throw new Error('Network evidence storage requires a database pool');
 
     async function ensureSchema() {
@@ -339,6 +341,7 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
         let committing = false;
         let reusable = true;
         let insertStats;
+        let recordSourceSnapshotId;
         try {
             signal?.throwIfAborted();
             if (typeof connection.beginTransaction === 'function') {
@@ -357,6 +360,31 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
                 if (newer.length) {
                     if (transactionStarted) await connection.rollback();
                     return { companyId: numericCompanyId, status: 'superseded' };
+                }
+            }
+            if (reuseIdenticalEvidence && transactionStarted && evidence.isComplete &&
+                evidence.evidenceRows.length && /^[a-f0-9]{64}$/.test(accountScope || '')) {
+                const [[latest]] = await connection.query(
+                    `SELECT ID, CompanyID, TenantKey, CollectionStatus, IsComplete,
+                            EvidenceRecordCount, EvidenceSha256, SourceAuditJson
+                     FROM StackCTRLNetworkEvidenceSnapshots
+                     WHERE CompanyID = ? AND IsComplete = 1 ORDER BY CollectedAt DESC, ID DESC LIMIT 1 FOR SHARE`,
+                    [numericCompanyId]
+                );
+                const recordCount = evidence.evidenceRows.length;
+                if (matchesNetworkObservation(latest, { companyId: numericCompanyId, tenantKey, accountScope, evidenceHash, recordCount })) {
+                    const anchor = Number(await resolveNetworkEvidenceSource(connection, latest, { lock: true }).catch(error => {
+                        if (error.code !== 'NETWORK_EVIDENCE_REFERENCE_INVALID') throw error;
+                        return null;
+                    }));
+                    if (Number.isSafeInteger(anchor) && anchor > 0) {
+                        const [[stored]] = await connection.query(
+                            `SELECT COUNT(*) AS RecordCount FROM StackCTRLNetworkEvidence
+                             WHERE SnapshotID = ? AND CompanyID = ? AND TenantKey = ?`,
+                            [anchor, numericCompanyId, tenantKey]
+                        );
+                        if (Number(stored.RecordCount) === recordCount) recordSourceSnapshotId = anchor;
+                    }
                 }
             }
             signal?.throwIfAborted();
@@ -397,6 +425,7 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
                     collectionTrigger,
                     sourceEndpoint,
                     accountScope,
+                    recordSourceSnapshotId,
                     credentialSource: 'environment',
                     credentialPath: 'CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN (Azure Key Vault, shared with dashboard)'
                 }),
@@ -408,7 +437,7 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
             });
             snapshotId = snapshotResult.insertId;
 
-            insertStats = await insertNetworkRecords(connection, diagnostics, evidence.evidenceRows, {
+            insertStats = recordSourceSnapshotId ? { commandCount: 0, maxCommandBytes: null } : await insertNetworkRecords(connection, diagnostics, evidence.evidenceRows, {
                 snapshotId, companyId: numericCompanyId, tenantKey, collectedAt: mysqlDateTime(collectedAt), signal
             });
             if (verifyCompany) await verifyCompany(connection);
@@ -446,6 +475,7 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
             logger.info?.(JSON.stringify({
                 event: 'network_evidence_records_published', companyId: numericCompanyId, snapshotId, collectionTrigger,
                 recordCount: evidence.evidenceRows.length, insertCommands: insertStats.commandCount,
+                recordSourceSnapshotId,
                 maxCommandBytes: insertStats.maxCommandBytes
             }));
         } catch {

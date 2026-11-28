@@ -1,4 +1,5 @@
 const { normalizeTypedSecurityIoc } = require('./security-ioc');
+const { resolveNetworkEvidenceSource } = require('./network-evidence-reference');
 
 function parseJsonValue(value) {
     if (value == null || typeof value !== 'string') return value;
@@ -1576,10 +1577,12 @@ async load(pool, companyId, capability) {
                         rawReference: { table: this.table, recordId: null }
                     };
                 }
+                const recordSourceSnapshotId = await resolveNetworkEvidenceSource(pool, snapshot);
                 const evidenceRows = await queryRows(
                     pool,
-                    `SELECT * FROM StackCTRLNetworkEvidence WHERE SnapshotID = ? ORDER BY ID`,
-                    [snapshot.ID]
+                    `SELECT EvidenceKind, ProcessedEvidenceJson FROM StackCTRLNetworkEvidence
+                     WHERE SnapshotID = ? AND CompanyID = ? AND TenantKey = ? ORDER BY ID`,
+                    [recordSourceSnapshotId, companyId, snapshot.TenantKey]
                 );
                 if (evidenceRows.length !== Number(snapshot.EvidenceRecordCount)) {
                     return {

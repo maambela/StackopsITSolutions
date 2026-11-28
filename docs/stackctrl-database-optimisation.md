@@ -1,0 +1,11 @@
+# StackCTRL database optimisation after Phase 3
+
+## Phase 4 — Reuse identical Network Evidence records
+
+The writer can reuse exactly matching processed records from the latest complete observation in the same company, tenant and Cloudflare account. The new snapshot keeps its own completion status, collection time, source timestamp and audit metadata. Reuse points directly to an earlier complete snapshot with physical children. References never form chains. A changed, unscoped or unverifiable observation stores its own records.
+
+MySQL 8.4.7 verified three observations of 2,973 records. The first needed 12 child INSERT commands. Each identical repeat needed zero child INSERTs, and all three observation headers remained available. The physical child count stayed at 2,973 instead of 8,919 for the three observations. Account, company and content changes wrote their own rows. A forged foreign reference returned no evidence.
+
+Deploy the compatible reader with `NETWORK_EVIDENCE_DEDUPLICATION_ENABLED=false` or unset. Before enabling writes, confirm that every deployed reader and direct SQL consumer follows `SourceAuditJson.recordSourceSnapshotId` or uses the application API. Retire older incompatible readers before setting the flag to `true`. Once any reference has been written, roll back by disabling new reference writes and keeping a compatible reader. Existing physical anchors must remain available for as long as retained observations reference them.
+
+Keep `STACKCTRL_INTELLIGENCE_REPORTING_ENABLED=false`. This phase applies to Network Evidence records and uses the existing tables. The tenant Intelligence snapshot format remains unchanged.

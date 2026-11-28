@@ -10,6 +10,7 @@ const { hasEmailDashboardState, mergeVerifiedEmailSources, readEmailReportRefres
     require('../services/intelligence/email-dashboard-processor');
 const { NETWORK_EVIDENCE_SCHEMA, createNetworkEvidenceStore } = require('../services/intelligence/network-evidence-store');
 const { buildNetworkDashboardPayload } = require('../services/intelligence/network-dashboard-processor');
+const { cloudflareNetworkSecurityAdapter } = require('../services/intelligence/source-adapters');
 const { createTrackedCollectorRegistry } = require('../services/intelligence/collector-runtime');
 const { createHash } = require('node:crypto');
 
@@ -131,6 +132,43 @@ async function verifyNetworkBatchLimits(pool) {
     assert.equal(commands.length, 0);
     const [intact] = await pool.query('SELECT ID FROM StackCTRLNetworkEvidenceSnapshots WHERE CompanyID = 18');
     assert.deepEqual(intact, [{ ID: first.snapshotId }]);
+}
+
+async function verifyNetworkDeduplication(pool) {
+    const events = [];
+    const store = createNetworkEvidenceStore({
+        pool, reuseIdenticalEvidence: true, logger: { log() {}, info: line => events.push(JSON.parse(line)) }
+    });
+    const apps = Array.from({ length: 2973 }, (_, id) => ({ id: String(id), name: 'App', note: 'fixture' }));
+    const companyId = 29;
+    const scope = { companyId, source: 'cloudflare_network_security', tenantId: 'cloudflare-network' };
+    const save = (observed, accountScope = 'a'.repeat(64), company = companyId, replacements = apps) =>
+        runWithCollectionOwnership(pool, { ...scope, companyId: company }, () => store.persistProcessedEvidence({
+            companyId: company, accountScope, payload: { success: true, fetchedAt: observed, overview: { identityProviders: 0 }, apps: replacements }
+        }));
+    const first = await save('2026-11-25T08:00:00Z');
+    const duplicate = await save('2026-11-26T08:00:00Z');
+    const repeated = await save('2026-11-27T08:00:00Z');
+    assert.equal(new Set([first.snapshotId, duplicate.snapshotId, repeated.snapshotId]).size, 3);
+    const [headers] = await pool.query('SELECT ID, SourceAuditJson, SourceFetchedAt FROM StackCTRLNetworkEvidenceSnapshots WHERE CompanyID = ? ORDER BY ID', [companyId]);
+    assert.equal(headers[2].SourceFetchedAt.toISOString(), '2026-11-27T08:00:00.000Z');
+    assert.deepEqual(headers.map(row => row.SourceAuditJson.recordSourceSnapshotId), [undefined, first.snapshotId, first.snapshotId]);
+    const read = () => cloudflareNetworkSecurityAdapter({ pool, companyId,
+        capability: { isEnabled: true, isExpected: true, profileKey: 'sunbird', refreshMode: 'stored_only', freshnessThresholdMinutes: 60 } });
+    const loaded = await read();
+    assert.equal(loaded.sourceLineage.evidenceSnapshotId, repeated.snapshotId);
+    assert.deepEqual(loaded.evidence.find(item => item.evidenceType === 'accessApps').data, apps);
+    assert.deepEqual(events.filter(event => event.event === 'network_evidence_records_published').map(event => event.insertCommands), [12, 0, 0]);
+    const [[children]] = await pool.query('SELECT COUNT(*) AS n FROM StackCTRLNetworkEvidence WHERE CompanyID = ?', [companyId]);
+    assert.equal(children.n, apps.length);
+
+    await pool.query("UPDATE StackCTRLNetworkEvidenceSnapshots SET SourceAuditJson = JSON_SET(SourceAuditJson, '$.recordSourceSnapshotId', ?) WHERE ID = ?",
+        [2, repeated.snapshotId]);
+    assert.equal((await read()).evidence.length, 0, 'invalid reference cannot load a different company');
+    await save('2026-11-28T08:00:00Z', 'b'.repeat(64));
+    await save('2026-11-28T08:00:00Z', 'b'.repeat(64), 30);
+    await save('2026-11-28T08:01:00Z', 'b'.repeat(64), 30, apps.slice(1));
+    assert.deepEqual(events.filter(event => event.event === 'network_evidence_records_published').slice(-3).map(event => event.insertCommands), [12, 12, 12]);
 }
 
 async function verifyNetworkCollectorRefresh(pool, source) {
@@ -318,6 +356,7 @@ test('isolated MySQL serializes claims, fences old writers and rolls back failed
         assert.equal(isolated.sourceAudit.cacheSequence, 3);
         await verifyNetworkPublication(pool);
         await verifyNetworkBatchLimits(pool);
+        await verifyNetworkDeduplication(pool);
         await verifyNetworkCollectorRefresh(pool, source);
     } finally {
         await pool?.end();
