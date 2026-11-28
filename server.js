@@ -17408,20 +17408,23 @@ async function verifyNetworkEvidenceCompany(companyId, database = pool, forPubli
     });
 }
 
-async function performNetworkEvidenceCollection(companyId, collectionTrigger, { signal, forceRefresh, freshnessThresholdMinutes } = {}) {
+async function performNetworkEvidenceCollection(companyId, collectionTrigger, { signal, forceRefresh, freshnessThresholdMinutes, setStage } = {}) {
     if (!networkEvidenceService) throw new Error('Network evidence storage is not initialized');
     const sourceEndpoint = 'Cloudflare Zero Trust processed by StackCTRL Network Security';
     const readAccountId = () => process.env.CLOUDFLARE_ACCOUNT_ID || getSecret('CLOUDFLARE_ACCOUNT_ID');
     const collectionStartedAt = new Date();
     let retrieving = false;
     try {
+        setStage?.('company_scope_check');
         signal?.throwIfAborted();
         await verifyNetworkEvidenceCompany(companyId);
+        setStage?.('cloudflare_account_lookup');
         const accountId = String(await readAccountId() || '').trim();
         signal?.throwIfAborted();
         if (!accountId) throw Object.assign(new Error('Cloudflare network account is not configured.'), { statusCode: 503 });
         const accountScope = crypto.createHash('sha256').update(accountId).digest('hex');
         if (!forceRefresh) {
+            setStage?.('freshness_check');
             const [rows] = await pool.query(
                 `SELECT ID, SourceFetchedAt, JSON_UNQUOTE(JSON_EXTRACT(SourceAuditJson, '$.accountScope')) AS AccountScope
                  FROM StackCTRLNetworkEvidenceSnapshots WHERE CompanyID = ? AND IsComplete = 1
@@ -17438,12 +17441,15 @@ async function performNetworkEvidenceCollection(companyId, collectionTrigger, { 
             }
         }
         retrieving = true;
+        setStage?.('cloudflare_fetch');
         const summary = await getCloudflareNetworkSecuritySummary({ getSecret, accountId, signal });
         retrieving = false;
         signal?.throwIfAborted();
+        setStage?.('account_recheck');
         if (String(await readAccountId() || '').trim() !== accountId) {
             throw Object.assign(new Error('Cloudflare account changed before network evidence publication.'), { code: 'NETWORK_EVIDENCE_SCOPE_CHANGED' });
         }
+        setStage?.('dashboard_processing');
         const dashboardPayload = buildNetworkDashboardPayload({
             tenantKey: 'sunbird',
             payload: summary
@@ -17453,21 +17459,60 @@ async function performNetworkEvidenceCollection(companyId, collectionTrigger, { 
             tenantKey: 'sunbird',
             payload: dashboardPayload,
             collectionTrigger,
-            sourceEndpoint, signal, collectionStartedAt, accountScope,
+            sourceEndpoint, signal, collectionStartedAt, accountScope, setStage,
             verifyCompany: connection => verifyNetworkEvidenceCompany(companyId, connection, true)
         });
     } catch (error) {
         console.error(`[Network Evidence] Collection failed for CompanyID ${companyId}: ${error.message}`);
-        if (retrieving && !signal?.aborted) await withCollectionPublication(pool, companyId, connection => networkEvidenceService.recordCollectionFailure({
-            companyId,
-            tenantKey: 'sunbird',
-            collectionTrigger,
-            sourceEndpoint,
-            error, database: connection
-        })).catch(auditError => {
-            console.warn('[Network Evidence] Collection failure could not be audited:', auditError.message);
-        });
+        if (retrieving && !signal?.aborted) {
+            setStage?.('collection_failure_audit');
+            await withCollectionPublication(pool, companyId, connection => networkEvidenceService.recordCollectionFailure({
+                companyId,
+                tenantKey: 'sunbird',
+                collectionTrigger,
+                sourceEndpoint,
+                error, database: connection
+            })).catch(auditError => {
+                console.warn('[Network Evidence] Collection failure could not be audited:', auditError.message);
+            });
+        }
         throw error;
+    }
+}
+
+async function withNetworkEvidenceTiming(companyId, collectionTrigger, signal, collect) {
+    const timingsMs = {};
+    const startedAt = Date.now();
+    let stage = 'lease_acquisition';
+    let stageStartedAt = startedAt;
+    let status = 'failed';
+    function setStage(next) {
+        const now = Date.now();
+        timingsMs[stage] = (timingsMs[stage] || 0) + Math.max(0, now - stageStartedAt);
+        stage = next;
+        stageStartedAt = now;
+    }
+    function log(outcome, errorCode) {
+        const now = Date.now();
+        logRuntimeOperation('network_evidence_collection_timing', {
+            companyId, collectionTrigger, status: outcome, stage, errorCode,
+            elapsedMs: Math.max(0, now - startedAt),
+            timingsMs: { ...timingsMs, [stage]: (timingsMs[stage] || 0) + Math.max(0, now - stageStartedAt) }
+        });
+    }
+    const cancelled = () => log('cancelled', signal.reason?.code);
+    let errorCode;
+    signal?.addEventListener('abort', cancelled, { once: true });
+    try {
+        const result = await collect(setStage);
+        status = result?.status || (result?.isComplete ? 'published' : 'completed');
+        return result;
+    } catch (error) {
+        errorCode = error?.code;
+        throw error;
+    } finally {
+        signal?.removeEventListener('abort', cancelled);
+        log(status, errorCode);
     }
 }
 
@@ -17480,9 +17525,10 @@ async function collectAndPersistNetworkEvidence(companyId, collectionTrigger = '
     const timeout = collectorContext.timeoutMs || STACKCTRL_COLLECTOR_TIMEOUT_MS;
     const run = () => networkEvidenceCollectors.run({ companyId, sourceKey: source, collectionTrigger, runId: collectorContext.runId || null, pipelineExecutionId: collectorContext.pipelineExecutionId || null, signal: collectorContext.signal || null, timeout,
         // One lease per company also serializes overlapping revisions during an account change.
-        execute: ({ signal, controller }) => runWithCollectionOwnership(pool, { companyId, tenantId: 'cloudflare-network', source, signal, maxMs: timeout,
-            onOwnershipLost: error => controller.abort(error) },
-            () => performNetworkEvidenceCollection(companyId, collectionTrigger, { ...collectorContext, signal })) });
+        execute: ({ signal, controller }) => withNetworkEvidenceTiming(companyId, collectionTrigger, signal, setStage =>
+            runWithCollectionOwnership(pool, { companyId, tenantId: 'cloudflare-network', source, signal, maxMs: timeout,
+                onOwnershipLost: error => controller.abort(error), onRelease: () => setStage('lease_release') },
+                () => performNetworkEvidenceCollection(companyId, collectionTrigger, { ...collectorContext, signal, setStage }))) });
     const result = await run();
     if (result?.status === 'already_running') {
         logRuntimeOperation('network_evidence_refresh_skipped_busy', { companyId, collectionTrigger });

@@ -319,11 +319,12 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
         payload,
         collectionTrigger = 'scheduled_hourly',
         sourceEndpoint = 'Cloudflare Zero Trust processed by StackCTRL Network Security',
-        signal, collectionStartedAt, accountScope, verifyCompany
+        signal, collectionStartedAt, accountScope, verifyCompany, setStage
     } = {}) {
         const numericCompanyId = Number(companyId);
         if (!Number.isFinite(numericCompanyId) || numericCompanyId <= 0) throw new Error('A valid companyId is required');
         signal?.throwIfAborted();
+        setStage?.('evidence_processing');
         const evidence = deriveNetworkEvidence(payload);
         const collectedAt = now();
         const sourceFetchedAt = payload?.fetchedAt || collectedAt;
@@ -332,6 +333,7 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
             dashboardMetrics: evidence.dashboardMetrics
         })).digest('hex');
         signal?.throwIfAborted();
+        setStage?.('database_checkout');
         const connection = typeof pool.getConnection === 'function'
             ? await acquireConnectionWithDeadline(pool, { signal, label: 'Network Evidence database connection' })
             : pool;
@@ -346,12 +348,15 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
         let insertStats;
         let recordSourceSnapshotId;
         try {
+            setStage?.('publication_preflight');
             signal?.throwIfAborted();
             if (typeof connection.beginTransaction === 'function') {
                 await connection.beginTransaction();
                 transactionStarted = true;
             }
-            await assertCollectionOwner(connection, numericCompanyId);
+            // Check admission without blocking lease renewals during the child writes.
+            // The locking verification below is the publication fence.
+            await assertCollectionOwner(connection, numericCompanyId, { lock: false });
             if (collectionStartedAt) {
                 const [newer] = await connection.query(
                     `SELECT latest.ID FROM (
@@ -391,6 +396,7 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
                 }
             }
             signal?.throwIfAborted();
+            setStage?.('batched_persistence');
             const metrics = evidence.dashboardMetrics;
             const snapshotInsert = buildInsert('StackCTRLNetworkEvidenceSnapshots', {
                 CompanyID: numericCompanyId,
@@ -443,11 +449,13 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
             insertStats = recordSourceSnapshotId ? { commandCount: 0, maxCommandBytes: null } : await insertNetworkRecords(connection, diagnostics, evidence.evidenceRows, {
                 snapshotId, companyId: numericCompanyId, tenantKey, collectedAt: mysqlDateTime(collectedAt), signal
             });
+            setStage?.('publication_fence');
             if (verifyCompany) await verifyCompany(connection);
             await assertCollectionOwner(connection, numericCompanyId);
             signal?.throwIfAborted();
             if (typeof connection.commit === 'function') {
                 committing = true;
+                setStage?.('commit');
                 await connection.commit();
             }
         } catch (error) {
@@ -455,6 +463,7 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
             reusable = !lost && !committing;
             if (transactionStarted && !lost) {
                 try {
+                    setStage?.('rollback');
                     await connection.rollback();
                 } catch (rollbackError) {
                     reusable = false;

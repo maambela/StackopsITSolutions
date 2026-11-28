@@ -17,3 +17,23 @@ Network Evidence now uses the same bounded checkout path as the Backup payload c
 In an isolated MySQL pool with one connection held, aborting a queued checkout returned the original cancellation and a subsequent checkout reused the same physical connection after the earlier holder released it. The timeout path also returned the late checkout. The scoped archived-evidence read uses the existing `(SnapshotID, ID)` index, which avoided a filesort in the native test. Databases missing that index use the previous optimizer-selected plan.
 
 The mysql2 queue entry can remain until the pool is able to hand out a connection. Production monitoring should distinguish checkout timeouts from failures after a transaction begins. No pool resizing or server flag change is required.
+
+## Network collector timeout follow-up
+
+The reported Company 1 and Company 25 logs show the total deadline and busy outcomes. They do not identify the slow stage. Cloudflare account and zone endpoint waves run in sequence, with a 60-second pagination budget per endpoint. The outer deadline also covers scope and credential checks, processing, database checkout, publication, and lease acquisition and release.
+
+The Network publisher previously locked its lease row before writing the first batch. That could block its own renewal and competing writers for the duration of persistence. The initial ownership check is now nonlocking. The final ownership verification still locks the lease row through commit, so a worker whose lease expired cannot publish after takeover. Local MySQL tests exercise renewal during child writes, expiry and takeover during a transaction, and the final commit fence.
+
+Use the cumulative follow-up revision with the Phase 5 bounded checkout and Phase 4 compatible reader. Keep `NETWORK_EVIDENCE_DEDUPLICATION_ENABLED=false` until every reader is compatible. Keep reporting paused and Network Evidence enabled. For one normal scheduled collection, query the new revision in Logs Explorer:
+
+```text
+resource.type="cloud_run_revision"
+resource.labels.service_name="stackops-backend"
+resource.labels.revision_name="REPLACE_WITH_REVISION"
+(
+  jsonPayload.event =~ "^network_evidence_(collection_timing|records_published|refresh_skipped_(fresh|busy|disabled))$"
+  OR textPayload =~ "network_evidence_(collection_timing|records_published|refresh_skipped_(fresh|busy|disabled))"
+)
+```
+
+A `network_evidence_collection_timing` event with `status=cancelled` reports the active stage at the deadline, even if the underlying operation is still settling. Compare `stage` and `timingsMs` with the publication event. A busy skip can be legitimate contention. A fresh skip verifies freshness handling and leaves the next physical publication to be observed. No forced run or timeout increase is needed.

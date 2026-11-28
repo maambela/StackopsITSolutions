@@ -43,7 +43,25 @@ async function verifyNetworkPublication(pool) {
                 apps: Array.from({ length: 257 }, (_, index) => ({ id: 'app-' + index, name: 'App' })) }
         }));
     };
-    const first = await publish({ atCommit: async db => {
+    let renewedDuringWrites = false;
+    const first = await publish({ afterChild: async () => {
+        if (renewedDuringWrites) return;
+        const key = claimKey(7, scope.tenantId, scope.source);
+        const connection = await pool.getConnection();
+        try {
+            await connection.query('SET SESSION innodb_lock_wait_timeout = 1');
+            const [[claim]] = await connection.query(
+                "SELECT JSON_UNQUOTE(JSON_EXTRACT(CollectionSummaryJson, '$.owner')) AS owner FROM StackCTRLIntelligenceScheduleRuns WHERE DeduplicationKey = ?",
+                [key]
+            );
+            assert.equal(await renewClaim(connection, { key, owner: claim.owner }, 60000), true,
+                'child batches must not hold the lease row lock');
+            renewedDuringWrites = true;
+        } finally {
+            await connection.query('SET SESSION innodb_lock_wait_timeout = DEFAULT');
+            connection.release();
+        }
+    }, atCommit: async db => {
         // This hook runs after the store's final SELECT ... FOR UPDATE and before COMMIT.
         const contender = await pool.getConnection();
         try {
@@ -57,6 +75,7 @@ async function verifyNetworkPublication(pool) {
             contender.release();
         }
     } });
+    assert.equal(renewedDuringWrites, true);
     assert.equal((await rows())[0].ID, first.snapshotId);
 
     const controller = new AbortController();
@@ -64,6 +83,15 @@ async function verifyNetworkPublication(pool) {
         /cancelled in transaction/);
     await assert.rejects(publish({ ttlMs: 500, afterChild: () => new Promise(resolve => setTimeout(resolve, 600)) }),
         { code: 'GRAPH_COLLECTION_OWNERSHIP_LOST' });
+    let takeover;
+    const key = claimKey(7, scope.tenantId, scope.source);
+    await assert.rejects(publish({ ttlMs: 500, afterChild: async () => {
+        if (takeover) return;
+        await new Promise(resolve => setTimeout(resolve, 600));
+        takeover = await acquireClaim(pool, key, 7, scope.source, 60000, 'takeover-during-child-writes');
+        assert.ok(takeover);
+    } }), { code: 'GRAPH_COLLECTION_OWNERSHIP_LOST' });
+    await releaseClaim(pool, takeover);
     await assert.rejects(publish({ afterChild: db => db.destroy() }), /closed state|closed connection|connection lost/i);
     assert.deepEqual((await rows()).map(row => row.ID), [first.snapshotId]);
     assert.equal((await pool.query('SELECT ID FROM StackCTRLNetworkEvidence'))[0].length, first.recordCount);

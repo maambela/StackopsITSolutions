@@ -53,7 +53,7 @@ async function releaseClaim(pool, claim) {
     );
 }
 
-async function runWithCollectionOwnership(pool, { companyId, tenantId, source, signal, maxMs = 180000, ttlMs = 60000, logger = console, onOwnershipLost }, collect) {
+async function runWithCollectionOwnership(pool, { companyId, tenantId, source, signal, maxMs = 180000, ttlMs = 60000, logger = console, onOwnershipLost, onRelease }, collect) {
     signal?.throwIfAborted();
     const claim = await acquireClaim(pool, claimKey(companyId, tenantId, source), companyId, source, ttlMs, randomUUID());
     if (!claim) return { companyId, source, status: 'already_running' };
@@ -74,6 +74,7 @@ async function runWithCollectionOwnership(pool, { companyId, tenantId, source, s
         return await ownership.run(realClaim, collect);
     } finally {
         clearInterval(timer);
+        onRelease?.();
         // The owner predicate makes an already queued renewal harmless.
         await releaseClaim(pool, claim).catch(error => logger.warn('[Graph Collection Ownership] Release failed:', error.message));
     }
@@ -83,14 +84,14 @@ function collectionOwnershipError() {
     return Object.assign(new Error('Graph collection ownership expired before publication'), { code: 'GRAPH_COLLECTION_OWNERSHIP_LOST' });
 }
 
-async function assertCollectionOwner(connection, companyId) {
+async function assertCollectionOwner(connection, companyId, { lock = true } = {}) {
     const claim = ownership.getStore();
     if (!claim) return;
     claim.signal?.throwIfAborted();
     if (claim.companyId === Number(companyId) && performance.now() < claim.deadline) {
         const [rows] = await connection.query(
             `SELECT ID FROM StackCTRLIntelligenceScheduleRuns WHERE DeduplicationKey = ?
-             AND RunType = ? AND ${owner} = ? AND ${expiry} > ${dbTime} FOR UPDATE`,
+             AND RunType = ? AND ${owner} = ? AND ${expiry} > ${dbTime}${lock ? ' FOR UPDATE' : ''}`,
             validClaim(claim)
         );
         if (rows.length) return;

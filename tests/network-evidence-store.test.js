@@ -296,6 +296,26 @@ test('scheduled and enterprise paths create scoped Network evidence without dash
     assert.equal(snapshots.length, 2);
 });
 
+test('timeout timing records the active Cloudflare fetch even before the collector settles', async () => {
+    const { worker, state, snapshots } = networkCollectorFixture();
+    let release;
+    let started;
+    const fetched = new Promise(resolve => { started = resolve; });
+    state.beforeFetch = () => new Promise(resolve => { release = resolve; started(); });
+    const result = worker().collect(7);
+    await fetched;
+    try {
+        await assert.rejects(result, { code: 'STACKCTRL_COLLECTOR_TIMEOUT' });
+        const timing = state.events.find(event => event.event === 'network_evidence_collection_timing' && event.status === 'cancelled');
+        assert.equal(timing.stage, 'cloudflare_fetch');
+        assert.equal(timing.errorCode, 'STACKCTRL_COLLECTOR_TIMEOUT');
+        assert.ok(timing.timingsMs.cloudflare_fetch >= 0);
+        assert.equal(snapshots.length, 0);
+    } finally {
+        release();
+    }
+});
+
 test('disabled network collection blocks every trigger and preserves archived evidence reads', async () => {
     const { worker, pool, snapshots, children, state } = networkCollectorFixture();
     const { scheduled, refresh, collect } = worker();
