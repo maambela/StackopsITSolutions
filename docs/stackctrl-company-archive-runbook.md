@@ -20,6 +20,8 @@ A short read-only transaction captures per-table high-water keys. The export str
 
 Network Evidence reads up to eight checkpoints in one streamed query on the same connection. Checkpoint sizes, verification, and resume behaviour stay compatible with version 1 archives. If a larger query reaches the MySQL time limit, the exporter continues from the last sealed checkpoint using one page per query. This reduces database round trips. Compression and file syncing still happen for each checkpoint.
 
+Tenant evidence snapshots keep their 16-row archive checkpoints. The exporter reads up to four rows per query and switches to one row per query for the rest of the table if MySQL reports a timeout. It resumes from the last row already streamed into the current checkpoint. If a single-row query fails, the exporter reports the table and checkpoint and leaves the preceding sealed files available for resume. Source reconciliation uses the same smaller reads.
+
 ## Verify and restore
 
 ```powershell

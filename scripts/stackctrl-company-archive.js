@@ -52,6 +52,7 @@ async function main() {
 }
 
 main().catch(error => {
-    console.error(error.code || error.message);
+    const context = error.archiveTable ? ' [' + error.archiveTable + ' ' + error.archiveCheckpoint + ']' : '';
+    console.error((error.code || error.message) + context);
     process.exitCode = 1;
 });

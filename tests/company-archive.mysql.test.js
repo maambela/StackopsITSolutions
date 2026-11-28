@@ -123,6 +123,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         await fs.writeFile(first + '.test.partial', 'unpublished interrupted output');
         await source.query("INSERT INTO StackCTRLTenantEvidenceSnapshots (ID,CompanyID) VALUES (9007199254740994,1)");
         let killed = false, timedOut = false, singlePageReads = 0;
+        const tenantReadLimits = [];
         await exportArchive(archive, async () => {
             const connection = await openReader();
             const query = connection.connection.query.bind(connection.connection);
@@ -141,6 +142,20 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
                     singlePageReads++;
                 }
                 const command = query(argument, ...rest);
+                if (argument?.sql?.includes('FROM ' + mysql.escapeId('StackCTRLTenantEvidenceSnapshots')) &&
+                    argument.sql.includes('ORDER BY ')) {
+                    tenantReadLimits.push(Number(argument.sql.match(/LIMIT (\d+)$/)[1]));
+                    if (tenantReadLimits.length === 1) {
+                        const original = command.stream.bind(command);
+                        command.stream = (...options) => Readable.from((async function* () {
+                            let count = 0;
+                            for await (const row of original(...options)) {
+                                if (count++ < 2) yield row;
+                            }
+                            throw Object.assign(new Error('simulated timeout after two tenant rows'), { code: 'ER_QUERY_TIMEOUT' });
+                        })());
+                    }
+                }
                 if (networkRead && !killed) {
                     killed = true;
                     const original = command.stream.bind(command);
@@ -157,6 +172,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         assert.ok(killed);
         assert.ok(timedOut);
         assert.equal(singlePageReads, 2, 'remaining short page and fresh empty query close the table');
+        assert.deepEqual(tenantReadLimits, [4, 1, 1, 1, 1], 'tenant snapshot timeout resumes after streamed rows');
         assert.deepEqual(await fs.readFile(networkLast), networkCheckpoint);
         assert.deepEqual(await fs.readFile(first), initialBytes);
         const args = [require.resolve('../scripts/stackctrl-company-archive.js'), 'verify', archive];
@@ -165,6 +181,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         assert.equal(checked.tables.StackCTRLNetworkEvidence.rows, 4101);
         assert.equal(checked.tables.StackCTRLNetworkEvidence.parts, 10);
         assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.rows, 4);
+        assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.parts, 2, 'archive keeps a single data checkpoint');
         assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.last, preciseIds[1]);
         assert.equal(checked.tables.StackCTRLIntelligenceScheduleRuns.rows, 1);
         assert.equal(checked.tables.StackCTRLRawSecurityRecords.rows, 1);

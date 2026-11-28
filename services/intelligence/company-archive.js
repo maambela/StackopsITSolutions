@@ -14,6 +14,8 @@ const {
 
 const version = 1;
 const networkReadPages = 8;
+const tenantSnapshotTable = 'StackCTRLTenantEvidenceSnapshots';
+const tenantSnapshotReadSize = 4;
 const partName = index => String(index).padStart(9, '0') + '.ndjson.gz';
 const encode = value => JSON.stringify(value) + '\n';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -96,6 +98,40 @@ function page(connection, table, after, limit = table.pageSize) {
     return stream;
 }
 
+async function* tenantSnapshotRows(connection, table, after, settings) {
+    const keyIndex = table.columns.findIndex(column => column.name === table.key);
+    let remaining = table.pageSize;
+    while (remaining > 0) {
+        const limit = Math.min(remaining, settings.tenantSnapshotReadSize);
+        const source = page(connection, table, after, limit);
+        let count = 0;
+        try {
+            for await (const row of source) {
+                after = row[keyIndex];
+                count++;
+                remaining--;
+                yield row;
+            }
+        } catch (error) {
+            if (error.code !== 'ER_QUERY_TIMEOUT' || limit === 1) throw error;
+            settings.tenantSnapshotReadSize = 1;
+            continue;
+        } finally {
+            source.destroy();
+        }
+        if (count < limit) return;
+    }
+}
+
+function checkpointSource(connection, table, after, limit, settings) {
+    if (table.upper === null) return Readable.from([]);
+    if (table.name === tenantSnapshotTable) {
+        // Keep the 16-row archive format even when MySQL needs smaller reads.
+        return Readable.from(tenantSnapshotRows(connection, table, after, settings), { highWaterMark: 1 });
+    }
+    return page(connection, table, after, limit);
+}
+
 async function writePart(directory, manifest, table, cursor, first, rows, endOfWindow) {
     const file = path.join(directory, table.name, partName(cursor.parts));
     let count = 0;
@@ -127,9 +163,9 @@ async function writePart(directory, manifest, table, cursor, first, rows, endOfW
     return nextCursor(cursor, count, last, digest);
 }
 
-async function writeWindow(directory, manifest, table, entry, connection, pages) {
+async function writeWindow(directory, manifest, table, entry, connection, pages, settings) {
     const limit = table.pageSize * pages;
-    const source = table.upper === null ? Readable.from([]) : page(connection, table, entry.cursor.last, limit);
+    const source = checkpointSource(connection, table, entry.cursor.last, limit, settings);
     const rows = source[Symbol.asyncIterator]();
     try {
         for (let part = 0; part < pages; part++) {
@@ -332,6 +368,7 @@ async function exportArchive(directory, openSource) {
     const archive = await inspectArchive(directory);
     if (archive.final) return archive.final;
     const { manifest, tables } = archive;
+    const settings = { tenantSnapshotReadSize };
     let retries = 0;
     while (true) {
         try {
@@ -345,10 +382,14 @@ async function exportArchive(directory, openSource) {
                     while (!entry.cursor.finished) {
                         const before = entry.cursor.parts;
                         try {
-                            await writeWindow(directory, manifest, table, entry, connection, pages);
+                            await writeWindow(directory, manifest, table, entry, connection, pages, settings);
                         } catch (error) {
                             if (entry.cursor.parts > before) retries = 0;
-                            if (pages === 1 || error.code !== 'ER_QUERY_TIMEOUT') throw error;
+                            if (pages === 1 || error.code !== 'ER_QUERY_TIMEOUT') {
+                                error.archiveTable = table.name;
+                                error.archiveCheckpoint = partName(entry.cursor.parts);
+                                throw error;
+                            }
                             pages = 1;
                             continue;
                         }
@@ -399,11 +440,12 @@ async function verifyArchive(directory) {
 async function reconcileArchive(directory, openSource) {
     const archive = await verifiedArchive(directory);
     const { manifest, tables } = archive;
+    const settings = { tenantSnapshotReadSize };
     await checkedSource(openSource, manifest.source, async connection => {
         validateSchema(manifest, await readCatalog(connection, manifest.tables.map(table => table.name)));
         for (const table of manifest.tables) {
             for (const part of tables.get(table.name).parts) {
-                const source = table.upper === null ? Readable.from([]) : page(connection, table, part.before.last);
+                const source = checkpointSource(connection, table, part.before.last, table.pageSize, settings);
                 const iterator = source[Symbol.asyncIterator]();
                 try {
                     const checked = await readPart(part.file, manifest, table, part.before, async row => {
