@@ -1,4 +1,4 @@
-# Phase 6 — Storage and retention recommendations
+# Phase 6 — Storage measurements and bounded retention
 
 ## Start with storage avoided per successful observation
 
@@ -14,9 +14,30 @@ The audit returns `invalid_reference` or `record_count_mismatch` before assignin
 
 Track header and anchor growth separately. For tenant snapshots and schedule summaries, use bounded samples of known primary keys and compare bytes per column. For saved reports, keep existing report outputs and track duplicated sections before designing a new writer format.
 
-## Approval gates before any retention change
+## Company 1 dry run
 
-- Agree on retention windows and audit or legal holds with the data owner. Confirm every consumer can read retained and archived data. Age alone cannot identify expendable data.
-- Make dependency protection enforceable before pruning. For Network Evidence references, use an indexed inbound reference or a restrictive foreign key design that can prove no live observation depends on an anchor. A bounded sample of JSON references cannot prove a negative for retention.
-- Build a dry run that returns IDs, reasons, counts and estimated bytes. Compare before and after results for representative historical reports, Power BI exports, evidence audits and fresh dashboard reads. Verify restores before any production deletion.
-- Submit any cleanup, archival destination or table rebuild as a separate approval. Physical space reclamation and reduced future writes are separate measurements. Prefer reducing new storage first.
+Set the existing database connection settings explicitly in the shell (`DB_HOST` or `DB_SOCKET_PATH`, `DB_NAME`, `DB_USER`, and the account's connection credentials). Use a read-only account through the approved private connection. The cutoff is a UTC date supplied by the operator.
+
+```powershell
+node scripts/stackctrl-retention.js --dry-run YYYY-MM-DD
+```
+
+Run one page at a time. The result lists up to 25 failed Network Evidence header IDs, any detected dependency, the JSON and text bytes eligible under the local rules, and `nextAfterId` for a follow-up page. A full page may be followed by an empty page. The five-row samples for tenant snapshots, Sunbird reports, and schedule runs show bytes per payload column without exporting payload bodies. Recent IDs below the specified cutoff provide a sample rather than a total. Schedule samples exclude Phase 2 lease rows. The sample JSON lengths use text-rendered bytes. Network header JSON sizes use native MySQL JSON storage bytes.
+
+The scheduler status endpoint supports `GET /api/stackctrl/intelligence/scheduler/status?companyId=1&includePayloads=false` for admin callers that need status and links alone. Sorted status reads select IDs before loading payloads. Existing clients can keep the default full response. A saved Sunbird PDF reads its payload and the fields used to render it.
+
+## Retention eligibility and approval
+
+The only cleanup scope implemented is old Company 1 failed Network Evidence headers with no child rows, expected evidence or reference, and no inbound reference from another Company 1 observation. Every complete observation and physical source remains protected, including the latest complete snapshot. Historical tenant snapshots, Sunbird reports, audit rows and Intelligence schedule runs remain accessible. Suspended Intelligence reporting and Phase 4 reuse prevent avoidable new payload growth.
+
+Production cleanup requires separate approval after the data owner reviews the exact IDs, audit and legal holds, direct SQL/report dependencies and backup restoration. Confirm metadata visibility for all schemas with potential inbound foreign keys and for DELETE triggers on the snapshot table. Keep schema changes out of the cleanup window. Copy only the reviewed `approval` object into a JSON file. Omit any held ID. Use an approved maintenance account for the single reviewed batch.
+
+```powershell
+node scripts/stackctrl-retention.js --apply-approved reviewed-approval.json
+```
+
+The command locks and rechecks every approved header, verifies the database schema and checks references and child rows again. A conflicting row lock, newly detected dependency or changed eligibility blocks the batch. If commit is uncertain, reconcile those IDs against the table before considering another run. Generate a fresh dry run for each batch. There is no automatic cleanup or retry.
+
+For large payload tables, the next prerequisite is an owner-confirmed mapping of published reports, stored comparisons, audit and legal holds, retention windows, and external readers. For complete Network Evidence anchors, pruning requires an enforceable inbound-reference inventory. The current manual cleanup bypasses this issue by excluding every complete header and every physical evidence record.
+
+Logical payload bytes avoided or deleted do not predict Cloud SQL disk usage. InnoDB may reuse freed space inside existing files. Measuring physical reclamation or planning a table rebuild is a separate maintenance decision.

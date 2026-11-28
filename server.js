@@ -7531,7 +7531,7 @@ app.get('/api/sunbird/reports/:id/pdf', authenticateToken, async (req, res) => {
         console.log(`[Reports] PDF generation starting for report #${req.params.id}`);
         
         const [rows] = await pool.query(
-            'SELECT * FROM SunbirdReports WHERE ID = ? AND CompanyID = ? LIMIT 1',
+            'SELECT ID, Payload, PeriodStart, PeriodEnd FROM SunbirdReports WHERE ID = ? AND CompanyID = ? LIMIT 1',
             [req.params.id, context.companyId]
         );
         if (!rows.length) return res.status(404).json({ success: false, message: 'Report not found' });

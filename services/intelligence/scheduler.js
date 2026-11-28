@@ -858,19 +858,33 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
         });
     }
 
-    async function getSchedulerStatus(companyId = null) {
+    async function getSchedulerStatus(companyId = null, { includePayloads = true } = {}) {
         const params = [];
         const where = companyId ? 'WHERE CompanyID = ?' : '';
         if (companyId) params.push(companyId);
+        const columns = includePayloads ? 'scheduleRun.*' : `scheduleRun.ID, scheduleRun.CompanyID,
+            scheduleRun.ScheduleID, scheduleRun.ScheduleKey, scheduleRun.RunType, scheduleRun.TriggerType,
+            scheduleRun.Status, scheduleRun.SnapshotID, scheduleRun.IntelligenceRunID, scheduleRun.ErrorMessage,
+            scheduleRun.StartedAt, scheduleRun.CompletedAt, scheduleRun.CreatedAt`;
+        // Rank lightweight keys before fetching the JSON payloads of the selected runs.
+        const listRuns = async (filter, limit) => {
+            const [rows] = await pool.query(`SELECT ${columns}
+             FROM (
+                 SELECT ID, StartedAt FROM StackCTRLIntelligenceScheduleRuns
+                 ${where || 'WHERE 1=1'} AND ${filter} ORDER BY StartedAt DESC, ID DESC LIMIT ${limit}
+             ) selected
+             JOIN StackCTRLIntelligenceScheduleRuns scheduleRun ON scheduleRun.ID = selected.ID`, params);
+            return rows.sort((left, right) => new Date(right.StartedAt) - new Date(left.StartedAt) || right.ID - left.ID);
+        };
         const [recentRuns, failedRuns, snapshotRows, analysisRows] = await Promise.all([
-            pool.query(`SELECT * FROM StackCTRLIntelligenceScheduleRuns ${where || 'WHERE 1=1'} AND RunType <> 'graph_collection_claim' ORDER BY StartedAt DESC LIMIT 100`, params),
-            pool.query(`SELECT * FROM StackCTRLIntelligenceScheduleRuns ${where}${where ? ' AND' : ' WHERE'} Status = 'failed' ORDER BY StartedAt DESC LIMIT 50`, params),
+            listRuns("RunType <> 'graph_collection_claim'", 100),
+            listRuns("Status = 'failed'", 50),
             pool.query(`SELECT CompanyID, MAX(CreatedAt) AS LastSnapshotAt FROM StackCTRLTenantEvidenceSnapshots ${where} GROUP BY CompanyID`, params),
             pool.query(`SELECT CompanyID, MAX(CreatedAt) AS LastAnalysisAt FROM StackCTRLTenantAIOutputs ${where} GROUP BY CompanyID`, params)
         ]);
         return {
-            recentRuns: recentRuns[0],
-            failedRuns: failedRuns[0],
+            recentRuns,
+            failedRuns,
             lastSnapshots: snapshotRows[0],
             lastAnalyses: analysisRows[0]
         };

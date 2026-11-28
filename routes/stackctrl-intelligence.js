@@ -244,7 +244,7 @@ function createStackCTRLIntelligenceRouter({
             if (companyId != null && (!Number.isInteger(companyId) || companyId <= 0)) {
                 return res.status(400).json({ success: false, message: 'companyId must be valid' });
             }
-            const status = await schedulerService.getSchedulerStatus(companyId);
+            const status = await schedulerService.getSchedulerStatus(companyId, { includePayloads: req.query?.includePayloads !== 'false' });
             res.json({
                 success: true,
                 companyId,
