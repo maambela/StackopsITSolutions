@@ -286,8 +286,12 @@ function deriveNetworkEvidence(payload = {}) {
 }
 
 function createNetworkEvidenceStore({ pool, logger = console, now = () => new Date(),
-    reuseIdenticalEvidence = process.env.NETWORK_EVIDENCE_DEDUPLICATION_ENABLED === 'true' } = {}) {
+    reuseIdenticalEvidence = process.env.NETWORK_EVIDENCE_DEDUPLICATION_ENABLED === 'true',
+    deduplicationCompanyIds = process.env.NETWORK_EVIDENCE_DEDUPLICATION_COMPANY_IDS || '' } = {}) {
     if (!pool?.query) throw new Error('Network evidence storage requires a database pool');
+    const requestedCompanies = deduplicationCompanyIds.split(',').map(value => value.trim());
+    const allowedCompanies = new Set(requestedCompanies.every(value => /^[1-9]\d*$/.test(value) &&
+        Number.isSafeInteger(Number(value))) ? requestedCompanies.map(Number) : []);
 
     async function ensureSchema() {
         for (const statement of NETWORK_EVIDENCE_SCHEMA) await pool.query(statement);
@@ -370,7 +374,7 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
                     return { companyId: numericCompanyId, status: 'superseded' };
                 }
             }
-            if (reuseIdenticalEvidence && transactionStarted && evidence.isComplete &&
+            if (reuseIdenticalEvidence && allowedCompanies.has(numericCompanyId) && transactionStarted && evidence.isComplete &&
                 evidence.evidenceRows.length && /^[a-f0-9]{64}$/.test(accountScope || '')) {
                 const [[latest]] = await connection.query(
                     `SELECT ID, CompanyID, TenantKey, CollectionStatus, IsComplete,

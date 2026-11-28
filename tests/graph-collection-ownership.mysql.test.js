@@ -195,7 +195,8 @@ async function verifyBoundedPoolCheckout(options, database, t) {
 async function verifyNetworkDeduplication(pool) {
     const events = [];
     const store = createNetworkEvidenceStore({
-        pool, reuseIdenticalEvidence: true, logger: { log() {}, info: line => events.push(JSON.parse(line)) }
+        pool, reuseIdenticalEvidence: true, deduplicationCompanyIds: '29',
+        logger: { log() {}, info: line => events.push(JSON.parse(line)) }
     });
     const apps = Array.from({ length: 2973 }, (_, id) => ({ id: String(id), name: 'App', note: 'fixture' }));
     const companyId = 29;
@@ -239,8 +240,9 @@ async function verifyNetworkDeduplication(pool) {
     assert.equal((await read()).evidence.length, 0, 'invalid reference cannot load a different company');
     await save('2026-11-28T08:00:00Z', 'b'.repeat(64));
     await save('2026-11-28T08:00:00Z', 'b'.repeat(64), 30);
-    await save('2026-11-28T08:01:00Z', 'b'.repeat(64), 30, apps.slice(1));
-    assert.deepEqual(events.filter(event => event.event === 'network_evidence_records_published').slice(-3).map(event => event.insertCommands), [12, 12, 12]);
+    await save('2026-11-28T08:01:00Z', 'b'.repeat(64), 30);
+    await save('2026-11-28T08:01:00Z', 'b'.repeat(64), companyId, apps.slice(1));
+    assert.deepEqual(events.filter(event => event.event === 'network_evidence_records_published').slice(-4).map(event => event.insertCommands), [12, 12, 12, 12]);
 }
 
 async function verifyNetworkCollectorRefresh(pool, source) {
