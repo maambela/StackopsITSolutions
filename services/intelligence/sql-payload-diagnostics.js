@@ -212,7 +212,7 @@ function createSqlPayloadDiagnostics(connection, { companyId, logger = console, 
             throw error;
         }
     }
-    return { query, failure };
+    return { query, failure, getSessionPacketLimit: () => metadata.sessionMaxAllowedPacket };
 }
 
 async function onSqlPayloadConnection(database, work) {

@@ -23,6 +23,7 @@ async function verifyNetworkPublication(pool) {
             async getConnection() {
                 const db = await pool.getConnection();
                 return {
+                    connection: db.connection, threadId: db.threadId, format: db.format.bind(db),
                     beginTransaction: db.beginTransaction.bind(db), rollback: db.rollback.bind(db),
                     release: db.release.bind(db), destroy: db.destroy.bind(db),
                     async query(sql, params) {
@@ -36,7 +37,8 @@ async function verifyNetworkPublication(pool) {
         } });
         return runWithCollectionOwnership(pool, { ...scope, signal, ttlMs }, () => store.persistProcessedEvidence({
             companyId: scope.companyId, collectionStartedAt: new Date(), signal,
-            payload: { success: true, fetchedAt: observed, overview: { identityProviders: 0 }, apps: [{ id: 'a', name: 'App' }] }
+            payload: { success: true, fetchedAt: observed, overview: { identityProviders: 0 },
+                apps: Array.from({ length: 257 }, (_, index) => ({ id: 'app-' + index, name: 'App' })) }
         }));
     };
     const first = await publish({ atCommit: async db => {
@@ -74,6 +76,61 @@ async function verifyNetworkPublication(pool) {
     assert.equal((await publish()).status, 'superseded');
     assert.deepEqual(await rows(), committed);
     assert.equal((await publish({ observed: '2026-11-28T12:00:00Z' })).isComplete, true);
+}
+
+async function verifyNetworkBatchLimits(pool) {
+    const commands = [];
+    const publicationEvents = [];
+    const store = createNetworkEvidenceStore({
+        logger: { log() {}, info(text) { publicationEvents.push(JSON.parse(text)); } },
+        pool: {
+            query: pool.query.bind(pool),
+            async getConnection() {
+                const connection = await pool.getConnection();
+                const query = connection.query.bind(connection);
+                connection.query = (sql, args) => {
+                    if (sql.startsWith('INSERT INTO StackCTRLNetworkEvidence ')) {
+                        commands.push({ count: args.length / 9, bytes: Buffer.byteLength(connection.format(sql, args)) + 1 });
+                    }
+                    return query(sql, args);
+                };
+                return connection;
+            }
+        }
+    });
+    const note = 'é名😀"\\'.repeat(30_000);
+    const apps = Array.from({ length: 6 }, (_, index) => ({ id: 'escaped-' + index, name: 'App', note }));
+    const overview = { identityProviders: 0 };
+    const first = await store.persistProcessedEvidence({ companyId: 18, payload: { success: true, overview, apps } });
+    assert.equal(first.recordCount, apps.length);
+    assert.ok(commands.length > 1, 'serialized byte limit splits a batch below the record limit');
+    assert.ok(commands.every(({ count, bytes }) => count <= 256 && bytes <= 1024 ** 2));
+    const storedEvent = publicationEvents.find(event => event.event === 'network_evidence_records_published');
+    assert.equal(storedEvent.insertCommands, commands.length);
+    assert.equal(storedEvent.maxCommandBytes, Math.max(...commands.map(command => command.bytes)));
+    const [saved] = await pool.query(
+        'SELECT ProcessedEvidenceJson FROM StackCTRLNetworkEvidence FORCE INDEX (ix_network_evidence_snapshot) WHERE SnapshotID = ? ORDER BY ID',
+        [first.snapshotId]
+    );
+    assert.deepEqual(saved.map(row => row.ProcessedEvidenceJson), apps);
+
+    const duplicate = [...Array.from({ length: 256 }, (_, index) => ({ id: 'id-' + index, name: 'App' })),
+        { id: 'id-0', name: 'Duplicate in a later batch' }];
+    commands.length = 0;
+    await assert.rejects(store.persistProcessedEvidence({ companyId: 18, payload: { success: true, overview, apps: duplicate } }),
+        { code: 'ER_DUP_ENTRY' });
+    assert.deepEqual(commands.map(command => command.count), [256, 1]);
+    const [remaining] = await pool.query('SELECT ID FROM StackCTRLNetworkEvidenceSnapshots WHERE CompanyID = 18');
+    assert.deepEqual(remaining, [{ ID: first.snapshotId }]);
+    assert.equal((await pool.query('SELECT COUNT(*) AS n FROM StackCTRLNetworkEvidence WHERE CompanyID = 18'))[0][0].n, apps.length);
+
+    commands.length = 0;
+    const oversized = [{ id: 'too-large', name: 'App', note: 'x'.repeat(32 * 1024 ** 2) }];
+    await assert.rejects(store.persistProcessedEvidence({ companyId: 18, payload: { success: true, overview, apps: oversized } }),
+        { code: 'SNAPSHOT_SQL_PAYLOAD_TOO_LARGE' });
+    assert.equal(commands.length, 0);
+    const [intact] = await pool.query('SELECT ID FROM StackCTRLNetworkEvidenceSnapshots WHERE CompanyID = 18');
+    assert.deepEqual(intact, [{ ID: first.snapshotId }]);
 }
 
 async function verifyNetworkCollectorRefresh(pool, source) {
@@ -260,6 +317,7 @@ test('isolated MySQL serializes claims, fences old writers and rolls back failed
         assert.equal(isolated.sourceAudit.alertsComplete, false);
         assert.equal(isolated.sourceAudit.cacheSequence, 3);
         await verifyNetworkPublication(pool);
+        await verifyNetworkBatchLimits(pool);
         await verifyNetworkCollectorRefresh(pool, source);
     } finally {
         await pool?.end();

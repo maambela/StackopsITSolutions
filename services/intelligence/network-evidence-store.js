@@ -2,7 +2,13 @@ const crypto = require('crypto');
 const { buildNetworkDashboardSource } = require('./network-dashboard-source');
 const { buildRiskEngine } = require('./risk-engine');
 const { assertCollectionOwner } = require('./graph-collection-ownership');
-const { createSqlPayloadDiagnostics } = require('./sql-payload-diagnostics');
+const { connectionUnusable, createSqlPayloadDiagnostics, measureQuery } = require('./sql-payload-diagnostics');
+
+const networkRecordInsert = 'INSERT INTO StackCTRLNetworkEvidence ' +
+    '(SnapshotID, CompanyID, TenantKey, EvidenceKind, SourceID, Name, Status, ProcessedEvidenceJson, CollectedAt) VALUES ';
+const networkRecordTuple = '(?, ?, ?, ?, ?, ?, ?, ?, ?)';
+const networkBatchMaxRecords = 256;
+const networkBatchMaxBytes = 1024 * 1024;
 
 const NETWORK_EVIDENCE_SCHEMA = [
     `CREATE TABLE IF NOT EXISTS StackCTRLNetworkEvidenceSnapshots (
@@ -133,6 +139,59 @@ function mysqlDateTime(value) {
     const date = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(date.getTime())) return null;
     return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+async function insertNetworkRecords(connection, diagnostics, rows, { snapshotId, companyId, tenantKey, collectedAt, signal }) {
+    const sessionLimit = diagnostics.getSessionPacketLimit();
+    const batchByteLimit = sessionLimit ? Math.min(networkBatchMaxBytes, Math.floor(sessionLimit / 2)) : 0;
+    const prefixBytes = 1 + Buffer.byteLength(networkRecordInsert);
+    let batchBytes = prefixBytes;
+    let values = [];
+    let count = 0;
+    let commandCount = 0;
+    let maxCommandBytes = null;
+
+    async function sendBatch(parameters, size, commandBytes) {
+        const tuples = Array(size).fill(networkRecordTuple).join(', ');
+        await diagnostics.query('network_evidence_record_insert', networkRecordInsert + tuples, parameters, {
+            signal, quiet: true, columns: { ProcessedEvidenceJson: Array.from({ length: size }, (_, index) => index * 9 + 7) }
+        });
+        commandCount++;
+        if (commandBytes != null) maxCommandBytes = Math.max(maxCommandBytes || 0, commandBytes);
+    }
+
+    async function flush() {
+        if (!count) return;
+        await sendBatch(values, count, batchBytes);
+        values = [];
+        count = 0;
+        batchBytes = prefixBytes;
+    }
+
+    for (const row of rows) {
+        signal?.throwIfAborted();
+        const parameters = [
+            snapshotId, companyId, tenantKey, row.kind, row.sourceId, row.name, row.status,
+            JSON.stringify(row.processed), collectedAt
+        ];
+        const tupleCommand = batchByteLimit
+            ? measureQuery(connection, networkRecordTuple, parameters, {}).commandBytes : null;
+        const tupleBytes = tupleCommand == null ? null : tupleCommand - 1;
+        const singleBytes = tupleBytes == null ? null : prefixBytes + tupleBytes;
+        if (singleBytes == null || singleBytes > batchByteLimit) {
+            // Preserve existing single-record handling for unusual records and unknown formatters.
+            // The SQL payload guard still enforces the session limit on a measurable singleton.
+            await flush();
+            await sendBatch(parameters, 1, singleBytes);
+            continue;
+        }
+        if (count >= networkBatchMaxRecords || (count && batchBytes + 2 + tupleBytes > batchByteLimit)) await flush();
+        batchBytes += tupleBytes + (count ? 2 : 0);
+        values.push(...parameters);
+        count++;
+    }
+    await flush();
+    return { commandCount, maxCommandBytes };
 }
 
 function deriveNetworkEvidence(payload = {}) {
@@ -277,6 +336,9 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
         });
         let snapshotId = null;
         let transactionStarted = false;
+        let committing = false;
+        let reusable = true;
+        let insertStats;
         try {
             signal?.throwIfAborted();
             if (typeof connection.beginTransaction === 'function') {
@@ -346,35 +408,49 @@ function createNetworkEvidenceStore({ pool, logger = console, now = () => new Da
             });
             snapshotId = snapshotResult.insertId;
 
-            for (const row of evidence.evidenceRows) {
-                signal?.throwIfAborted();
-                const evidenceInsert = buildInsert('StackCTRLNetworkEvidence', {
-                    SnapshotID: snapshotId,
-                    CompanyID: numericCompanyId,
-                    TenantKey: tenantKey,
-                    EvidenceKind: row.kind,
-                    SourceID: row.sourceId,
-                    Name: row.name,
-                    Status: row.status,
-                    ProcessedEvidenceJson: JSON.stringify(row.processed),
-                    CollectedAt: mysqlDateTime(collectedAt)
-                });
-                await diagnostics.query('network_evidence_record_insert', evidenceInsert.sql, evidenceInsert.values, {
-                    signal, quiet: true, columns: { ProcessedEvidenceJson: 7 }
-                });
-            }
+            insertStats = await insertNetworkRecords(connection, diagnostics, evidence.evidenceRows, {
+                snapshotId, companyId: numericCompanyId, tenantKey, collectedAt: mysqlDateTime(collectedAt), signal
+            });
             if (verifyCompany) await verifyCompany(connection);
             await assertCollectionOwner(connection, numericCompanyId);
             signal?.throwIfAborted();
-            if (typeof connection.commit === 'function') await connection.commit();
+            if (typeof connection.commit === 'function') {
+                committing = true;
+                await connection.commit();
+            }
         } catch (error) {
-            if (transactionStarted) await connection.rollback().catch(() => connection.destroy?.());
+            const lost = connectionUnusable(connection, error);
+            reusable = !lost && !committing;
+            if (transactionStarted && !lost) {
+                try {
+                    await connection.rollback();
+                } catch (rollbackError) {
+                    reusable = false;
+                    diagnostics.failure('snapshot_transaction_rollback_failed', 'network_evidence_rollback', rollbackError);
+                }
+            }
             throw error;
         } finally {
-            if (ownsConnection && typeof connection.release === 'function') connection.release();
+            if (ownsConnection) {
+                if (reusable) connection.release?.();
+                else {
+                    try { connection.destroy?.(); } catch (error) {
+                        diagnostics.failure('snapshot_sql_execution_failed', 'network_evidence_dispose', error);
+                    }
+                }
+            }
         }
 
         logger.log(`[Network Evidence] Stored snapshot ${snapshotId} with ${evidence.evidenceRows.length} processed network records.`);
+        try {
+            logger.info?.(JSON.stringify({
+                event: 'network_evidence_records_published', companyId: numericCompanyId, snapshotId, collectionTrigger,
+                recordCount: evidence.evidenceRows.length, insertCommands: insertStats.commandCount,
+                maxCommandBytes: insertStats.maxCommandBytes
+            }));
+        } catch {
+            // Telemetry must not turn a committed snapshot into a reported failure.
+        }
         return {
             snapshotId,
             companyId: numericCompanyId,
