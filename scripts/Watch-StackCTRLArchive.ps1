@@ -44,7 +44,19 @@ function Add-FooterCount($Progress, $Part, [long]$Count) {
     if ($Count -eq 0) { $Part.Table.Done = $true }
 }
 
-function Find-SealedParts($Progress, $Tables, [bool]$ReadFooters) {
+function Read-GzipInputSize([string]$Path, [byte[]]$Buffer) {
+    $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+    try {
+        # The producer writes one gzip stream. ISIZE is the input size modulo 2^32.
+        $null = $file.Seek(-4, [IO.SeekOrigin]::End)
+        if ($file.Read($Buffer, 0, 4) -ne 4) { throw 'Incomplete gzip size trailer.' }
+        return [long][BitConverter]::ToUInt32($Buffer, 0)
+    } finally {
+        $file.Dispose()
+    }
+}
+
+function Find-SealedParts($Progress, $Tables, [bool]$ReadFooters, [bool]$MeasureRate) {
     foreach ($table in $Tables) {
         if ($table.Done -and $ReadFooters) { continue }
         while ($true) {
@@ -54,6 +66,10 @@ function Find-SealedParts($Progress, $Tables, [bool]$ReadFooters) {
             $table.Files++
             $table.Bytes += $file.Length
             $table.LastSeal = $file.LastWriteTimeUtc
+            if ($MeasureRate) {
+                try { $Progress.InputBytes += Read-GzipInputSize $path $Progress.SizeTrailer }
+                catch { $Progress.UnreadableSizes++ }
+            }
             if (!$ReadFooters) { continue }
             $Progress.RowUpperBound += $table.PageSize
             $part = @{ Path = $path; Table = $table }
@@ -158,6 +174,7 @@ $manifestPath = Join-Path $archive 'manifest.json'
 $completePath = Join-Path $archive 'complete.json'
 $progress = @{
     KnownRows = 0L; RowUpperBound = 0L; CountedFiles = 0L; UnreadableFooters = 0L
+    InputBytes = 0L; UnreadableSizes = 0L; SizeTrailer = [byte[]]::new(4)
     Pending = [Collections.Generic.Queue[object]]::new(); Reader = $null
     Buffer = [byte[]]::new(65536); Tail = [byte[]]::new(1024)
 }
@@ -202,7 +219,7 @@ try {
                     throw 'Completion certificate does not match the archive.'
                 }
             }
-            Find-SealedParts $progress $tables ($null -eq $certificate)
+            Find-SealedParts $progress $tables ($null -eq $certificate) ($samples.Count -gt 0 -and $null -eq $certificate)
             if (!$certificate) { Read-PendingFooters $progress }
 
             $now = [DateTimeOffset]::UtcNow
@@ -230,13 +247,21 @@ try {
                 $totalRows = '{0:N0}' -f $rows
             }
 
-            $samples.Enqueue(@{ Time = $clock.Elapsed.TotalSeconds; Bytes = $observedBytes })
+            $samples.Enqueue(@{
+                Time = $clock.Elapsed.TotalSeconds; Bytes = $observedBytes
+                InputBytes = $progress.InputBytes; UnreadableSizes = $progress.UnreadableSizes
+            })
             $latest = $samples.ToArray()[-1]
             while ($samples.Count -gt 2 -and $latest.Time - $samples.Peek().Time -gt 35) { $null = $samples.Dequeue() }
             $rate = $null
+            $inputRate = $null
             if ($samples.Count -ge 2) {
                 $oldest = $samples.Peek()
-                $rate = ($latest.Bytes - $oldest.Bytes) / ($latest.Time - $oldest.Time)
+                $seconds = $latest.Time - $oldest.Time
+                $rate = ($latest.Bytes - $oldest.Bytes) / $seconds
+                if ($latest.UnreadableSizes -eq $oldest.UnreadableSizes) {
+                    $inputRate = ($latest.InputBytes - $oldest.InputBytes) / $seconds
+                }
             }
             $forecast = if ($certificate) { @{ Files = $observedFiles; RemainingBytes = 0; Exact = $true } }
                         else { Get-Forecast $tables $observedFiles }
@@ -253,6 +278,10 @@ try {
             $speed = if ($certificate) { 'Finished' }
                      elseif ($null -eq $rate) { 'Measuring' }
                      else { '{0:N3} MB/s (recent sealed bytes)' -f ($rate / 1000000) }
+            $inputSpeed = if ($certificate) { 'Finished' }
+                          elseif ($null -eq $rate) { 'Measuring' }
+                          elseif ($null -eq $inputRate) { 'Unavailable (gzip size unreadable)' }
+                          else { '~{0:N3} MB/s (uncompressed NDJSON, estimated)' -f ($inputRate / 1000000) }
             $eta = if ($certificate) { '00:00:00' }
                    elseif ($rate -gt 0 -and $forecast.RemainingBytes -gt 0) {
                        '~{0} (rough estimate)' -f (Format-Duration ($forecast.RemainingBytes / $rate))
@@ -284,6 +313,7 @@ try {
             Write-Host ('Files downloaded           {0:N0} / {1} (sealed segments)' -f $observedFiles, $fileTotal)
             Write-Host ('Total downloaded           {0:N2} MB / {1:N3} GB (sealed compressed bytes)' -f ($observedBytes / 1000000), ($observedBytes / 1000000000))
             Write-Host ('Export speed               {0}' -f $speed)
+            Write-Host ('Before compression         {0}' -f $inputSpeed)
             Write-Host ('Elapsed time               {0} (since manifest capture)' -f (Format-Duration ($stopAt - $capturedAt).TotalSeconds))
             Write-Host ('Estimated remaining time   {0}' -f $eta)
             Write-Host ('Status                     {0}' -f $status)
