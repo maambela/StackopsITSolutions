@@ -13,7 +13,8 @@ const {
 } = require('./company-archive-catalog');
 
 const version = 1;
-const networkReadPages = 8;
+const keyWindowPages = 8;
+const groupedKeyTables = new Set(['StackCTRLNetworkEvidence', 'StackCTRLTenantEvidenceSnapshots']);
 const queryHint = 'SELECT /*+ MAX_EXECUTION_TIME(15000) */ ';
 const partName = index => String(index).padStart(9, '0') + '.ndjson.gz';
 const encode = value => JSON.stringify(value) + '\n';
@@ -109,28 +110,35 @@ async function* checkpointRows(connection, table, after, limit, payloadReadSizes
     const keyIndex = table.columns.findIndex(column => column.name === table.key);
     const columns = table.columns.map(column => quote(column.name)).join(', ');
     const payloadPrefix = queryHint + columns + ' FROM ' + quote(table.name) + ' FORCE INDEX (PRIMARY)' + conditions;
-    // Document-heavy tables already use smaller checkpoints. Keep their in-memory payload batches smaller still.
-    const defaultReadSize = table.pageSize < 64 ? 4 : table.pageSize;
+    // Read at most one checkpoint of payloads per statement. Only out-of-order rows need buffering.
+    const defaultReadSize = table.pageSize < 64 ? Math.min(table.pageSize, 16) : table.pageSize;
     for (let offset = 0; offset < keys.length;) {
-        const batch = keys.slice(offset, offset + (payloadReadSizes.get(table.name) || defaultReadSize));
-        const rows = new Map(batch.map(id => [id, null]));
+        const checkpointRemaining = table.pageSize - offset % table.pageSize;
+        const readSize = Math.min(checkpointRemaining, payloadReadSizes.get(table.name) || defaultReadSize);
+        const batch = keys.slice(offset, offset + readSize);
+        const requested = new Set(batch);
+        const buffered = new Map();
         const payloadSql = payloadPrefix + ' IN (' + batch.map(() => bound).join(', ') + ')';
+        let emitted = 0;
         try {
             for await (const row of streamRows(connection, table, payloadSql, batch)) {
                 const id = row[keyIndex];
-                if (rows.get(id) !== null) throw new Error('Archive payload query returned an unexpected key for ' + table.name);
-                rows.set(id, row);
+                if (!requested.delete(id)) throw new Error('Archive payload query returned an unexpected key for ' + table.name);
+                buffered.set(id, row);
+                while (buffered.has(batch[emitted])) {
+                    const nextKey = batch[emitted++];
+                    const nextRow = buffered.get(nextKey);
+                    buffered.delete(nextKey);
+                    offset++;
+                    yield nextRow;
+                }
             }
         } catch (error) {
-            if (error.code !== 'ER_QUERY_TIMEOUT' || batch.length === 1) throw error;
-            payloadReadSizes.set(table.name, 1);
+            if (error.code !== 'ER_QUERY_TIMEOUT' || batch.length === 1 || emitted === batch.length) throw error;
+            payloadReadSizes.set(table.name, Math.floor(batch.length / 2));
             continue;
         }
-        for (const row of rows.values()) {
-            if (row === null) throw new Error('A selected archive row disappeared or changed scope in ' + table.name);
-        }
-        yield* rows.values();
-        offset += batch.length;
+        if (requested.size) throw new Error('A selected archive row disappeared or changed scope in ' + table.name);
     }
 }
 
@@ -385,7 +393,7 @@ async function exportArchive(directory, openSource) {
                 validateSchema(manifest, await readCatalog(connection, names));
                 for (const table of manifest.tables) {
                     const entry = tables.get(table.name);
-                    let pages = table.name === 'StackCTRLNetworkEvidence' ? networkReadPages : 1;
+                    let pages = groupedKeyTables.has(table.name) ? keyWindowPages : 1;
                     await fs.mkdir(path.join(directory, table.name), { recursive: true, mode: 0o700 });
                     while (!entry.cursor.finished) {
                         const before = entry.cursor.parts;

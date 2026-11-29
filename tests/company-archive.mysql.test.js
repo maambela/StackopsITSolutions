@@ -156,7 +156,6 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         }
         const isTenant = sql => sql?.includes('FROM ' + mysql.escapeId('StackCTRLTenantEvidenceSnapshots'));
         const isPayload = sql => sql?.includes(' FORCE INDEX (PRIMARY)');
-        let tenantKeyQueries = 0;
         await assert.rejects(exportArchive(archive, async () => {
             const connection = await openReader();
             const query = connection.connection.query.bind(connection.connection);
@@ -175,7 +174,9 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
                     assert.match(argument.sql, /LIMIT 512$/);
                     singlePageReads++;
                 }
-                if (isTenant(argument?.sql) && !isPayload(argument.sql) && ++tenantKeyQueries === 2) throw new Error('simulated stop after sealing tenant checkpoint');
+                if (isTenant(argument?.sql) && isPayload(argument.sql) && argument.values[0] === preciseIds[0]) {
+                    throw new Error('simulated stop after sealing tenant checkpoint');
+                }
                 const command = query(argument, ...rest);
                 if (isTenant(argument?.sql) && isPayload(argument.sql)) {
                     tenantReadLimits.push(argument.values.length);
@@ -206,7 +207,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         assert.ok(killed);
         assert.ok(timedOut);
         assert.equal(singlePageReads, 2, 'remaining short page and fresh empty query close the table');
-        assert.deepEqual(tenantReadLimits, [4, ...Array(16).fill(1)], 'timeout rereads the unsealed payload batch at one row per read');
+        assert.deepEqual(tenantReadLimits, [16, 8, 6], 'timeout keeps the two streamed rows and uses smaller reads for the rest of the checkpoint');
         const tenantPart = path.join(archive, 'StackCTRLTenantEvidenceSnapshots', '000000000.ndjson.gz');
         const tenantCheckpoint = await fs.readFile(tenantPart);
         const manifest = await fs.readFile(path.join(archive, 'manifest.json'));
@@ -235,6 +236,10 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         assert.deepEqual(await fs.readFile(path.join(archive, 'manifest.json')), manifest);
         assert.deepEqual(await fs.readFile(networkLast), networkCheckpoint);
         assert.deepEqual(await fs.readFile(first), initialBytes);
+        assert.match(captured.get('StackCTRLTenantEvidenceSnapshots:keys').sql, /LIMIT 128$/,
+            'one narrow key query can serve eight tenant checkpoints');
+        assert.equal(captured.get('StackCTRLTenantEvidenceSnapshots:payload').values.length, 16,
+            'a full tenant payload checkpoint fits in one lookup');
 
         for (const table of ['StackCTRLTenantEvidenceSnapshots', 'StackCTRLNetworkEvidence', 'SunbirdReports',
             'StackCTRLIdentityUserEvidence', 'StackCTRLIntelligenceMetrics', 'StackCTRLSecurityEvidence',
@@ -269,11 +274,13 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         assert.equal(plan.rows[1].disposition, 'pending_live_and_external_dependency_checks');
         assert.ok(plan.rows.slice(-2).every(row => row.holds.includes('latest_or_previous_snapshot')));
         assert.ok(plan.unverifiedDependencyColumns.includes('StackCTRLIntelligenceSourceStatus.SnapshotID'));
+        const reconcileReads = [];
         const reconciled = await reconcileArchive(archive, async () => {
             const connection = await openReader();
             const query = connection.connection.query.bind(connection.connection);
             connection.connection.query = function (argument, ...rest) {
                 const command = query(argument, ...rest);
+                if (isTenant(argument?.sql)) reconcileReads.push(isPayload(argument.sql) ? argument.values.length : 'keys');
                 if (isTenant(argument?.sql) && isPayload(argument.sql)) {
                     const original = command.stream.bind(command);
                     command.stream = (...options) => Readable.from((async function* () {
@@ -287,6 +294,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
             return connection;
         });
         assert.equal(reconciled.archiveSha256, checked.archiveSha256);
+        assert.deepEqual(reconcileReads, ['keys', 16, 'keys', 2, 'keys']);
         await assert.rejects(restoreArchive(archive, openSource), /separate server/);
         await restoreArchive(archive, openTarget);
         await restoreArchive(archive, openTarget);
