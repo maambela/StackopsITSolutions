@@ -65,7 +65,8 @@ async function fetchGraphCollectionWithRetry({
     preferDispatch = false,
     retryTimeouts = false,
     now = () => performance.now(),
-    waitImpl = wait
+    waitImpl = wait,
+    coordinator = graphCoordinator
 } = {}) {
     if (!url) throw new Error('A Microsoft Graph collection URL is required');
     if (!token) throw new Error('A Microsoft Graph access token is required');
@@ -87,10 +88,12 @@ async function fetchGraphCollectionWithRetry({
         const timeoutHandle = setTimeout(() => controller.abort(), attemptBudgetMs);
         let dispatched = false;
         let attemptMetadata = null;
+        const throttleKey = coordinator.throttleKey(url, token);
         try {
-            const { response, payload } = await graphCoordinator.run(controller.signal, async () => {
+            const { response, payload } = await coordinator.run(controller.signal, async () => {
                 if (now() >= attemptDeadline) controller.abort();
                 controller.signal.throwIfAborted();
+                coordinator.assertAvailable(throttleKey);
                 dispatched = true;
                 const response = await fetchImpl(url, {
                     method: 'GET',
@@ -104,6 +107,7 @@ async function fetchGraphCollectionWithRetry({
                 attemptMetadata = lastMetadata;
                 if (!response.ok) failedRequests++;
                 if (response.status === 429) rateLimits++;
+                if (response.status === 429) coordinator.recordThrottle(throttleKey, lastMetadata.retryAfterMs);
                 const payload = response.ok ? await readJson(response) : await response.text().catch(() => '');
                 return { response, payload };
             }, { preferDispatch });
@@ -181,10 +185,11 @@ async function fetchGraphCollectionWithRetry({
                 warnings: [`${label} failed: ${lastErrorDetail}`],
                 recordsFetched: 0,
                 attempts: attempt,
-                ...(attemptMetadata || { httpStatus: null, graphRequestId: null, clientRequestId: null, retryAfterMs: null }),
+                ...(attemptMetadata || { httpStatus: error?.status ?? null, graphRequestId: null, clientRequestId: null,
+                    retryAfterMs: error?.retryAfterMs ?? null }),
                 failedRequests, rateLimits,
                 errorCode: aborted ? (dispatched ? 'GRAPH_REQUEST_TIMEOUT' : 'GRAPH_QUEUE_TIMEOUT')
-                    : error?.code === 'GRAPH_QUEUE_FULL' ? error.code : 'GRAPH_REQUEST_FAILED',
+                    : ['GRAPH_QUEUE_FULL', 'GRAPH_THROTTLE_ACTIVE'].includes(error?.code) ? error.code : 'GRAPH_REQUEST_FAILED',
                 errorDetail: lastErrorDetail
             };
         } finally {

@@ -616,10 +616,12 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label) {
     const deadline = performance.now() + MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS;
     const timeout = setTimeout(() => controller.abort(), MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS);
     let dispatched = false;
+    const throttleKey = graphCoordinator.throttleKey?.(url, token);
     try {
         return await graphCoordinator.run(controller.signal, async queueMs => {
             if (performance.now() >= deadline) controller.abort();
             controller.signal.throwIfAborted();
+            graphCoordinator.assertAvailable?.(throttleKey);
             dispatched = true;
             logRuntimeOperation('graph_request_start', { label, queueMs: Math.round(queueMs) });
             const response = await fetch(url, {
@@ -631,10 +633,12 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label) {
                 signal: controller.signal
             });
             if (!response.ok) {
+                const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+                if (response.status === 429) graphCoordinator.recordThrottle?.(throttleKey, retryAfterMs);
                 const body = await readBoundedResponseText(response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, label).catch(() => '');
                 const error = new Error(`${label} failed (${response.status}): ${body.slice(0, 300) || response.statusText}`);
                 error.status = response.status;
-                error.retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+                error.retryAfterMs = retryAfterMs;
                 throw error;
             }
             const body = await readBoundedResponseText(response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, label);
@@ -772,12 +776,19 @@ async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retri
     try {
         const result = await request;
         const { payload, responseBytes } = result;
+        const largeSignIns = paginate && /\/auditLogs\/signIns\?/i.test(url) &&
+            responseBytes > 1024 * 1024 && responseBytes <= 8 * 1024 * 1024;
         if (shared && payload?._collection?.status !== 'partial' && payload?._collection?.status !== 'unavailable'
-            && responseBytes <= 1024 * 1024 && microsoftGraphJsonPromises.get(key) === request) {
+            && (responseBytes <= 1024 * 1024 || largeSignIns) && microsoftGraphJsonPromises.get(key) === request) {
+            if (largeSignIns) {
+                for (const [cacheKey, entry] of microsoftGraphJsonCache) {
+                    if (entry.largeSignIns) microsoftGraphJsonCache.delete(cacheKey);
+                }
+            }
             if (microsoftGraphJsonCache.size >= 32) {
                 microsoftGraphJsonCache.delete(microsoftGraphJsonCache.keys().next().value);
             }
-            microsoftGraphJsonCache.set(key, { result, responseBytes, expiresAt: Date.now() + MICROSOFT_GRAPH_SHARED_CACHE_TTL_MS });
+            microsoftGraphJsonCache.set(key, { result, responseBytes, largeSignIns, expiresAt: Date.now() + MICROSOFT_GRAPH_SHARED_CACHE_TTL_MS });
         }
         return getPayloadView(result);
     } finally {
@@ -903,7 +914,7 @@ async function fetchUserAuthMethods(token, userId, retries = 2, { requireComplet
       `https://graph.microsoft.com/v1.0/users/${userId}/authentication/methods`,
             token,
             `Microsoft Graph authentication methods for ${userId}`,
-            { retries, retryTimeouts: false }
+            { retries: Math.min(retries, 1), retryTimeouts: false, paginate: true }
     );
     const methods = data.value || [];
     setCachedAuthMethods(cacheKey, methods);

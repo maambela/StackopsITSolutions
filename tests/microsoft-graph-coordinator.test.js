@@ -47,6 +47,30 @@ test('releases the permit after a failed operation', async () => {
     assert.equal(await next, 'next');
 });
 
+test('a sign-in throttle suppresses further dispatch for that bearer and request family', async () => {
+    const url = 'https://graph.microsoft.com/v1.0/auditLogs/signIns?$top=10';
+    const requests = [];
+    const collect = (token, endpoint = url) => fetchGraphCollectionPagesWithRetry({
+        token, url: endpoint, maxAttempts: 1, maxPages: 1,
+        fetchImpl: async (requested, init) => {
+            requests.push(requested);
+            if (requested === url && init.headers.Authorization === 'Bearer throttled-fixture') {
+                return new Response('{}', { status: 429, headers: { 'retry-after': '60' } });
+            }
+            return new Response('{"value":[]}');
+        }
+    });
+    const initial = await collect('throttled-fixture');
+    assert.equal(initial.httpStatus, 429);
+    const deferred = await collect('throttled-fixture', url.replace('10', '20'));
+    assert.equal(deferred.errorCode, 'GRAPH_THROTTLE_ACTIVE');
+    assert.equal(deferred.httpStatus, 429);
+    assert.ok(deferred.retryAfterMs > 0);
+    assert.equal(requests.length, 1);
+    assert.equal((await collect('other-fixture')).ok, true);
+    assert.equal((await collect('throttled-fixture', 'https://graph.microsoft.com/v1.0/users')).ok, true);
+});
+
 test('dashboard collections join identical work, cache complete pages and isolate credentials', async () => {
     const source = fs.readFileSync(require.resolve('../server'), 'utf8');
     const start = source.indexOf('async function fetchMicrosoftGraphJson(url');

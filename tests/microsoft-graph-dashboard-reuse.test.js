@@ -76,7 +76,7 @@ test('authentication methods reuse successful results for five minutes, scoped b
     now = 299999;
     assert.equal(await fetchMethods('tenant-a-bearer', 'same-user'), first);
     assert.equal(requests.length, 3);
-    assert.equal(requests[0].options.retries, 2);
+    assert.equal(requests[0].options.retries, 1);
     assert.equal(requests[0].options.retryTimeouts, false);
     now = 300000;
     fail = true;
@@ -166,8 +166,9 @@ test('concurrent authentication-method cache misses still share one Graph reques
         AUTH_METHODS_CACHE_TTL_MS: 300000,
         AUTH_METHODS_CACHE_MAX_ENTRIES: 4096,
         MICROSOFT_GRAPH_SHARED_CACHE_TTL_MS: 60000,
+        MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS: 15000,
         logRuntimeOperation() {},
-        fetchMicrosoftGraphJsonAttempt() {
+        fetchGraphCollectionPagesWithRetry() {
             calls++;
             return new Promise(resolve => { finish = resolve; });
         }
@@ -176,7 +177,7 @@ test('concurrent authentication-method cache misses still share one Graph reques
     const joined = load('tenant-a-bearer', 'same-user');
     assert.equal(calls, 1);
     const methods = [{ id: 'method' }];
-    finish({ payload: { value: methods }, responseBytes: 27 });
+    finish({ ok: true, value: methods });
     assert.equal(await first, methods);
     assert.equal(await joined, methods);
     assert.equal(await load('tenant-a-bearer', 'same-user'), methods);

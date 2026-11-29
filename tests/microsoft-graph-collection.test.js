@@ -60,10 +60,13 @@ test('parses Graph Retry-After values and bounds retry delays to the source dead
 test('retries a throttled Graph collection using Retry-After and preserves request metadata', async () => {
     const waits = [];
     let calls = 0;
+    let now = 0;
     const result = await fetchGraphCollectionWithRetry({
         url: 'https://graph.microsoft.com/v1.0/auditLogs/signIns',
         token: 'graph-token',
         timeoutMs: 10000,
+        now: () => now,
+        coordinator: createGraphCoordinator({ now: () => now }),
         fetchImpl: async () => {
             calls += 1;
             return calls === 1
@@ -77,7 +80,7 @@ test('retries a throttled Graph collection using Retry-After and preserves reque
                     headers: { 'request-id': 'second-request', 'client-request-id': 'client-request' }
                 });
         },
-        waitImpl: async milliseconds => { waits.push(milliseconds); }
+        waitImpl: async milliseconds => { waits.push(milliseconds); now += milliseconds; }
     });
 
     assert.equal(calls, 2);
@@ -179,3 +182,4 @@ test('follows Graph next links up to the configured page limit and reports an in
     assert.deepEqual(result.graphRequestIds, ['page-one-request', 'page-two-request']);
     assert.match(result.warnings[0], /limited to 2 page/);
 });
+const { createGraphCoordinator } = require('../services/intelligence/microsoft-graph-coordinator');
