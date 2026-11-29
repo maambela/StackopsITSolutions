@@ -1,5 +1,6 @@
 const { normalizeTypedSecurityIoc } = require('./security-ioc');
 const { resolveNetworkEvidenceSource } = require('./network-evidence-reference');
+const { MICROSOFT_SOURCE_KEYS, microsoftSourceReason } = require('./microsoft-source-availability');
 
 function parseJsonValue(value) {
     if (value == null || typeof value !== 'string') return value;
@@ -138,7 +139,13 @@ function statusResult(capability, status, overrides = {}) {
         warnings: [],
         rawReference: { table: null, recordId: null },
         errorMessage: null,
-        ...overrides
+        ...overrides,
+        ...(MICROSOFT_SOURCE_KEYS.has(capability.sourceKey) ? {
+            availabilityReason: overrides.availabilityReason || ({
+                not_expected: 'not_expected', not_configured: capability.isEnabled ? 'not_configured' : 'disabled',
+                missing: 'no_complete_evidence', error: 'internal_error', stale: 'stale', available: 'available'
+            })[status]
+        } : {})
     };
 }
 
@@ -252,6 +259,7 @@ async function collectSource(context, definition) {
     let refreshWarning = null;
     let refreshErrorMessage = null;
     let refreshFailed = false;
+    let refreshFailureReason = null;
     
     try {
         loaded = await definition.load(pool, companyId, capability);
@@ -308,7 +316,10 @@ async function collectSource(context, definition) {
         } catch (error) {
             refreshFailed = true;
             refreshErrorMessage = error.message;
-            const notConfigured = error.statusCode === 503 || /missing|not configured|credentials/i.test(error.message);
+            const isMicrosoft = MICROSOFT_SOURCE_KEYS.has(capability.sourceKey);
+            if (isMicrosoft) refreshFailureReason = microsoftSourceReason(error.cause || error);
+            const notConfigured = isMicrosoft ? refreshFailureReason === 'not_configured'
+                : error.statusCode === 503 || /missing|not configured|credentials/i.test(error.message);
             const isRefreshError = error.isRefreshError === true;
             
             console.warn(`[Intelligence Source] ${capability.displayName} refresh error:`, {
@@ -330,6 +341,7 @@ async function collectSource(context, definition) {
                         `${capability.displayName} refresh failed: ${error.message}`
                     ],
                     errorMessage: error.message,
+                    ...(refreshFailureReason ? { availabilityReason: refreshFailureReason } : {}),
                     sourceLineage: normalizedSourceLineage,
                     dashboardSourceMetrics: loaded.dashboardSourceMetrics || null,
                     rawReference: loaded.rawReference || { table: definition.table || null, recordId: null }
@@ -345,6 +357,8 @@ async function collectSource(context, definition) {
     if (!records.length) {
         const missingStatus = loaded.notConfigured ? 'not_configured' : 'missing';
         return statusResult(capability, missingStatus, {
+            ...(missingStatus === 'missing' && MICROSOFT_SOURCE_KEYS.has(capability.sourceKey) &&
+                normalizedSourceLineage?.collectionStatus === 'incomplete' ? { availabilityReason: 'incomplete' } : {}),
             warnings: refreshWarning ? [refreshWarning, ...(supplementalLoadWarning ? [supplementalLoadWarning] : [])] : loaded.warnings?.length
                 ? loaded.warnings
                 : [`${capability.displayName} has no stored evidence for this tenant.`],
@@ -376,6 +390,7 @@ async function collectSource(context, definition) {
             : 'CompanyMicrosoftMapping (per-company database)',
         refreshFailed,
         refreshErrorMessage,
+        ...(refreshFailureReason ? { refreshFailureReason } : {}),
         errorMessage: refreshErrorMessage || loaded.errorMessage || loaded.sourceLineage?.errorMessage || loaded.sourceLineage?.incompleteReason || null,
         metrics: loaded.metrics || definition.metrics(records),
         dashboardSourceMetrics: loaded.dashboardSourceMetrics || null,

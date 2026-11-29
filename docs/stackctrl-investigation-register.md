@@ -1,6 +1,6 @@
 # StackCTRL investigation register
 
-Updated 28 November 2026 SAST. Update this register when a local finding is confirmed, production evidence arrives or a workstream changes state.
+Updated 29 November 2026 SAST. Update this register when a local finding is confirmed, production evidence arrives or a workstream changes state.
 
 | Finding | Status and evidence | Next action |
 |---|---|---|
@@ -25,9 +25,13 @@ Updated 28 November 2026 SAST. Update this register when a local finding is conf
 | Phase 6 storage and retention | Implemented a Company 1 dry run and explicit maintenance batch of up to 25 old failed empty Network Evidence headers. Native MySQL preserved complete snapshots, linked rows, leases, saved reports and another tenant's data, and blocked an unexpected foreign key and DELETE trigger. The local approved batch removed 23 synthetic headers with 101,361 logical payload bytes. Metadata-only scheduler status avoided 2,000,136 response bytes on a synthetic failed run with a 1 MB summary. | Run the [read-only Phase 6 plan](stackctrl-storage-retention-plan.md). Submit any reviewed cleanup IDs for separate approval. |
 | Phase 6 large tables | Implemented bounded Company 1 dependency and duplication assessments for the seven largest priority tables, with conditional InnoDB compression and reversal statements. The measured local fixture used 38 MiB of compressed files against 112 MiB before rebuild. | Submit the single read-only assessment for review. Approve a representative restore test and a shared-table rebuild separately. See the [large-table runbook](stackctrl-large-table-storage-runbook.md). |
 | Company 1 archive and retention | Implemented a lossless historical exporter with resumable, verified segments, source reconciliation, isolated restoration and a dependency-aware, read-only snapshot shortlist. Compression is deferred. | Start with one Company 1 export and retain its fingerprint. Reconcile and restore before submitting any cleanup for separate approval. See the [archive runbook](stackctrl-company-archive-runbook.md). |
+| Chunked tenant and schedule payloads | MySQL 8.4.7 at 32 MiB verified a 34 MiB document through the production writer and compatible readers, including rollback, tenant scope and Power BI readback. The writer remains opt-in. | Before activating, approve the schema and verify external SQL consumers and retention for chunks. See [activation and rollback](stackctrl-chunked-snapshots.md). |
+| Graph token acquisition and throttling | Shared token acquisition now bounds response-body work within its existing deadline. Sign-in and authentication-method callers honor shared cooldown and reuse complete scoped results. | Compare token timeout phase and downstream rate-limit counts after rollout. |
+| Security dashboard response size | Synthetic streamed completion fell from 41.32 MB to 2.07 MB with bounded preview and existing paginated history. The exact cause of production HTTP 500 remains unverified. | Check the dashboard and history with the same tenant and date range on rollout. |
+| Microsoft domain data coverage | Migrated optional Intune alert enrichment to `alerts_v2`, rejected partial Microsoft 365 reports, and added source reasons that distinguish a verified zero from a failed or incomplete collection. | Compare source-specific statuses and saved timestamps. Use the [six-domain coverage guide](stackctrl-microsoft-source-coverage.md) for Microsoft-side checks. |
 
 ## Next implementation decision
 
-Use the production measurements to choose the first boundary to fix. If the tenant INSERT is the largest blocked command, design byte-bounded storage for frozen evidence with atomic publication and verified tenant-scoped readers. Use the production column sizes to decide whether canonical deduplication provides enough margin for a limited cohort. If schedule summaries also exceed the limit, design their audit storage separately so a successful snapshot cannot appear to have failed solely because its summary was too large.
+Keep the chunked writer disabled while testing the reader-compatible release. Before approving activation, verify schema availability, historical reads, and external SQL compatibility. Use production measurements to confirm which remaining operations need packet or response limits.
 
 Production access, deployment, storage format activation and irreversible changes remain operator decisions. The rollout and export procedure is in [SQL payload diagnostics release](stackctrl-sql-payload-release.md).

@@ -50,11 +50,11 @@ test('08:00 weekday tick collects, freezes a snapshot, and analyses it with hist
                 return [[previousSnapshot], []];
             }
             if (sql.includes('MAX(CASE WHEN CreatedAt <= ?')) return [[{ BeforeTarget: null, AfterTarget: null }], []];
-            if (sql.includes('SELECT MetricsJson FROM StackCTRLTenantEvidenceSnapshots') && sql.includes('ID < ?')) {
-                return [[{ MetricsJson: previousSnapshot.MetricsJson }], []];
+            if (sql.includes('SELECT ID, MetricsJson FROM StackCTRLTenantEvidenceSnapshots') && sql.includes('ID < ?')) {
+                return [[{ ID: previousSnapshot.ID, MetricsJson: previousSnapshot.MetricsJson }], []];
             }
-            if (sql.includes('SELECT MetricsJson FROM StackCTRLTenantEvidenceSnapshots') && sql.includes('WHERE ID = ?')) {
-                return [[{ MetricsJson: currentSnapshot.MetricsJson }], []];
+            if (sql.includes('SELECT ID, MetricsJson FROM StackCTRLTenantEvidenceSnapshots') && sql.includes('WHERE ID = ?')) {
+                return [[{ ID: currentSnapshot.ID, MetricsJson: currentSnapshot.MetricsJson }], []];
             }
             return [{ affectedRows: 1 }, []];
         }

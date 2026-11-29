@@ -5,6 +5,7 @@ const { createRawEvidencePoller } = require('./services/intelligence/raw-evidenc
 const { presentRawEvidence } = require('./services/intelligence/raw-evidence-interpretation');
 const { parseCloudflareLogpushPayload } = require('./services/intelligence/cloudflare-logpush');
 const { rawSecurityRecord, summarizeRawSecurityRecords } = require('./services/intelligence/raw-security-records');
+const { microsoftSourceReason } = require('./services/intelligence/microsoft-source-availability');
 const bcrypt = require('bcryptjs');
 const express = require('express');
 const mysql = require('mysql2/promise');
@@ -397,7 +398,10 @@ async function getMicrosoftGraphToken(options = {}) {
           if (deadlineExceeded || error?.code) throw error;
           return {};
         });
-        throw new Error(`Token request failed: ${errorData.error_description || response.statusText}`);
+        const error = new Error(`Token request failed: ${errorData?.error_description || response.statusText}`);
+        error.status = response.status;
+        if (errorData?.error === 'invalid_client') error.code = 'GRAPH_TOKEN_INVALID_CLIENT';
+        throw error;
       }
 
       const data = await Promise.race([response.json(), timeout]);
@@ -3582,6 +3586,7 @@ async function assertSharedGraphTenantForCompany(companyId) {
   if (!mappedTenantId) {
     const error = new Error('Microsoft Graph is not configured for this company.');
     error.statusCode = 503;
+    error.code = 'GRAPH_TENANT_NOT_CONFIGURED';
     throw error;
   }
 
@@ -11400,7 +11405,7 @@ async function fetchEmailSecurityPayloadFromApi(tokenOverride = null, { signal =
         token = tokenOverride || await getMicrosoftGraphToken({ securityAlerts: true });
     } catch (error) {
         logRuntimeOperation('email_collection_failed', { ...trace, stage: 'token', errorCode: error.code || null });
-        const failed = { status: 'failed' };
+        const failed = { status: 'failed', reason: microsoftSourceReason(error) };
         await publishFailure({ alerts: failed, incidents: failed, mailActivity: failed });
         throw error;
     }
@@ -11434,12 +11439,15 @@ async function fetchEmailSecurityPayloadFromApi(tokenOverride = null, { signal =
             }
 
             if (typeof fetchSecurityAlerts === 'function') {
-                const result = await fetchSecurityAlerts(token);
+                const result = await fetchSecurityAlerts(token, { withCoverage: true });
                 return {
-                    records: normalizeCollection(result, 'alerts'),
-                    warnings: [],
-                    recordsFetched: normalizeCollection(result, 'alerts').length,
-                    ok: true,
+                    records: result.alerts,
+                    warnings: result.warnings,
+                    recordsFetched: result.alerts.length,
+                    ok: result.ok,
+                    complete: result.complete,
+                    httpStatus: result.httpStatus,
+                    errorCode: result.errorCode,
                     sourceFunction: 'fetchSecurityAlerts'
                 };
             }
@@ -11586,10 +11594,11 @@ async function fetchEmailSecurityPayloadFromApi(tokenOverride = null, { signal =
     const sourceOutcomes = {};
     for (const [source, result] of Object.entries({ alerts: alertsResult, incidents: incidentsResult, mailActivity })) {
         const complete = source === 'mailActivity' ? result.ok === true : result.complete === true;
-        const status = result.reused ? 'reused' : complete ? 'complete' : result.ok && result.recordsFetched > 0 ? 'partial' : 'failed';
-        sourceOutcomes[source] = { status };
+        const status = result.reused ? 'reused' : complete ? 'complete' : result.recordsFetched > 0 ? 'partial' : 'failed';
+        const reason = microsoftSourceReason({ ...result, complete, status });
+        sourceOutcomes[source] = { status, reason };
         logRuntimeOperation('email_source_result', {
-            ...trace, source, status, complete, records: result.recordsFetched || 0,
+            ...trace, source, status, reason, complete, records: result.recordsFetched || 0,
             httpStatus: result.httpStatus ?? null, errorCode: result.errorCode ?? null
         });
     }
@@ -14227,19 +14236,32 @@ async function fetchCompliancePolicies(token) {
  * Fetch security alerts
  */
 async function fetchSecurityAlerts(token, { withCoverage = false } = {}) {
-    const url = 'https://graph.microsoft.com/v1.0/security/alerts?$top=50';
-    
+    const url = 'https://graph.microsoft.com/v1.0/security/alerts_v2?$top=50';
     try {
-        const data = await fetchMicrosoftGraphJson(url, token, 'Microsoft Graph security alerts');
-        if (!withCoverage) return data.value || [];
+        const result = await fetchGraphCollectionPagesWithRetry({
+            url, token, maxPages: 1, maxAttempts: 1, timeoutMs: MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS,
+            label: 'Microsoft Graph security alerts',
+            readJson: async response => JSON.parse(await readBoundedResponseText(
+                response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, 'Microsoft Graph security alerts'
+            ))
+        });
+        if (!result.ok) throw Object.assign(new Error('Microsoft Graph security alerts unavailable'), {
+            status: result.httpStatus, code: result.errorCode
+        });
+        const complete = !result.hasMore && !result.warnings?.length;
+        if (!withCoverage) return result.value;
         return {
-            alerts: data.value || [],
-            warnings: data['@odata.nextLink'] ? ['device_security_alerts_partial'] : [],
-            complete: !data['@odata.nextLink']
+            alerts: result.value,
+            ok: true,
+            warnings: complete ? [] : ['device_security_alerts_partial'],
+            complete,
+            httpStatus: result.httpStatus
         };
     } catch (error) {
         console.error('[Microsoft Graph] Security alerts fetch failed:', error.message);
-        return withCoverage ? { alerts: [], warnings: ['device_security_alerts_unavailable'], complete: false } : [];
+        if (!withCoverage) throw error;
+        return { alerts: [], warnings: ['device_security_alerts_unavailable'], ok: false, complete: false,
+            httpStatus: error.status ?? null, errorCode: error.code ?? null };
     }
 }
 
@@ -14550,6 +14572,7 @@ function cleanSecurityCollectionWarnings(warnings = []) {
 
 function securityCollectionSourceAudit(endpoint, result = {}) {
     const status = result.httpStatus ?? result.status;
+    const completed = Boolean(result.ok && !result.hasMore && !result.warnings?.length && Number(status) !== 206);
     return {
         endpoint,
         httpStatus: status != null && Number.isFinite(Number(status)) ? Number(status) : null,
@@ -14561,7 +14584,8 @@ function securityCollectionSourceAudit(endpoint, result = {}) {
         errorCode: result.errorCode || null,
         errorDetail: result.errorDetail || null,
         pageCount: result.pageCount || 0,
-        completed: Boolean(result.ok && !result.hasMore && !result.warnings?.length && Number(status) !== 206),
+        completed,
+        reason: microsoftSourceReason({ ...result, completed }),
         unavailable: Boolean(result.unavailable),
         partial: Boolean(Number(status) === 206 ||
             (result.ok || Number(result.recordsFetched) > 0) && (result.hasMore || result.warnings?.length))
@@ -16720,7 +16744,9 @@ async function fetchGraphReportCSV(url, token, reportType = 'unknown', { signal 
         collectorContext,
         label: `${reportType} Graph report`
     });
-    if (!response.ok) throw new Error(`${reportType} Graph report failed (${response.status}): ${body.slice(0, 240)}`);
+    if (!response.ok || response.status !== 200) {
+        throw Object.assign(new Error(`${reportType} Graph report returned HTTP ${response.status}`), { status: response.status });
+    }
     return body;
 }
 
@@ -16767,7 +16793,7 @@ function parseGraphReportCSV(csvText, reportType = 'unknown', requiredHeaders = 
         // Parse header
         const header = parseGraphCSVLine(headerLine.replace(/^\uFEFF/, ''), delimiter);
         if (!requiredHeaders.every(column => header.includes(column))) {
-            throw new Error(`${reportType} report returned an unexpected header`);
+            throw Object.assign(new Error(`${reportType} report returned an unexpected header`), { code: 'GRAPH_REPORT_SCHEMA_INVALID' });
         }
         console.log(`[CSV Parser] ${reportType} - Headers: ${header.join(', ')}`);
         
@@ -16787,10 +16813,6 @@ function parseGraphReportCSV(csvText, reportType = 'unknown', requiredHeaders = 
         }
         
         console.log(`[CSV Parser] ${reportType} - Parsed ${data.length} rows`);
-        if (data.length > 0) {
-            console.log(`[CSV Parser] ${reportType} - First row:`, JSON.stringify(data[0]));
-        }
-        
         return data;
     } catch (error) {
         console.error('[CSV Parser] Error parsing CSV:', error);
@@ -17854,7 +17876,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                     // Returning null makes the source adapter reload the committed evidence snapshot.
                     return null;
                 } catch (error) {
-                    const refreshError = new Error(`Identity evidence refresh failed: ${error.message}`);
+                    const refreshError = new Error(`Identity evidence refresh failed: ${error.message}`, { cause: error });
                     refreshError.statusCode = error.statusCode || 500;
                     refreshError.isRefreshError = true;
                     refreshError.sourceKey = 'identity';
@@ -17973,7 +17995,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                     return null;
                 } catch (error) {
                     console.error('[Device Evidence] Enterprise refresh failed:', error.message);
-                    const refreshError = new Error(`Device source refresh failed: ${error.message}`);
+                    const refreshError = new Error(`Device source refresh failed: ${error.message}`, { cause: error });
                     refreshError.statusCode = error.statusCode || 500;
                     refreshError.isRefreshError = true;
                     refreshError.sourceKey = 'devices';
@@ -18004,7 +18026,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                     await collectAndPersistEmailEvidence(companyId, 'enterprise_refresh', { ...collectorContext, sourceKey });
                     return null;
                 } catch (error) {
-                    const refreshError = new Error(`Email evidence refresh failed: ${error.message}`);
+                    const refreshError = new Error(`Email evidence refresh failed: ${error.message}`, { cause: error });
                     refreshError.statusCode = error.statusCode || 500;
                     refreshError.isRefreshError = true;
                     refreshError.sourceKey = 'email_security';
@@ -18034,7 +18056,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                     await collectAndPersistSecurityEvidence(companyId, 'enterprise_refresh', { ...collectorContext, sourceKey });
                     return null;
                 } catch (error) {
-                    const refreshError = new Error(`Security evidence refresh failed: ${error.message}`);
+                    const refreshError = new Error(`Security evidence refresh failed: ${error.message}`, { cause: error });
                     refreshError.statusCode = error.statusCode || 500;
                     refreshError.isRefreshError = true;
                     refreshError.sourceKey = 'security_alerts';
@@ -18056,7 +18078,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                     await collectAndPersistBackupEvidence(companyId, 'enterprise_refresh', { ...collectorContext, sourceKey });
                     return null;
                 } catch (error) {
-                    const refreshError = new Error(`Backup evidence refresh failed: ${error.message}`);
+                    const refreshError = new Error(`Backup evidence refresh failed: ${error.message}`, { cause: error });
                     refreshError.statusCode = error.statusCode || 500;
                     refreshError.isRefreshError = true;
                     refreshError.sourceKey = 'backup';
@@ -18074,7 +18096,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                     await collectAndPersistApplicationsEvidence(companyId, 'enterprise_refresh', { ...collectorContext, sourceKey });
                     return null;
                 } catch (error) {
-                    const refreshError = new Error(`Applications evidence refresh failed: ${error.message}`);
+                    const refreshError = new Error(`Applications evidence refresh failed: ${error.message}`, { cause: error });
                     refreshError.statusCode = error.statusCode || 500;
                     refreshError.isRefreshError = true;
                     refreshError.sourceKey = 'applications';

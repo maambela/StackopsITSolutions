@@ -109,7 +109,7 @@ test('retired threat feed reports unavailable without an HTTP status or Graph re
         section('async function fetchSecurityThreatIndicatorRows', 'async function fetchSecuritySignInRows'),
         section('function securityCollectionSourceAudit', 'function buildSecurityScenarioAuditSummary'),
         '({ collect: fetchSecurityThreatIndicatorRows, audit: securityCollectionSourceAudit });'
-    ].join('\n'));
+    ].join('\n'), { microsoftSourceReason: require('../services/intelligence/microsoft-source-availability').microsoftSourceReason });
     const result = await collect();
     assert.equal(result.errorCode, 'GRAPH_ENDPOINT_UNSUPPORTED');
     assert.equal(result.attempts, 0);
@@ -117,6 +117,7 @@ test('retired threat feed reports unavailable without an HTTP status or Graph re
     const report = audit('/v1.0/security/tiIndicators', result);
     assert.equal(report.httpStatus, null);
     assert.equal(report.unavailable, true);
+    assert.equal(report.reason, 'unsupported');
     assert.doesNotMatch(section('const rawEvidencePoller = createRawEvidencePoller', 'securityEvidenceService = createSecurityEvidenceStore'), /fetchSecurityThreatIndicatorRows/);
 });
 

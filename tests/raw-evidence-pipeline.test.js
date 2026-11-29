@@ -130,12 +130,16 @@ test('Security polling skips a busy Graph source and webhook publication bypasse
 
 test('Graph 429 waits for Retry-After and only caches the successful retry', async () => {
     const journal = createRawEvidenceJournal({ persistenceEnabled: false });
+    const { createGraphCoordinator } = require('../services/intelligence/microsoft-graph-coordinator');
     const waits = [];
     let calls = 0;
+    let now = 0;
     const options = {
         token: 'fixture-token',
         url: 'https://graph.microsoft.com/v1.0/auditLogs/signIns',
-        waitImpl: async milliseconds => waits.push(milliseconds),
+        now: () => now,
+        coordinator: createGraphCoordinator({ now: () => now }),
+        waitImpl: async milliseconds => { waits.push(milliseconds); now += milliseconds; },
         fetchImpl: async () => {
             calls++;
             if (calls === 1) return {

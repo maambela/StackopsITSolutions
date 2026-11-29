@@ -1,0 +1,27 @@
+const MICROSOFT_SOURCE_KEYS = new Set(['identity', 'devices', 'security_alerts', 'email_security', 'applications', 'backup']);
+
+function microsoftSourceReason(result = {}) {
+    const code = result.errorCode || result.code;
+    const httpStatus = Number(result.httpStatus ?? result.statusCode ?? result.status ?? /^GRAPH_HTTP_(\d{3})$/.exec(code || '')?.[1]);
+    if (result.status === 'reused' || result.reused) return 'cached';
+    if (result.status === 'disabled') return 'disabled';
+    if (code === 'SECURITY_ALERTS_TENANT_MISMATCH') return 'tenant_scope_mismatch';
+    if (code === 'GRAPH_CREDENTIALS_UNAVAILABLE' || code === 'GRAPH_TENANT_NOT_CONFIGURED') return 'not_configured';
+    if (code === 'GRAPH_ENDPOINT_UNSUPPORTED') return 'unsupported';
+    if (httpStatus === 403 && /your tenant is not licensed for this feature/i.test(result.errorDetail || '')) return 'license_required';
+    if (httpStatus === 401 || code === 'GRAPH_TOKEN_INVALID_CLIENT') return 'authentication_failed';
+    if (httpStatus === 403) return 'permission_or_entitlement';
+    if (httpStatus === 429 || code === 'GRAPH_THROTTLE_ACTIVE' || code === 'GRAPH_TOKEN_THROTTLED') return 'throttled';
+    if (code === 'GRAPH_QUEUE_TIMEOUT' || code === 'GRAPH_QUEUE_FULL') return 'local_capacity';
+    if (result.aborted || /_TIMEOUT$/.test(code || '')) return 'deadline_exceeded';
+    if (httpStatus >= 500) return 'service_error';
+    if (code === 'GRAPH_REPORT_SCHEMA_INVALID') return 'unexpected_report';
+    if (result.partial || result.hasMore || httpStatus === 206 || result.status === 'partial' || code === 'GRAPH_COLLECTION_INCOMPLETE') return 'incomplete';
+    if (result.complete === true || result.completed === true || result.status === 'complete') {
+        if (result.recordsFetched === 0) return 'verified_empty';
+        return 'complete';
+    }
+    return 'unverified';
+}
+
+module.exports = { MICROSOFT_SOURCE_KEYS, microsoftSourceReason };

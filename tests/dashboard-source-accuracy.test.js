@@ -163,6 +163,8 @@ test('application inventory counts direct users and rejects an incomplete assign
     let fail = false;
     const load = vm.runInNewContext(section(server, 'async function fetchApplicationsPayloadFromApi', 'async function fetchEmailMetricsFromApi') +
         '\nfetchApplicationsPayloadFromApi;', {
+        crypto: require('node:crypto'),
+        applicationCollectionCoordinator: { runPayload: (_scope, operation) => operation() },
         fetchMicrosoftServicePrincipals: async () => [{ id: 'app', publisherName: 'Microsoft' }],
         fetchMicrosoftUsers: async () => [],
         fetchMicrosoftGroups: async () => [],

@@ -7,6 +7,9 @@ function alertPayloadKeys(value) {
 
 function normalizeDeviceAlertsPayload(alerts, { logger = console } = {}) {
     if (Array.isArray(alerts)) return { alerts, warnings: [] };
+    if (Array.isArray(alerts?.alerts) && typeof alerts.complete === 'boolean') {
+        return { alerts: alerts.alerts, warnings: alerts.warnings || [] };
+    }
 
     let normalizedAlerts = null;
     if (Array.isArray(alerts?.value)) normalizedAlerts = alerts.value;
@@ -69,9 +72,9 @@ function buildDeviceDashboardPayload({
         severity: alert.severity || 'medium',
         status: alert.status || 'newAlert',
         createdDateTime: alert.createdDateTime || collectedAt,
-        eventDateTime: alert.eventDateTime || collectedAt,
-        sourceMaterials: alert.sourceMaterials || [],
-        vendorInformation: alert.vendorInformation?.provider || 'Unknown'
+        eventDateTime: alert.eventDateTime || alert.firstActivityDateTime || collectedAt,
+        sourceMaterials: alert.sourceMaterials || (alert.alertWebUrl ? [alert.alertWebUrl] : []),
+        vendorInformation: alert.vendorInformation?.provider || alert.serviceSource || 'Unknown'
     }));
     const dashboardSource = buildDeviceDashboardSource({
         devicesRows: processedDevices,
