@@ -264,6 +264,7 @@ async function validateMicrosoftGraphCredentialsAtStartup() {
 const graphTokenDiagnosticContext = new AsyncLocalStorage();
 const identityCollectionTrace = new AsyncLocalStorage();
 const observedGraphTokenSockets = new WeakSet();
+let microsoftGraphTokenRetryAt = 0;
 
 function startGraphTokenDiagnostics(deadlineMs) {
   const startedAt = performance.now();
@@ -329,6 +330,11 @@ async function getMicrosoftGraphToken(options = {}) {
     console.log('[Microsoft Graph] Reusing token request already in progress');
     return microsoftGraphTokenPromise;
   }
+  if (Date.now() < microsoftGraphTokenRetryAt) {
+    throw Object.assign(new Error('Microsoft Graph token endpoint is throttling requests.'), {
+      code: 'GRAPH_TOKEN_THROTTLED', retryAfterMs: microsoftGraphTokenRetryAt - Date.now()
+    });
+  }
 
   const load = (async () => {
     const diagnostic = startGraphTokenDiagnostics(MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS);
@@ -340,14 +346,19 @@ async function getMicrosoftGraphToken(options = {}) {
       const tokenUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
       const controller = new AbortController();
       const requestedAt = Date.now();
+      let requestPhase = 'headers';
       diagnostic.summary.result = 'request_error';
       diagnostic.mark('requestStartedMs');
-      timeoutHandle = setTimeout(() => {
-        deadlineExceeded = true;
-        diagnostic.mark('abortFiredMs');
-        controller.abort();
-      }, MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS);
-      const response = await diagnostic.fetch(tokenUrl, {
+      const timeout = new Promise((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          deadlineExceeded = true;
+          diagnostic.summary.timeoutPhase = requestPhase;
+          diagnostic.mark('abortFiredMs');
+          controller.abort();
+          reject(new Error('Microsoft Graph token deadline elapsed'));
+        }, MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS);
+      });
+      const requestOptions = {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -357,13 +368,29 @@ async function getMicrosoftGraphToken(options = {}) {
           grant_type: 'client_credentials'
         }).toString(),
         signal: controller.signal
-      });
+      };
+      let response = await Promise.race([diagnostic.fetch(tokenUrl, requestOptions), timeout]);
       diagnostic.mark('responseHeadersMs');
+      for (let attempt = 1; !response.ok && [429, 502, 503, 504].includes(response.status); attempt++) {
+        const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+        if (response.status === 429) microsoftGraphTokenRetryAt = Date.now() + (retryAfterMs ?? 1000);
+        const pause = retryAfterMs ?? 250;
+        if (attempt > 1 || response.status === 429 && retryAfterMs === null ||
+            Date.now() - requestedAt + pause + 500 >= MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS) break;
+        diagnostic.summary.retryCount = 1;
+        requestPhase = 'retry_backoff';
+        await Promise.race([Promise.resolve(response.body?.cancel()).catch(() => {}), timeout]);
+        await Promise.race([sleep(pause), timeout]);
+        requestPhase = 'headers';
+        response = await Promise.race([diagnostic.fetch(tokenUrl, requestOptions), timeout]);
+        diagnostic.mark('responseHeadersMs');
+      }
+      requestPhase = 'body';
       if (Number.isInteger(response.status)) diagnostic.summary.httpStatus = response.status;
       diagnostic.summary.result = response.ok ? 'body_error' : 'http_error';
 
       if (!response.ok) {
-        const errorData = await response.json().then(data => {
+        const errorData = await Promise.race([response.json(), timeout]).then(data => {
           diagnostic.mark('responseBodyMs');
           return data;
         }).catch(error => {
@@ -373,7 +400,7 @@ async function getMicrosoftGraphToken(options = {}) {
         throw new Error(`Token request failed: ${errorData.error_description || response.statusText}`);
       }
 
-      const data = await response.json();
+      const data = await Promise.race([response.json(), timeout]);
       diagnostic.mark('responseBodyMs');
       diagnostic.summary.result = 'invalid_token_response';
       const expiresInMs = typeof data.expires_in === 'number' || typeof data.expires_in === 'string'
@@ -393,6 +420,7 @@ async function getMicrosoftGraphToken(options = {}) {
         token: data.access_token,
         expiresAt
       });
+      microsoftGraphTokenRetryAt = 0;
       diagnostic.summary.result = 'success';
       console.log('[Microsoft Graph] Token obtained successfully');
       return data.access_token;

@@ -4,6 +4,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { channel } = require('node:diagnostics_channel');
 const test = require('node:test');
 const vm = require('node:vm');
+const { parseRetryAfterMs } = require('../services/intelligence/microsoft-graph-collection');
 
 const server = fs.readFileSync(require.resolve('../server'), 'utf8');
 const start = server.indexOf('const graphTokenDiagnosticContext');
@@ -13,6 +14,7 @@ function createHarness(fetchToken, { fetchResponse, timers = { setTimeout, clear
     let now = 0;
     const requests = [];
     const diagnostics = [];
+    const waits = [];
     let activeMonitors = 0;
     const microsoftTokenCache = new Map();
     const getToken = vm.runInNewContext(`let microsoftGraphTokenPromise = null;\n${server.slice(start, end)}\ngetMicrosoftGraphToken;`, {
@@ -40,9 +42,11 @@ function createHarness(fetchToken, { fetchResponse, timers = { setTimeout, clear
         }),
         AbortController,
         URLSearchParams,
+        parseRetryAfterMs,
+        sleep: async ms => { waits.push(ms); now += ms; },
         ...timers
     });
-    return { getToken, requests, diagnostics, microsoftTokenCache, activeMonitors: () => activeMonitors, advance: ms => { now += ms; } };
+    return { getToken, requests, diagnostics, waits, microsoftTokenCache, activeMonitors: () => activeMonitors, advance: ms => { now += ms; } };
 }
 
 test('reuses a valid token and coalesces concurrent refreshes at the margin', async () => {
@@ -200,6 +204,46 @@ test('keeps the timer active until a complete response body arrives', async () =
     assert.equal(timers.active, false);
     assert.equal(await getToken(), 'complete');
     assert.equal(requests.length, 1);
+});
+
+test('releases the shared token slot when a response body ignores abort', async () => {
+    const timers = controlledDeadline();
+    let startBody;
+    const bodyStarted = new Promise(resolve => { startBody = resolve; });
+    const { getToken, requests, diagnostics } = createHarness(undefined, {
+        timers,
+        fetchResponse: async (_signal, call) => ({
+            ok: true,
+            json: call === 1 ? () => {
+                startBody();
+                return new Promise(() => {});
+            } : async () => ({ access_token: 'next', expires_in: 120 })
+        })
+    });
+    const pending = getToken();
+    await bodyStarted;
+    timers.fire();
+    await assert.rejects(pending, { code: 'GRAPH_TOKEN_TIMEOUT' });
+    assert.equal(diagnostics[0].timeoutPhase, 'body');
+    assert.equal(await getToken(), 'next');
+    assert.equal(requests.length, 2);
+});
+
+test('retries one short provider backoff and suppresses new calls after a long Retry-After', async () => {
+    const short = createHarness(undefined, {
+        fetchResponse: async (_signal, call) => call === 1
+            ? { ok: false, status: 503, headers: { get: () => '0.1' } }
+            : { ok: true, json: async () => ({ access_token: 'fresh', expires_in: 120 }) }
+    });
+    assert.deepEqual(await Promise.all([short.getToken(), short.getToken()]), ['fresh', 'fresh']);
+    assert.deepEqual(short.waits, [100]);
+    assert.equal(short.diagnostics[0].retryCount, 1);
+    const long = createHarness(undefined, {
+        fetchResponse: async () => ({ ok: false, status: 429, headers: { get: () => '20' }, json: async () => ({}) })
+    });
+    await assert.rejects(long.getToken(), /Token request failed/);
+    await assert.rejects(long.getToken(), { code: 'GRAPH_TOKEN_THROTTLED', retryAfterMs: 20000 });
+    assert.equal(long.requests.length, 1);
 });
 
 test('rejects missing or unusable expiry metadata and allows the next acquisition', async () => {
