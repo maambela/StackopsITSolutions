@@ -1,10 +1,10 @@
 const { createRawEvidenceJournal } = require('./services/intelligence/raw-evidence-journal');
 const { SECURITY_ALERT_STORAGE_ENABLED } = require('./services/intelligence/security-storage-policy');
-const { canViewSecurityDiagnostics, securityCoverage, presentSecurityPayload, serializeSecurityDashboardResponse, presentSecurityEvent } = require('./services/intelligence/raw-evidence-delivery');
+const { canViewSecurityDiagnostics, securityCoverage, presentSecurityPayload, serializeSecurityDashboardResponse, presentSecurityEvent, SECURITY_EVIDENCE_PREVIEW_MAX_RECORDS } = require('./services/intelligence/raw-evidence-delivery');
 const { createRawEvidencePoller } = require('./services/intelligence/raw-evidence-poller');
 const { presentRawEvidence } = require('./services/intelligence/raw-evidence-interpretation');
 const { parseCloudflareLogpushPayload } = require('./services/intelligence/cloudflare-logpush');
-const { rawSecurityRecord, uniqueRawRecords } = require('./services/intelligence/raw-security-records');
+const { rawSecurityRecord, summarizeRawSecurityRecords } = require('./services/intelligence/raw-security-records');
 const bcrypt = require('bcryptjs');
 const express = require('express');
 const mysql = require('mysql2/promise');
@@ -15261,8 +15261,8 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
 
     const retrievedAt = new Date().toISOString();
     const directoryAuditResult = resolvedSource(6, { label: 'Directory audit', value: [] });
-    const rawRecords = uniqueRawRecords([
-        ...[
+    function* rawInputs() {
+        const graphGroups = [
             [alerts, '/v1.0/security/alerts_v2', 'alert'],
             [incidents, '/v1.0/security/incidents', 'incident'],
             [externalThreatIndicators, '/v1.0/security/tiIndicators', 'indicator'],
@@ -15270,12 +15270,17 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
             [directoryAuditResult.value || [], '/v1.0/auditLogs/directoryAudits', 'directoryAudit'],
             [riskDetections, '/v1.0/identityProtection/riskDetections', 'riskDetection'],
             [riskyUsers, '/v1.0/identityProtection/riskyUsers', 'riskyUser']
-        ].flatMap(([rows, endpoint, recordType]) => rows.map(row => rawSecurityRecord(row, {
-            provider: 'Microsoft Graph', endpoint, recordType, companyId, retrievedAt
-        }))),
-        ...(cloudflareResult.summary?.rawSecurityRecords || []).map(({ payload, endpoint, recordType }) =>
-            rawSecurityRecord(payload, { provider: 'Cloudflare', endpoint, recordType, companyId, retrievedAt }))
-    ]);
+        ];
+        for (const [rows, endpoint, recordType] of graphGroups) {
+            const scope = { provider: 'Microsoft Graph', endpoint, recordType, companyId, retrievedAt };
+            for (const payload of rows) yield { payload, scope };
+        }
+        for (const { payload, endpoint, recordType } of cloudflareResult.summary?.rawSecurityRecords || []) {
+            yield { payload, scope: { provider: 'Cloudflare', endpoint, recordType, companyId, retrievedAt } };
+        }
+    }
+    const rawSummary = summarizeRawSecurityRecords(rawInputs(), options.rawPreviewOnly ? SECURITY_EVIDENCE_PREVIEW_MAX_RECORDS : Infinity);
+    const rawRecords = rawSummary.records;
 
     allMetrics.recordsFetched =
         (alertsResult.recordsFetched || 0) +
@@ -15791,14 +15796,14 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
                 ? 'Cloudflare returned raw security evidence for this collection.'
                 : 'Cloudflare collection completed but did not return a raw security alert in this collection.';
     const rawEvidence = {
-        rawRecordCount: rawRecords.length,
+        rawRecordCount: rawSummary.count,
         rawEvidenceUpdatedAt: new Date().toISOString(),
         correlationEvaluatedAt: new Date().toISOString(),
         correlationStatus: 'evaluated',
         cloudflare: {
             status: cloudflareSourceStatus,
             reason: cloudflareSourceReason,
-            recordsReturned: rawRecords.filter(row => row.provider === 'Cloudflare').length,
+            recordsReturned: rawSummary.cloudflareCount,
             logpushRecordsReturned: 0
         }
     };
@@ -15995,7 +16000,7 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
 const activeRawSecurityCollections = new Map();
 async function fetchSecurityEventsPayloadFromApi(options = {}) {
     if (options.skipFindingAiAssessment && options.skipWhatsAppAuto) {
-        const scope = String(options.companyId) + ':' + (options.range?.explicit ? JSON.stringify(options.range) : 'live');
+        const scope = String(options.companyId) + ':' + (options.rawPreviewOnly ? 'preview:' : 'full:') + (options.range?.explicit ? JSON.stringify(options.range) : 'live');
         if (activeRawSecurityCollections.has(scope)) return activeRawSecurityCollections.get(scope);
         const pending = buildSecurityEventsPayloadFromApi(options).finally(() => activeRawSecurityCollections.delete(scope));
         activeRawSecurityCollections.set(scope, pending);
@@ -16254,6 +16259,7 @@ app.get('/api/security-events', authenticateToken, async (req, res) => {
             companyId: tenant.companyId,
             tenantKey: tenant.tenantId || tenant.clientId,
             range, onEvent: send,
+            rawPreviewOnly: !SECURITY_ALERT_STORAGE_ENABLED,
             skipFindingAiAssessment: true,
             skipWhatsAppAuto: true
         });
@@ -16277,8 +16283,14 @@ app.get('/api/security-events', authenticateToken, async (req, res) => {
             }).catch(error => console.warn('[Security Evidence] Dashboard response could not be stored:', error.message));
         }
 
-        if (streaming) { send({ type: 'complete', payload: { ...dashboardPayload, source: 'api' } }); res.end(); return; }
         const body = serializeSecurityDashboardResponse(dashboardPayload, { diagnostics, tenant: tenant.clientId, range });
+        if (streaming) {
+            if (!res.destroyed && !res.writableEnded) {
+                res.write('{"type":"complete","payload":' + body + '}\n');
+                res.end();
+            }
+            return;
+        }
         res.type('application/json').send(body);
 
     } catch (error) {

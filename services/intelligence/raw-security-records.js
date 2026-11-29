@@ -13,10 +13,15 @@ function providerTimestamp(value) {
     return typeof value === 'string' ? value : null;
 }
 // Presentation envelopes retain the untouched provider object. Missing values stay null.
-function rawSecurityRecord(payload, { provider, endpoint, recordType, companyId, retrievedAt }) {
-    const raw = payload && typeof payload === 'object' ? payload : { value: payload };
+function rawSecurityId(raw) {
     let id = raw.id || (raw.alert_correlation_id ? [raw.alert_correlation_id, raw.ts, raw.alert_event].join(':') : null) || raw.uuid || raw.ray_id || raw.rayName || raw.RayID || createHash('sha256').update(JSON.stringify(raw)).digest('hex');
     if ((raw.RayID || raw.rayName || raw.ray_id) && (raw.RuleID || raw.ruleId || raw.rule_id)) id += ':' + createHash('sha256').update(JSON.stringify([raw.RuleID || raw.ruleId || raw.rule_id, raw.source || raw.Source, raw.datetime || raw.Datetime, raw.action || raw.Action])).digest('hex');
+    return id;
+}
+
+function rawSecurityRecord(payload, { provider, endpoint, recordType, companyId, retrievedAt }, knownId) {
+    const raw = payload && typeof payload === 'object' ? payload : { value: payload };
+    const id = knownId ?? rawSecurityId(raw);
     const timestamp = providerTimestamp( raw.ts || raw.eventDateTime || raw.firstActivityDateTime || raw.activityDateTime || raw.datetime || raw.Datetime || raw.sent || raw.createdDateTime || raw.created_at || raw.created_on || raw.timestamp || raw.time || raw.action?.time || raw.detectedDateTime || raw.riskLastUpdatedDateTime || raw.Timestamp || raw.EdgeStartTimestamp || raw.CreatedAt || null);
     const status = typeof raw.status === 'object' ? raw.status?.errorCode ?? null : raw.status ?? (typeof raw.action === 'object' ? raw.action?.type : raw.action) ?? raw.Action ?? raw.decision ?? null;
     const record = {
@@ -40,4 +45,20 @@ function rawSecurityRecord(payload, { provider, endpoint, recordType, companyId,
 function uniqueRawRecords(records) {
     return [...new Map(records.map(record => [record.uid, record])).values()];
 }
-module.exports = { rawSecurityRecord, uniqueRawRecords, providerTimestamp };
+
+function summarizeRawSecurityRecords(inputs, previewLimit) {
+    const ids = new Set();
+    const preview = new Map();
+    let cloudflareCount = 0;
+    for (const { payload, scope } of inputs) {
+        const id = rawSecurityId(payload && typeof payload === 'object' ? payload : { value: payload });
+        const key = `${scope.companyId}:${scope.provider}:${scope.endpoint}:${id}`;
+        if (!ids.has(key)) {
+            ids.add(key);
+            if (scope.provider === 'Cloudflare') cloudflareCount++;
+        }
+        if (preview.size < previewLimit || preview.has(key)) preview.set(key, rawSecurityRecord(payload, scope, id));
+    }
+    return { records: [...preview.values()], count: ids.size, cloudflareCount };
+}
+module.exports = { rawSecurityRecord, uniqueRawRecords, providerTimestamp, summarizeRawSecurityRecords };

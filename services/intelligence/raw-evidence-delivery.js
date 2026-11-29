@@ -40,7 +40,7 @@ function serializeSecurityDashboardResponse(payload, { diagnostics = false, tena
     const summary = JSON.stringify({ ...dashboard, tenant, source: 'api' });
     const query = range?.explicit ? '?' + new URLSearchParams({ since: range.since, until: range.until }) : '';
     const preview = {
-        total: records.length,
+        total: Math.max(records.length, Number(payload.rawEvidence?.rawRecordCount) || 0),
         shown: records.length,
         truncated: false,
         historyEndpoint: '/api/security-events/history' + query
@@ -77,4 +77,4 @@ function presentSecurityEvent(event, diagnostics = false, sources = []) {
     return { ...safe, ...(event.records ? { records: event.records.map(presentRawEvidence) } : {}),
         ...(source ? { ...(diagnostics ? { source } : {}), coverage: securityCoverage(sources) } : {}) };
 }
-module.exports = { canViewSecurityDiagnostics, securityCoverage, presentSecurityPayload, serializeSecurityDashboardResponse, presentSecurityEvent };
+module.exports = { canViewSecurityDiagnostics, securityCoverage, presentSecurityPayload, serializeSecurityDashboardResponse, presentSecurityEvent, SECURITY_EVIDENCE_PREVIEW_MAX_RECORDS };
