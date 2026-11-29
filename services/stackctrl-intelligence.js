@@ -5,7 +5,8 @@ const { buildRiskEngine } = require('./intelligence/risk-engine');
 const { DateTime } = require('luxon');
 const { buildCompactIntelligenceContext, sizeBytes } = require('./intelligence/compact-context-builder');
 const { reportingTask } = require('./intelligence/reporting-policy');
-const { hydrateTenantSnapshot, canonicalEvidenceSql, logicalContextBytesSql } = require('./intelligence/tenant-snapshot-storage');
+const { prepareChunkedSnapshot, loadTenantSnapshot, canonicalEvidenceSql, logicalContextBytesSql } = require('./intelligence/tenant-snapshot-storage');
+const { chunkedSnapshotsEnabled, createIntelligencePayloadWriter } = require('./intelligence/intelligence-payload-chunks');
 const { connectionUnusable, createSqlPayloadDiagnostics, markSnapshotFailure, sourceEvidenceCounts, sqlPayloadErrorMessage } =
     require('./intelligence/sql-payload-diagnostics');
 
@@ -301,7 +302,7 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
                 [numericCompanyId]
             );
         if (!rows.length) throw new Error('Snapshot not found');
-        return normalizeStoredRow(hydrateTenantSnapshot(rows[0], { companyId: numericCompanyId, logger }));
+        return normalizeStoredRow(await loadTenantSnapshot(pool, rows[0], { companyId: numericCompanyId, logger }));
     }
 
     async function buildCompactContext({
@@ -615,6 +616,9 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
         const diagnostics = createSqlPayloadDiagnostics(connection, {
             companyId: built.companyId, logger, evidenceCounts: sourceEvidenceCounts(built.sources)
         });
+        const writer = chunkedSnapshotsEnabled() ? createIntelligencePayloadWriter(diagnostics, built.companyId, 'snapshot') : null;
+        const json = writer ? writer.json : JSON.stringify;
+        const text = writer ? writer.text : value => value;
         let snapshotId;
         let phase = 'begin';
         let reusable = true;
@@ -633,10 +637,10 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
                     built.periodStart,
                     built.periodEnd,
                     snapshotType,
-                    JSON.stringify(built.sourceFreshness),
-                    JSON.stringify(built.metrics),
-                    JSON.stringify(built.evidence),
-                    JSON.stringify(built.context),
+                    json(built.sourceFreshness),
+                    json(built.metrics),
+                    json(built.evidence),
+                    writer ? prepareChunkedSnapshot(built, writer) : json(built.context),
                     built.dataCompletenessScore,
                     actor.id || actor.userId || null,
                     actor.email || null
@@ -663,10 +667,10 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
                         toDateOrNull(source.freshness.lastUpdated),
                         source.freshness.ageMinutes,
                         source.evidence.length,
-                        JSON.stringify(source.metrics || {}),
-                        JSON.stringify(source.warnings || []),
-                        JSON.stringify(source.rawReference || {}),
-                        source.errorMessage || null
+                        json(source.metrics || {}),
+                        json(source.warnings || []),
+                        json(source.rawReference || {}),
+                        text(source.errorMessage || null)
                     ],
                     { quiet: true, columns: { MetricsJson: 9, WarningsJson: 10, RawReferenceJson: 11, ErrorMessage: 12 } }
                 );
@@ -687,9 +691,9 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
                             String(metric.name || 'value').slice(0, 180),
                             metric.type,
                             metric.numericValue ?? null,
-                            metric.textValue ?? null,
+                            text(metric.textValue ?? null),
                             metric.booleanValue == null ? null : (metric.booleanValue ? 1 : 0),
-                            metric.jsonValue == null ? null : JSON.stringify(metric.jsonValue),
+                            metric.jsonValue == null ? null : json(metric.jsonValue),
                             built.periodStart,
                             built.periodEnd
                         ],
@@ -697,6 +701,7 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
                     );
                 }
             }
+            if (writer) await writer.persist(snapshotId);
             phase = 'commit';
             await connection.commit();
         } catch (error) {

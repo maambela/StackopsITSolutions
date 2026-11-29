@@ -1705,7 +1705,9 @@ async load(pool, companyId, capability) {
                 pool,
                 `SELECT snapshot.ID, snapshot.CreatedAt,
                         JSON_EXTRACT(snapshot.MetricsJson, '$.cloudflare_network_security') AS CloudflareMetricsJson,
-                        JSON_EXTRACT(snapshot.SourceFreshnessJson, '$.cloudflare_network_security') AS CloudflareFreshnessJson
+                        JSON_EXTRACT(snapshot.SourceFreshnessJson, '$.cloudflare_network_security') AS CloudflareFreshnessJson,
+                        ${payloadReferenceSql('snapshot.MetricsJson')} AS MetricsReference,
+                        ${payloadReferenceSql('snapshot.SourceFreshnessJson')} AS FreshnessReference
                  FROM StackCTRLTenantEvidenceSnapshots snapshot
                  WHERE snapshot.ID = (
                     SELECT MAX(latest.ID)
@@ -1716,8 +1718,11 @@ async load(pool, companyId, capability) {
                 [companyId]
             );
             const snapshot = rows[0];
-            const metrics = snapshot?.CloudflareMetricsJson || {};
-            const freshness = snapshot?.CloudflareFreshnessJson || {};
+            const scope = { companyId, ownerType: 'snapshot', ownerId: snapshot?.ID };
+            const allMetrics = await loadIntelligencePayload(pool, scope, snapshot?.MetricsReference);
+            const allFreshness = await loadIntelligencePayload(pool, scope, snapshot?.FreshnessReference);
+            const metrics = allMetrics?.cloudflare_network_security || snapshot?.CloudflareMetricsJson || {};
+            const freshness = allFreshness?.cloudflare_network_security || snapshot?.CloudflareFreshnessJson || {};
             if (!snapshot || !Object.keys(metrics).length) return { records: [], metrics: {}, evidence: [] };
             return {
                 records: [{
@@ -1905,3 +1910,4 @@ module.exports = {
     billingAdapter,
     projectsAdapter
 };
+const { loadIntelligencePayload, payloadReferenceSql } = require('./intelligence-payload-chunks');

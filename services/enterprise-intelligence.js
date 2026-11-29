@@ -2,7 +2,7 @@ const { DateTime } = require('luxon');
 const { reportingTask } = require('./intelligence/reporting-policy');
 const { buildDashboardIntelligenceContext } = require('./intelligence/dashboard-context');
 const { getExplicitSecurityIocs } = require('./intelligence/security-ioc');
-const { hydrateTenantSnapshot, canonicalEvidenceSql } = require('./intelligence/tenant-snapshot-storage');
+const { loadTenantSnapshot, canonicalEvidenceSql } = require('./intelligence/tenant-snapshot-storage');
 
 const enterpriseSnapshotColumns = `ID, CompanyID, TenantKey, SnapshotType, PeriodStart, PeriodEnd,
                     SourceFreshnessJson, MetricsJson, ContextJson, DataCompletenessScore, CreatedAt,
@@ -4388,7 +4388,7 @@ function createEnterpriseIntelligenceService({
             params
         );
         if (!rows.length) throw new Error('Create a frozen StackCTRL snapshot before running Enterprise Deep Reporting');
-        return hydrateTenantSnapshot(rows[0], { companyId, logger });
+        return loadTenantSnapshot(pool, rows[0], { companyId, logger });
     }
 
     async function loadKnowledge(domainKey) {
@@ -9969,7 +9969,7 @@ Return exactly these top-level fields:
             [Number(companyId)]
         );
         if (!rows.length) { const error = new Error('StackCTRL evidence snapshot not found'); error.statusCode = 404; throw error; }
-        const snapshot = hydrateTenantSnapshot(rows[0], { companyId, logger });
+        const snapshot = await loadTenantSnapshot(pool, rows[0], { companyId, logger });
         const context = parseJson(snapshot.ContextJson, {});
         const sources = array(context.sources);
         const selectedSources = domainKey ? sources.filter(source => source.sourceKey === DOMAIN_BY_KEY[domainKey].sourceKey) : sources;

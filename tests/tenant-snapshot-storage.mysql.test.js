@@ -1,9 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 const mysql = require('mysql2/promise');
 const { encodeCanonicalSnapshot } = require('../scripts/canonical-tenant-snapshot-prototype');
-const { hydrateTenantSnapshot } = require('../services/intelligence/tenant-snapshot-storage');
+const { hydrateTenantSnapshot, loadTenantSnapshot } = require('../services/intelligence/tenant-snapshot-storage');
 const { createStackCTRLIntelligenceService } = require('../services/stackctrl-intelligence');
 const { createStackCTRLIntelligenceScheduler } = require('../services/intelligence/scheduler');
 const { createEnterpriseIntelligenceService } = require('../services/enterprise-intelligence');
@@ -205,11 +206,48 @@ test('MySQL 8.4.7 native JSON through production tenant snapshot readers and leg
         await pool.query('UPDATE StackCTRLTenantEvidenceSnapshots SET EvidenceJson = NULL WHERE ID = ?', [canonicalId]);
         await assert.rejects(enterprise.getPowerBIRaw(companyId), { code: 'TENANT_SNAPSHOT_MISSING_EVIDENCE' });
         await pool.query(`UPDATE StackCTRLTenantEvidenceSnapshots
-            SET ContextJson = JSON_SET(ContextJson, '$."$stackctrlSnapshotStorage".version', 2) WHERE ID = ?`, [canonicalId]);
+            SET ContextJson = JSON_SET(ContextJson, '$."$stackctrlSnapshotStorage".version', 3) WHERE ID = ?`, [canonicalId]);
         await assert.rejects(service.buildCompactContext({ companyId, snapshotId: canonicalId }), { code: 'TENANT_SNAPSHOT_UNSUPPORTED_VERSION' });
         await pool.query(`UPDATE StackCTRLTenantEvidenceSnapshots
             SET ContextJson = JSON_SET(ContextJson, '$."$stackctrlSnapshotStorage"', NULL) WHERE ID = ?`, [canonicalId]);
         await assert.rejects(scheduler.getHistoricalSnapshotContext(companyId, canonicalId), { code: 'TENANT_SNAPSHOT_INVALID_MARKER' });
+
+        await pool.query(readFileSync(require.resolve('../sql/stackctrl-intelligence-payload-chunks.sql'), 'utf8'));
+        const priorFlag = process.env.STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED;
+        try {
+            process.env.STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED = 'true';
+            const note = 'x'.repeat(34 * 1024 * 1024) + '\u{1f680}';
+            const oversizedEvidence = [{ sourceKey: 'identity', data: { note } }];
+            const oversizedMetrics = { identity: { description: 'y'.repeat(300 * 1024) }, stackctrl_risk: { overallRiskScore: 14 } };
+            const chunked = { ...built, evidence: oversizedEvidence, metrics: oversizedMetrics, context: {
+                tenant: scope, evidence: oversizedEvidence, metrics: oversizedMetrics,
+                sources: [{ sourceKey: 'identity', evidence: [oversizedEvidence[0].data], metrics: oversizedMetrics.identity }]
+            } };
+            const published = await writer.createSnapshotFromBuiltContext({ built: chunked });
+            const [[header]] = await pool.query('SELECT * FROM StackCTRLTenantEvidenceSnapshots WHERE ID = ?', [published.snapshotId]);
+            assert.equal(header.ContextJson.$stackctrlSnapshotStorage.version, 2);
+            const [[lengths]] = await pool.query(
+                'SELECT SUM(OCTET_LENGTH(Payload)) AS totalBytes, MAX(OCTET_LENGTH(Payload)) AS maxBytes FROM StackCTRLIntelligencePayloadChunks'
+            );
+            assert.ok(Number(lengths.maxBytes) <= 1024 * 1024);
+            assert.ok(Number(lengths.totalBytes) < 48 * 1024 * 1024, 'duplicate evidence and metrics are referenced');
+            delete process.env.STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED;
+            const rawChunked = await enterprise.getPowerBIRaw(companyId);
+            assert.deepEqual(rawChunked.rawStackCTRLData.metrics, oversizedMetrics);
+            assert.equal(rawChunked.rawStackCTRLData.sources[0].evidence[0].note, note);
+            await assert.rejects(loadTenantSnapshot(pool, header, { ...scope, companyId: 8 }), {
+                code: 'TENANT_SNAPSHOT_SCOPE_MISMATCH'
+            });
+            process.env.STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED = 'true';
+            await pool.query(`CREATE TRIGGER force_chunk_failure BEFORE INSERT ON StackCTRLIntelligencePayloadChunks
+                FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture failure'`);
+            await assert.rejects(writer.createSnapshotFromBuiltContext({ built }), { code: 'ER_SIGNAL_EXCEPTION' });
+            const [[latest]] = await pool.query('SELECT MAX(ID) AS ID FROM StackCTRLTenantEvidenceSnapshots');
+            assert.equal(latest.ID, published.snapshotId);
+        } finally {
+            if (priorFlag === undefined) delete process.env.STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED;
+            else process.env.STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED = priorFlag;
+        }
     } finally {
         try {
             await pool?.end();

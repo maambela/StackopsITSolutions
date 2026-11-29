@@ -238,7 +238,8 @@ function validateManifest(manifest) {
     const names = [...manifest.tables.map(table => table.name), ...manifest.missing];
     if (manifest.version !== version || manifest.companyId !== companyId ||
         typeof manifest.archiveId !== 'string' || !/^[a-f0-9-]{36}$/.test(manifest.archiveId) ||
-        new Set(names).size !== names.length || names.length !== Object.keys(policies).length ||
+        new Set(names).size !== names.length ||
+        Object.keys(policies).some(name => name !== 'StackCTRLIntelligencePayloadChunks' && !names.includes(name)) ||
         names.some(name => !Object.hasOwn(policies, name)) || manifest.missing.some(name => policies[name].required)) {
         throw new Error('Invalid archive manifest or incomplete mandatory scope.');
     }

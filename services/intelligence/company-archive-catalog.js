@@ -19,7 +19,8 @@ const policies = Object.fromEntries([
         'StackCTRLEnterpriseReportRuns', 'StackCTRLTenantDomainIntelligence', 'StackCTRLTenantDomainIntelligenceBatches',
         'StackCTRLEnterpriseSynthesis', 'StackCTRLIntelligenceEvidenceAudit', 'StackCTRLEnterpriseIntelligenceItems'
     ].map(name => [name, { pageSize: 32 }]),
-    ['StackCTRLRawSecurityRecords', { key: 'RecordKey', pageSize: 64 }]
+    ['StackCTRLRawSecurityRecords', { key: 'RecordKey', pageSize: 64 }],
+    ['StackCTRLIntelligencePayloadChunks', { pageSize: 4 }]
 ]);
 
 const leaseTable = 'StackCTRLIntelligenceScheduleRuns';

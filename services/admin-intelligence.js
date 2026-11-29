@@ -224,7 +224,7 @@ function createAdminIntelligenceService({
 
         const [sourceRows, runRows, outputRows, riskRows, recommendationRows, trendRows, capabilityRows, compactRows, periodRows, historicalRows, readiness] = await Promise.all([
             snapshotId
-                ? optionalQuery('Source status rows', 'SELECT * FROM StackCTRLIntelligenceSourceStatus WHERE SnapshotID = ? ORDER BY SourceKey', [snapshotId])
+                ? optionalQuery('Source status rows', 'SELECT * FROM StackCTRLIntelligenceSourceStatus WHERE SnapshotID = ? AND CompanyID = ? ORDER BY SourceKey', [snapshotId, numericCompanyId])
                 : Promise.resolve([[]]),
             optionalQuery('Intelligence run rows', 'SELECT * FROM StackCTRLIntelligenceRuns FORCE INDEX (PRIMARY) WHERE CompanyID = ? ORDER BY ID DESC LIMIT 50', [numericCompanyId]),
             optionalQuery('AI output rows', 'SELECT * FROM StackCTRLTenantAIOutputs FORCE INDEX (PRIMARY) WHERE CompanyID = ? ORDER BY ID DESC LIMIT 50', [numericCompanyId]),
@@ -259,6 +259,12 @@ function createAdminIntelligenceService({
             Promise.all(readinessTables.map(table => safeReadinessRow(table, numericCompanyId)))
         ]);
         const sources = sourceRows[0].map(normalizeRow);
+        for (const source of sources) {
+            const scope = { companyId: numericCompanyId, ownerType: 'snapshot', ownerId: snapshotId };
+            for (const column of ['MetricsJson', 'WarningsJson', 'RawReferenceJson', 'ErrorMessage']) {
+                if (Object.hasOwn(source, column)) source[column] = await loadIntelligencePayload(pool, scope, source[column]);
+            }
+        }
         const expectedSources = sources.filter(source => Number(source.IsExpected) === 1);
         const availableSources = expectedSources.filter(source => ['available', 'stale'].includes(source.Status));
 
@@ -446,3 +452,4 @@ function createAdminIntelligenceService({
 }
 
 module.exports = { createAdminIntelligenceService };
+const { loadIntelligencePayload } = require('./intelligence/intelligence-payload-chunks');

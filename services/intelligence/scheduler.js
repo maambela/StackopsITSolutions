@@ -2,7 +2,10 @@ const crypto = require('crypto');
 const { DateTime } = require('luxon');
 const { buildHistoricalIntelligence } = require('./historical-engine');
 const { reportingTask } = require('./reporting-policy');
-const { hydrateTenantSnapshot, canonicalEvidenceSql } = require('./tenant-snapshot-storage');
+const { loadTenantSnapshot, tenantPayloadScope, canonicalEvidenceSql } = require('./tenant-snapshot-storage');
+const { chunkedSnapshotsEnabled, createIntelligencePayloadWriter, loadIntelligencePayload, payloadReferenceSql } =
+    require('./intelligence-payload-chunks');
+const { connectionUnusable } = require('./sql-payload-diagnostics');
 const { createSqlPayloadDiagnostics, onSqlPayloadConnection, sourceEvidenceCounts, sqlPayloadErrorMessage, withSnapshotSqlRequest } =
     require('./sql-payload-diagnostics');
 
@@ -267,11 +270,29 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
             await pool.query(sql, values);
             return;
         }
-        await onSqlPayloadConnection(pool, connection => createSqlPayloadDiagnostics(connection, {
-            companyId, logger, evidenceCounts: sourceEvidenceCounts(details.collectionSummary?.context?.sources)
-        }).query('intelligence_schedule_update', sql, values, {
-            columns: { CollectionSummaryJson: 3, HistoricalContextJson: 4, ErrorMessage: 5 }
-        }));
+        await onSqlPayloadConnection(pool, async connection => {
+            const diagnostics = createSqlPayloadDiagnostics(connection, {
+                companyId, logger, evidenceCounts: sourceEvidenceCounts(details.collectionSummary?.context?.sources)
+            });
+            const options = { columns: { CollectionSummaryJson: 3, HistoricalContextJson: 4, ErrorMessage: 5 } };
+            if (!chunkedSnapshotsEnabled()) return diagnostics.query('intelligence_schedule_update', sql, values, options);
+            const writer = createIntelligencePayloadWriter(diagnostics, companyId, 'schedule');
+            if (details.collectionSummary) values[3] = writer.json(details.collectionSummary);
+            if (details.historicalContext) values[4] = writer.json(details.historicalContext);
+            values[5] = writer.text(values[5]);
+            await connection.beginTransaction();
+            try {
+                await writer.persist(runId);
+                const [result] = await diagnostics.query('intelligence_schedule_update', sql + ' AND CompanyID = ?', [...values, companyId], options);
+                if (result.affectedRows !== 1) throw new Error('Could not publish the schedule payload.');
+                await connection.commit();
+            } catch (error) {
+                if (!connectionUnusable(connection, error)) {
+                    try { await connection.rollback(); } catch { connection.destroy(); }
+                }
+                throw error;
+            }
+        });
     }
 
     async function runTenantDataCollection(companyId) {
@@ -373,14 +394,14 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
             [currentSnapshotId, companyId]
         );
         if (!currentRows.length) throw new Error('Current snapshot not found');
-        const current = hydrateTenantSnapshot(currentRows[0], { companyId, logger });
+        const current = await loadTenantSnapshot(pool, currentRows[0], { companyId, logger });
         const currentMetrics = parseJson(current.MetricsJson, {});
         const comparisons = {};
         let historicalComparisonsStored = true;
 
         for (const target of HISTORICAL_TARGETS) {
             const storedBaseline = await findNearestSnapshot(companyId, current, target);
-            const baseline = storedBaseline && hydrateTenantSnapshot(storedBaseline, { companyId, logger });
+            const baseline = storedBaseline && await loadTenantSnapshot(pool, storedBaseline, { companyId, logger });
             const baselineMetrics = baseline ? parseJson(baseline.MetricsJson, {}) : {};
             const metricChanges = baseline ? compareMetrics(currentMetrics, baselineMetrics) : {};
             const targetAt = target.key === 'previous'
@@ -478,12 +499,16 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
 
     async function getPreviousSnapshotMetrics(companyId, snapshotId) {
         const [rows] = await pool.query(
-            `SELECT MetricsJson FROM StackCTRLTenantEvidenceSnapshots
+            `SELECT ID, MetricsJson FROM StackCTRLTenantEvidenceSnapshots
              WHERE CompanyID = ? AND ID < ?
              ORDER BY ID DESC LIMIT 1`,
             [companyId, snapshotId]
         );
-        return parseJson(rows[0]?.MetricsJson, {});
+        return readMetrics(companyId, rows[0]);
+    }
+
+    async function readMetrics(companyId, row) {
+        return row ? parseJson(await loadIntelligencePayload(pool, tenantPayloadScope(row, companyId), row.MetricsJson), {}) : {};
     }
 
     function findCriticalSignals(metrics, previousMetrics = {}) {
@@ -554,12 +579,12 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
 
     async function detectCriticalIntelligenceTriggers(companyId, snapshotId) {
         const [rows] = await pool.query(
-            `SELECT MetricsJson FROM StackCTRLTenantEvidenceSnapshots
+            `SELECT ID, MetricsJson FROM StackCTRLTenantEvidenceSnapshots
              WHERE ID = ? AND CompanyID = ? LIMIT 1`,
             [snapshotId, companyId]
         );
         if (!rows.length) throw new Error('Snapshot not found for critical-event detection');
-        const metrics = parseJson(rows[0].MetricsJson, {});
+        const metrics = await readMetrics(companyId, rows[0]);
         const previousMetrics = await getPreviousSnapshotMetrics(companyId, snapshotId);
         const signals = findCriticalSignals(metrics, previousMetrics);
         const detected = [];
@@ -745,11 +770,11 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
 
         if (!snapshotId && collectionResult?.collection?._context) {
             const previousRows = await pool.query(
-                `SELECT MetricsJson FROM StackCTRLTenantEvidenceSnapshots
+                `SELECT ID, MetricsJson FROM StackCTRLTenantEvidenceSnapshots
                  WHERE CompanyID = ? ORDER BY CreatedAt DESC LIMIT 1`,
                 [companyId]
             );
-            const previousMetrics = parseJson(previousRows[0][0]?.MetricsJson, {});
+            const previousMetrics = await readMetrics(companyId, previousRows[0][0]);
             const signals = findCriticalSignals(collectionResult.collection._context.metrics, previousMetrics);
             if (signals.length) {
                 const existingCritical = await preventDuplicateScheduledRuns(companyId, 'critical_analysis', {
@@ -874,6 +899,12 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
                  ${where || 'WHERE 1=1'} AND ${filter} ORDER BY StartedAt DESC, ID DESC LIMIT ${limit}
              ) selected
              JOIN StackCTRLIntelligenceScheduleRuns scheduleRun ON scheduleRun.ID = selected.ID`, params);
+            for (const row of rows) {
+                const scope = { companyId: row.CompanyID, ownerId: row.ID, ownerType: 'schedule' };
+                for (const column of ['CollectionSummaryJson', 'HistoricalContextJson', 'ErrorMessage']) {
+                    if (Object.hasOwn(row, column)) row[column] = await loadIntelligencePayload(pool, scope, row[column]);
+                }
+            }
             return rows.sort((left, right) => new Date(right.StartedAt) - new Date(left.StartedAt) || right.ID - left.ID);
         };
         const [recentRuns, failedRuns, snapshotRows, analysisRows] = await Promise.all([
@@ -896,7 +927,8 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
                 `SELECT ID, CompanyID, TenantKey, PeriodStart, PeriodEnd, SnapshotType,
                         DataCompletenessScore, CreatedAt,
                         JSON_EXTRACT(MetricsJson, '$.stackctrl_risk') AS StackCTRLRiskJson,
-                        JSON_EXTRACT(MetricsJson, '$.executive_kpis') AS ExecutiveKPIsJson
+                        JSON_EXTRACT(MetricsJson, '$.executive_kpis') AS ExecutiveKPIsJson,
+                        ${payloadReferenceSql('MetricsJson')} AS MetricsReference
                  FROM StackCTRLTenantEvidenceSnapshots
                  WHERE CompanyID = ? ORDER BY CreatedAt DESC LIMIT ?`,
                 [companyId, safeLimit]
@@ -924,14 +956,23 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
             };
             return map;
         }, {});
-        return {
-            companyId: Number(companyId),
-            snapshots: snapshots[0].map(snapshot => ({
+        const history = [];
+        for (const { MetricsReference, ...snapshot } of snapshots[0]) {
+            if (MetricsReference) {
+                const metrics = await readMetrics(companyId, { ...snapshot, MetricsJson: MetricsReference });
+                snapshot.StackCTRLRiskJson = metrics.stackctrl_risk ?? null;
+                snapshot.ExecutiveKPIsJson = metrics.executive_kpis ?? null;
+            }
+            history.push({
                 ...snapshot,
                 risk: parseJson(snapshot.StackCTRLRiskJson, {}),
                 executiveKPIs: parseJson(snapshot.ExecutiveKPIsJson, {}),
                 historicalComparisons: comparisonBySnapshot[snapshot.ID] || {}
-            }))
+            });
+        }
+        return {
+            companyId: Number(companyId),
+            snapshots: history
         };
     }
 
