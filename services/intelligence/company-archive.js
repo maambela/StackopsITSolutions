@@ -14,8 +14,7 @@ const {
 
 const version = 1;
 const networkReadPages = 8;
-const tenantSnapshotTable = 'StackCTRLTenantEvidenceSnapshots';
-const tenantSnapshotReadSize = 4;
+const queryHint = 'SELECT /*+ MAX_EXECUTION_TIME(15000) */ ';
 const partName = index => String(index).padStart(9, '0') + '.ndjson.gz';
 const encode = value => JSON.stringify(value) + '\n';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -75,15 +74,9 @@ function testRow(table, row, last) {
     return key;
 }
 
-function page(connection, table, after, limit = table.pageSize) {
-    const key = quote(table.key);
-    const bound = table.key === 'ID' ? 'CAST(? AS UNSIGNED)' : '?';
-    const columns = table.columns.map(column => quote(column.name)).join(', ');
-    const sql = 'SELECT /*+ MAX_EXECUTION_TIME(15000) */ ' + columns + ' FROM ' + quote(table.name) +
-        ' WHERE ' + scope(table.name) + ' AND ' + key + ' <= ' + bound + (after === null ? '' : ' AND ' + key + ' > ' + bound) +
-        ' ORDER BY ' + key + ' LIMIT ' + limit;
+function streamRows(connection, table, sql, values) {
     const driver = connection.connection;
-    const stream = driver.query(rowQuery(table, sql, after === null ? [table.upper] : [table.upper, after]))
+    const stream = driver.query(rowQuery(table, sql, values))
         .stream({ highWaterMark: 2 });
     const onDisconnect = error => stream.destroy(error);
     driver.on('error', onDisconnect);
@@ -98,38 +91,52 @@ function page(connection, table, after, limit = table.pageSize) {
     return stream;
 }
 
-async function* tenantSnapshotRows(connection, table, after, settings) {
+async function* checkpointRows(connection, table, after, limit, payloadReadSizes) {
+    const key = quote(table.key);
+    const bound = table.key === 'ID' ? 'CAST(? AS UNSIGNED)' : '?';
+    const conditions = ' WHERE ' + scope(table.name) + ' AND ' + key;
+    const keySql = queryHint + key + ' FROM ' + quote(table.name) + conditions + ' <= ' + bound +
+        (after === null ? '' : ' AND ' + key + ' > ' + bound) + ' ORDER BY ' + key + ' LIMIT ' + limit;
+    const keys = [];
+    for await (const [id] of streamRows(connection, table, keySql, after === null ? [table.upper] : [table.upper, after])) {
+        if (!validKey(table.key, id) || compareKeys(id, after) <= 0 || compareKeys(id, table.upper) > 0) {
+            throw new Error('Archive key query returned an invalid cursor for ' + table.name);
+        }
+        keys.push(id);
+        after = id;
+    }
+
     const keyIndex = table.columns.findIndex(column => column.name === table.key);
-    let remaining = table.pageSize;
-    while (remaining > 0) {
-        const limit = Math.min(remaining, settings.tenantSnapshotReadSize);
-        const source = page(connection, table, after, limit);
-        let count = 0;
+    const columns = table.columns.map(column => quote(column.name)).join(', ');
+    const payloadPrefix = queryHint + columns + ' FROM ' + quote(table.name) + ' FORCE INDEX (PRIMARY)' + conditions;
+    // Document-heavy tables already use smaller checkpoints. Keep their in-memory payload batches smaller still.
+    const defaultReadSize = table.pageSize < 64 ? 4 : table.pageSize;
+    for (let offset = 0; offset < keys.length;) {
+        const batch = keys.slice(offset, offset + (payloadReadSizes.get(table.name) || defaultReadSize));
+        const rows = new Map(batch.map(id => [id, null]));
+        const payloadSql = payloadPrefix + ' IN (' + batch.map(() => bound).join(', ') + ')';
         try {
-            for await (const row of source) {
-                after = row[keyIndex];
-                count++;
-                remaining--;
-                yield row;
+            for await (const row of streamRows(connection, table, payloadSql, batch)) {
+                const id = row[keyIndex];
+                if (rows.get(id) !== null) throw new Error('Archive payload query returned an unexpected key for ' + table.name);
+                rows.set(id, row);
             }
         } catch (error) {
-            if (error.code !== 'ER_QUERY_TIMEOUT' || limit === 1) throw error;
-            settings.tenantSnapshotReadSize = 1;
+            if (error.code !== 'ER_QUERY_TIMEOUT' || batch.length === 1) throw error;
+            payloadReadSizes.set(table.name, 1);
             continue;
-        } finally {
-            source.destroy();
         }
-        if (count < limit) return;
+        for (const row of rows.values()) {
+            if (row === null) throw new Error('A selected archive row disappeared or changed scope in ' + table.name);
+        }
+        yield* rows.values();
+        offset += batch.length;
     }
 }
 
-function checkpointSource(connection, table, after, limit, settings) {
+function checkpointSource(connection, table, after, limit, payloadReadSizes) {
     if (table.upper === null) return Readable.from([]);
-    if (table.name === tenantSnapshotTable) {
-        // Keep the 16-row archive format even when MySQL needs smaller reads.
-        return Readable.from(tenantSnapshotRows(connection, table, after, settings), { highWaterMark: 1 });
-    }
-    return page(connection, table, after, limit);
+    return Readable.from(checkpointRows(connection, table, after, limit, payloadReadSizes), { highWaterMark: 1 });
 }
 
 async function writePart(directory, manifest, table, cursor, first, rows, endOfWindow) {
@@ -369,7 +376,7 @@ async function exportArchive(directory, openSource) {
     const archive = await inspectArchive(directory);
     if (archive.final) return archive.final;
     const { manifest, tables } = archive;
-    const settings = { tenantSnapshotReadSize };
+    const settings = new Map();
     let retries = 0;
     while (true) {
         try {
@@ -441,7 +448,7 @@ async function verifyArchive(directory) {
 async function reconcileArchive(directory, openSource) {
     const archive = await verifiedArchive(directory);
     const { manifest, tables } = archive;
-    const settings = { tenantSnapshotReadSize };
+    const settings = new Map();
     await checkedSource(openSource, manifest.source, async connection => {
         validateSchema(manifest, await readCatalog(connection, manifest.tables.map(table => table.name)));
         for (const table of manifest.tables) {

@@ -26,7 +26,11 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
     const readerName = 'archive_' + id.slice(0, 16);
     const readerPassword = randomUUID();
     const openSource = () => mysql.createConnection({ ...sourceOptions, database: sourceSchema });
-    const openReader = () => mysql.createConnection({ ...sourceOptions, database: sourceSchema, user: readerName, password: readerPassword });
+    const openReader = async () => {
+        const connection = await mysql.createConnection({ ...sourceOptions, database: sourceSchema, user: readerName, password: readerPassword });
+        await connection.query('SET SESSION sort_buffer_size = 32768');
+        return connection;
+    };
     const openTarget = () => mysql.createConnection({ ...targetOptions, database: targetSchema });
     const sourceAdmin = await mysql.createConnection(sourceOptions);
     let targetAdmin, source, target, archive, sourceCreated, targetCreated, accountCreated;
@@ -47,6 +51,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
             await connection.query('CREATE TABLE ?? (ID BIGINT UNSIGNED PRIMARY KEY, CompanyID BIGINT NOT NULL, ' +
                 'Body JSON, Bits BIT(8), BinaryData BLOB, Amount DECIMAL(30,10), ObservedAt TIMESTAMP(6), ' +
                 'CreatedAt DATETIME NOT NULL DEFAULT \'2020-01-01 00:00:00\', ' +
+                'KEY ix_fixture_company_time (CompanyID, CreatedAt), ' +
                 'CONSTRAINT FOREIGN KEY (CompanyID) REFERENCES Companies(ID)' + extra + ') ENGINE=InnoDB', [name]);
         }
         await connection.query('CREATE TABLE StackCTRLTenantAIOutputs (ID BIGINT PRIMARY KEY, CompanyID BIGINT, SnapshotID BIGINT UNSIGNED, ' +
@@ -75,11 +80,18 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
                 [rowId, payload, Buffer.from([0, 0xff, 0x2f]), '12345678901234567890.0123456789', '2020-01-01 08:10:00.123456']);
         }
         await source.query('INSERT INTO StackCTRLTenantEvidenceSnapshots (ID,CompanyID,Body) VALUES (2,25,JSON_OBJECT())');
-        await source.query('INSERT INTO StackCTRLTenantEvidenceSnapshots (ID,CompanyID) VALUES (3,1),(4,1)');
+        const largeJson = JSON.stringify({ details: 'x'.repeat(512 * 1024), note: 'Large JSON fixture' });
+        await source.query('INSERT INTO StackCTRLTenantEvidenceSnapshots (ID,CompanyID,Body,CreatedAt) VALUES ?',
+            [[[3,1,largeJson,'2020-01-02'], [4,1,largeJson,'2020-01-01'],
+                ...Array.from({ length: 14 }, (_, index) => [10 + index, 1, null, '2020-01-01'])]]);
         await source.query('INSERT INTO StackCTRLTenantAIOutputs VALUES (9,1,3)');
         await source.query("INSERT INTO StackCTRLIntelligenceScheduleRuns (ID,CompanyID,RunType) VALUES (1,1,'graph_collection_claim'),(2,1,'manual_snapshot')");
+        await source.query('UPDATE StackCTRLIntelligenceScheduleRuns SET Body = ? WHERE ID = 2', [largeJson]);
+        for (const table of ['SunbirdReports', 'StackCTRLIdentityUserEvidence', 'StackCTRLIntelligenceMetrics', 'StackCTRLSecurityEvidence']) {
+            await source.query('INSERT INTO ?? (ID,CompanyID,Body) VALUES (8,1,?)', [table, largeJson]);
+        }
         await source.query('INSERT INTO StackCTRLRawSecurityRecords VALUES (1, ?, ?), (25, ?, ?)',
-            ['a'.repeat(64), payload, 'b'.repeat(64), payload]);
+            ['a'.repeat(64), largeJson, 'b'.repeat(64), payload]);
         await source.query(
             'INSERT INTO StackCTRLNetworkEvidenceSnapshots (ID,CompanyID,TenantKey,CollectionTrigger,SourceEndpoint,CollectionStatus,' +
             'IsComplete,CollectedAt,EvidenceRecordCount,ServiceCoverageJson,AccessActivityJson,DashboardMetricsJson,SourceAuditJson,EvidenceSha256) ' +
@@ -88,7 +100,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
             [JSON.stringify({ accountScope: 'a'.repeat(64) }), 'b'.repeat(64),
                 JSON.stringify({ accountScope: 'a'.repeat(64), recordSourceSnapshotId: 4893 }), 'b'.repeat(64)]
         );
-        await source.query("INSERT INTO StackCTRLNetworkEvidence (SnapshotID,CompanyID,TenantKey,EvidenceKind,Name,ProcessedEvidenceJson,CollectedAt) VALUES (4893,1,'sunbird','access_app','Fixture',?,'2020-01-01')", [payload]);
+        await source.query("INSERT INTO StackCTRLNetworkEvidence (SnapshotID,CompanyID,TenantKey,EvidenceKind,Name,ProcessedEvidenceJson,CollectedAt) VALUES (4893,1,'sunbird','access_app','Fixture',?,'2020-01-01')", [largeJson]);
         await source.query(
             'INSERT INTO StackCTRLNetworkEvidenceSnapshots (ID,CompanyID,TenantKey,CollectionTrigger,SourceEndpoint,' +
             'CollectionStatus,CollectedAt,ServiceCoverageJson,AccessActivityJson,DashboardMetricsJson) ' +
@@ -98,6 +110,17 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
             'INSERT INTO StackCTRLNetworkEvidence (SnapshotID,CompanyID,TenantKey,EvidenceKind,Name,ProcessedEvidenceJson,CollectedAt) VALUES ?',
             [Array.from({ length: 4100 }, (_, index) => [4895, 1, 'sunbird', 'access_app', String(index), payload, '2020-01-02'])]
         );
+
+        // Reproduce the old full-row sort using the competing company/date index, regardless of local cardinality estimates.
+        const oldSql = 'SELECT /*+ MAX_EXECUTION_TIME(15000) */ ID, CompanyID, Body, Bits, BinaryData, Amount, ObservedAt, CreatedAt' +
+            ' FROM StackCTRLTenantEvidenceSnapshots FORCE INDEX (ix_fixture_company_time)' +
+            ' WHERE CompanyID = 1 AND ID <= CAST(? AS UNSIGNED) AND ID > CAST(? AS UNSIGNED) ORDER BY ID LIMIT 4';
+        const reader = await openReader();
+        try {
+            const [[plan]] = await reader.query('EXPLAIN ' + oldSql, [preciseIds[1], '2']);
+            assert.match(plan.Extra, /Using filesort/);
+            await assert.rejects(reader.query(oldSql, [preciseIds[1], '2']), { code: 'ER_OUT_OF_SORTMEMORY' });
+        } finally { await reader.end(); }
 
         const isNetworkRead = sql => sql?.includes('FROM ' + mysql.escapeId('StackCTRLNetworkEvidence')) && sql.includes('ORDER BY ');
         let groupedReads = 0;
@@ -115,7 +138,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         }), /command stop/);
         await assert.rejects(verifyArchive(archive), /incomplete/);
         const networkFolder = path.join(archive, 'StackCTRLNetworkEvidence');
-        assert.equal((await fs.readdir(networkFolder)).length, 8, 'one SELECT published eight regular checkpoints');
+        assert.equal((await fs.readdir(networkFolder)).length, 8, 'one key window published eight regular checkpoints');
         const networkLast = path.join(networkFolder, '000000007.ndjson.gz');
         const networkCheckpoint = await fs.readFile(networkLast);
         const first = path.join(archive, 'StackCTRLNetworkEvidenceSnapshots', '000000000.ndjson.gz');
@@ -124,10 +147,21 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         await source.query("INSERT INTO StackCTRLTenantEvidenceSnapshots (ID,CompanyID) VALUES (9007199254740994,1)");
         let killed = false, timedOut = false, singlePageReads = 0;
         const tenantReadLimits = [];
-        await exportArchive(archive, async () => {
+        const captured = new Map();
+        function captureRead(argument) {
+            const tableName = argument?.sql?.match(/^SELECT \/\*\+ MAX_EXECUTION_TIME\(15000\) \*\/ .*? FROM `([^`]+)` /)?.[1];
+            if (!tableName) return;
+            const name = tableName + (isPayload(argument.sql) ? ':payload' : ':keys');
+            if (!captured.has(name)) captured.set(name, { sql: argument.sql, values: argument.values });
+        }
+        const isTenant = sql => sql?.includes('FROM ' + mysql.escapeId('StackCTRLTenantEvidenceSnapshots'));
+        const isPayload = sql => sql?.includes(' FORCE INDEX (PRIMARY)');
+        let tenantKeyQueries = 0;
+        await assert.rejects(exportArchive(archive, async () => {
             const connection = await openReader();
             const query = connection.connection.query.bind(connection.connection);
             connection.connection.query = function (argument, ...rest) {
+                captureRead(argument);
                 const networkRead = isNetworkRead(argument?.sql);
                 if (networkRead && killed && !timedOut) {
                     assert.match(argument.sql, /LIMIT 4096$/);
@@ -141,10 +175,10 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
                     assert.match(argument.sql, /LIMIT 512$/);
                     singlePageReads++;
                 }
+                if (isTenant(argument?.sql) && !isPayload(argument.sql) && ++tenantKeyQueries === 2) throw new Error('simulated stop after sealing tenant checkpoint');
                 const command = query(argument, ...rest);
-                if (argument?.sql?.includes('FROM ' + mysql.escapeId('StackCTRLTenantEvidenceSnapshots')) &&
-                    argument.sql.includes('ORDER BY ')) {
-                    tenantReadLimits.push(Number(argument.sql.match(/LIMIT (\d+)$/)[1]));
+                if (isTenant(argument?.sql) && isPayload(argument.sql)) {
+                    tenantReadLimits.push(argument.values.length);
                     if (tenantReadLimits.length === 1) {
                         const original = command.stream.bind(command);
                         command.stream = (...options) => Readable.from((async function* () {
@@ -168,38 +202,97 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
                 return command;
             };
             return connection;
-        });
+        }), /stop after sealing tenant checkpoint/);
         assert.ok(killed);
         assert.ok(timedOut);
         assert.equal(singlePageReads, 2, 'remaining short page and fresh empty query close the table');
-        assert.deepEqual(tenantReadLimits, [4, 1, 1, 1, 1], 'tenant snapshot timeout resumes after streamed rows');
+        assert.deepEqual(tenantReadLimits, [4, ...Array(16).fill(1)], 'timeout rereads the unsealed payload batch at one row per read');
+        const tenantPart = path.join(archive, 'StackCTRLTenantEvidenceSnapshots', '000000000.ndjson.gz');
+        const tenantCheckpoint = await fs.readFile(tenantPart);
+        const manifest = await fs.readFile(path.join(archive, 'manifest.json'));
+        await assert.rejects(exportArchive(archive, async () => {
+            const connection = await openReader();
+            const query = connection.connection.query.bind(connection.connection);
+            connection.connection.query = function (argument, ...rest) {
+                if (isTenant(argument?.sql) && isPayload(argument.sql)) {
+                    return { stream: () => Readable.from([]) };
+                }
+                return query(argument, ...rest);
+            };
+            return connection;
+        }), error => /disappeared or changed scope/.test(error.message) && error.archiveCheckpoint === '000000001.ndjson.gz');
+        await assert.rejects(fs.access(path.join(path.dirname(tenantPart), '000000001.ndjson.gz')), { code: 'ENOENT' });
+        await exportArchive(archive, async () => {
+            const connection = await openReader();
+            const query = connection.connection.query.bind(connection.connection);
+            connection.connection.query = function (argument, ...rest) {
+                captureRead(argument);
+                return query(argument, ...rest);
+            };
+            return connection;
+        });
+        assert.deepEqual(await fs.readFile(tenantPart), tenantCheckpoint);
+        assert.deepEqual(await fs.readFile(path.join(archive, 'manifest.json')), manifest);
         assert.deepEqual(await fs.readFile(networkLast), networkCheckpoint);
         assert.deepEqual(await fs.readFile(first), initialBytes);
+
+        for (const table of ['StackCTRLTenantEvidenceSnapshots', 'StackCTRLNetworkEvidence', 'SunbirdReports',
+            'StackCTRLIdentityUserEvidence', 'StackCTRLIntelligenceMetrics', 'StackCTRLSecurityEvidence',
+            'StackCTRLIntelligenceScheduleRuns', 'StackCTRLRawSecurityRecords']) {
+            const keys = captured.get(table + ':keys');
+            const full = captured.get(table + ':payload');
+            assert.match(keys.sql, /^SELECT \/\*\+ MAX_EXECUTION_TIME\(15000\) \*\/ `(ID|RecordKey)` FROM /);
+            assert.match(keys.sql, /ORDER BY /);
+            assert.doesNotMatch(full.sql, /ORDER BY /);
+            const [[keyPlan]] = await source.query('EXPLAIN ' + keys.sql, keys.values);
+            const [[payloadPlan]] = await source.query('EXPLAIN ' + full.sql, full.values);
+            assert.ok(keyPlan.key, table + ' has indexed key access');
+            assert.equal(payloadPlan.key, 'PRIMARY', table + ' uses primary-key payload lookups');
+            assert.doesNotMatch(payloadPlan.Extra || '', /filesort/i);
+            t.diagnostic(`${table} key index ${keyPlan.key}, payload index ${payloadPlan.key}, no payload filesort`);
+        }
         const args = [require.resolve('../scripts/stackctrl-company-archive.js'), 'verify', archive];
         const { stdout } = await promisify(execFile)(process.execPath, args);
         const checked = JSON.parse(stdout);
         assert.equal(checked.tables.StackCTRLNetworkEvidence.rows, 4101);
         assert.equal(checked.tables.StackCTRLNetworkEvidence.parts, 10);
-        assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.rows, 4);
-        assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.parts, 2, 'archive keeps a single data checkpoint');
+        assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.rows, 18);
+        assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.parts, 3, 'archive keeps its 16-row checkpoints');
         assert.equal(checked.tables.StackCTRLTenantEvidenceSnapshots.last, preciseIds[1]);
         assert.equal(checked.tables.StackCTRLIntelligenceScheduleRuns.rows, 1);
         assert.equal(checked.tables.StackCTRLRawSecurityRecords.rows, 1);
         const plan = await planTenantSnapshotRetention(archive, { before: '2025-01-01' });
         assert.equal(plan.deletionAuthorized, false);
-        assert.equal(plan.rows.length, 4);
+        assert.equal(plan.rows.length, 18);
         assert.equal(plan.rows[0].snapshotId, '3');
-        assert.deepEqual(plan.rows[0].holds, ['StackCTRLTenantAIOutputs']);
+        assert.ok(plan.rows[0].holds.includes('StackCTRLTenantAIOutputs'));
         assert.equal(plan.rows[1].disposition, 'pending_live_and_external_dependency_checks');
-        assert.ok(plan.rows.slice(2).every(row => row.holds.includes('latest_or_previous_snapshot')));
+        assert.ok(plan.rows.slice(-2).every(row => row.holds.includes('latest_or_previous_snapshot')));
         assert.ok(plan.unverifiedDependencyColumns.includes('StackCTRLIntelligenceSourceStatus.SnapshotID'));
-        assert.equal((await reconcileArchive(archive, openReader)).archiveSha256, checked.archiveSha256);
+        const reconciled = await reconcileArchive(archive, async () => {
+            const connection = await openReader();
+            const query = connection.connection.query.bind(connection.connection);
+            connection.connection.query = function (argument, ...rest) {
+                const command = query(argument, ...rest);
+                if (isTenant(argument?.sql) && isPayload(argument.sql)) {
+                    const original = command.stream.bind(command);
+                    command.stream = (...options) => Readable.from((async function* () {
+                        const unordered = [];
+                        for await (const row of original(...options)) unordered.unshift(row);
+                        yield* unordered;
+                    })());
+                }
+                return command;
+            };
+            return connection;
+        });
+        assert.equal(reconciled.archiveSha256, checked.archiveSha256);
         await assert.rejects(restoreArchive(archive, openSource), /separate server/);
         await restoreArchive(archive, openTarget);
         await restoreArchive(archive, openTarget);
         await target.query("SET SESSION time_zone = '+00:00'");
         const [restored] = await target.query('SELECT CAST(ID AS CHAR) AS ID, HEX(Bits) AS Bits, HEX(BinaryData) AS Bytes,' +
-            ' Amount, DATE_FORMAT(ObservedAt, \'%Y-%m-%d %H:%i:%s.%f\') AS ObservedAt, Body FROM StackCTRLTenantEvidenceSnapshots WHERE ID > 4 ORDER BY ID');
+            ' Amount, DATE_FORMAT(ObservedAt, \'%Y-%m-%d %H:%i:%s.%f\') AS ObservedAt, Body FROM StackCTRLTenantEvidenceSnapshots WHERE ID >= 9007199254740992 ORDER BY ID');
         assert.deepEqual(restored.map(row => row.ID), preciseIds);
         assert.equal(restored[0].Bits, 'B1');
         assert.equal(restored[0].Bytes, '00FF2F');
