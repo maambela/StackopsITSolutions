@@ -156,6 +156,35 @@ test('headerless throttling shares one backoff delay with the retry and suppress
     assert.equal(result.rateLimits, 1);
 });
 
+test('a Graph 401 is terminal for the current and queued requests with the same bearer', async () => {
+    const coordinator = createGraphCoordinator({ concurrency: 1 });
+    let requests = 0;
+    let cancelled = 0;
+    const readers = token => fetchGraphCollectionWithRetry({
+        url: 'https://graph.microsoft.com/v1.0/auditLogs/signIns', token, coordinator, maxAttempts: 5,
+        waitImpl: () => assert.fail('a 401 must not retry'),
+        fetchImpl: async () => {
+            requests++;
+            if (token === 'renewed-bearer') return response({ body: { value: [] } });
+            return { ...response({ status: 401 }), body: { async cancel() { cancelled++; } },
+                text: () => assert.fail('unauthorized response must not wait for the body') };
+        }
+    });
+    const [first, queued] = await Promise.all([readers('rejected-bearer'), readers('rejected-bearer')]);
+    assert.equal(first.ok, false);
+    assert.equal(first.errorCode, 'GRAPH_HTTP_401');
+    assert.equal(first.requestsDispatched, 1);
+    assert.equal(queued.ok, false);
+    assert.equal(queued.httpStatus, 401);
+    assert.equal(queued.errorCode, 'GRAPH_TOKEN_REJECTED');
+    assert.equal(queued.requestsDispatched, 0);
+    assert.equal(requests, 1);
+    assert.equal(cancelled, 1);
+    const recovered = await readers('renewed-bearer');
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.requestsDispatched, 1);
+});
+
 test('validates next links before handing off a page-capped sign-in head', async () => {
     const url = 'https://graph.microsoft.com/v1.0/auditLogs/signIns?$top=250';
     const work = [];

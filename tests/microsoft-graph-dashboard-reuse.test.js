@@ -59,6 +59,7 @@ test('authentication methods reuse successful results for five minutes, scoped b
         'fetchUserAuthMethods;'
     ].join('\n'), {
         crypto, authMethodsCache,
+        graphCoordinator: require('../services/intelligence/microsoft-graph-coordinator').createGraphCoordinator(),
         AUTH_METHODS_CACHE_TTL_MS: 300000,
         AUTH_METHODS_CACHE_MAX_ENTRIES: 3,
         Date: { now: () => now },
@@ -160,6 +161,7 @@ test('concurrent authentication-method cache misses still share one Graph reques
         'fetchUserAuthMethods;'
     ].join('\n'), {
         crypto,
+        graphCoordinator: require('../services/intelligence/microsoft-graph-coordinator').createGraphCoordinator(),
         authMethodsCache: new Map(),
         microsoftGraphJsonCache: new Map(),
         microsoftGraphJsonPromises: new Map(),

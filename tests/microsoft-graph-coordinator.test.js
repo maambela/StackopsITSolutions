@@ -80,6 +80,7 @@ test('dashboard collections join identical work, cache complete pages and isolat
     let continuation = 'https://graph.microsoft.com/v1.0/users?page=2';
     const load = vm.runInNewContext(source.slice(start, end) + '\nfetchMicrosoftGraphJson;', {
         crypto, Buffer,
+        graphCoordinator: createGraphCoordinator(),
         microsoftGraphJsonCache: new Map(),
         microsoftGraphJsonPromises: new Map(),
         MICROSOFT_GRAPH_MAX_RESPONSE_BYTES: 4096,

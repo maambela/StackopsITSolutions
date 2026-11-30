@@ -146,6 +146,7 @@ test('method timeout and queue expiry terminate, but Graph 429 still honors Retr
         const read = vm.runInNewContext(section('function isRetryableGraphError', 'function beginSunbirdOperation') +
             '\nfetchMicrosoftGraphJson;', {
             crypto, microsoftGraphJsonCache: new Map(), microsoftGraphJsonPromises: new Map(),
+            graphCoordinator: require('../services/intelligence/microsoft-graph-coordinator').createGraphCoordinator(),
             logRuntimeOperation() {},
             sleep: async ms => waits.push(ms),
             fetchMicrosoftGraphJsonAttempt: async () => {

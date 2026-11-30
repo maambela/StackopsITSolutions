@@ -1,6 +1,7 @@
 const { createHash } = require('node:crypto');
 const { rawSecurityRecord } = require('./raw-security-records');
 const { fetchGraphCollectionPagesWithRetry } = require('./microsoft-graph-collection');
+const { graphCoordinator } = require('./microsoft-graph-coordinator');
 const { SECURITY_ALERT_STORAGE_ENABLED } = require('./security-storage-policy');
 const { createSqlPayloadDiagnostics, sqlPayloadErrorMessage } = require('./sql-payload-diagnostics');
 const hash = value => createHash('sha256').update(String(value)).digest('hex');
@@ -185,6 +186,11 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             return records;
         }
         function graph(options) {
+            if (graphCoordinator.isTokenRejected(options.token)) {
+                return Promise.resolve({ ok: false, unavailable: true, value: [], recordsFetched: 0, attempts: 0,
+                    requestsDispatched: 0, httpStatus: 401, errorCode: 'GRAPH_TOKEN_REJECTED',
+                    warnings: ['Microsoft Graph authentication was rejected.'] });
+            }
             const scope = companyId + ':' + new URL(options.url).pathname + ':' +
                 (range.explicit ? JSON.stringify(range) : 'live') + ':' + hash(options.token || '');
             const endpoint = new URL(options.url).pathname;

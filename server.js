@@ -276,6 +276,7 @@ const graphTokenDiagnosticContext = new AsyncLocalStorage();
 const identityCollectionTrace = new AsyncLocalStorage();
 const observedGraphTokenSockets = new WeakSet();
 let microsoftGraphTokenRetryAt = 0;
+let microsoftGraphTokenAuthFailure = null;
 
 function startGraphTokenDiagnostics(deadlineMs) {
   const startedAt = performance.now();
@@ -332,7 +333,7 @@ async function getMicrosoftGraphToken(options = {}) {
   const cacheKey = 'microsoft_graph_token';
   const refreshMarginMs = 60000;
   const cachedToken = microsoftTokenCache.get(cacheKey);
-  if (cachedToken && cachedToken.expiresAt - Date.now() > refreshMarginMs) {
+  if (cachedToken && cachedToken.expiresAt - Date.now() > refreshMarginMs && !graphCoordinator.isTokenRejected(cachedToken.token)) {
     console.log('[Microsoft Graph] Using cached token');
     return cachedToken.token;
   }
@@ -341,6 +342,10 @@ async function getMicrosoftGraphToken(options = {}) {
     console.log('[Microsoft Graph] Reusing token request already in progress');
     return microsoftGraphTokenPromise;
   }
+  if (microsoftGraphTokenAuthFailure && Date.now() < microsoftGraphTokenAuthFailure.until) {
+    throw microsoftGraphTokenAuthFailure.error;
+  }
+  microsoftGraphTokenAuthFailure = null;
   if (Date.now() < microsoftGraphTokenRetryAt) {
     throw Object.assign(new Error('Microsoft Graph token endpoint is throttling requests.'), {
       code: 'GRAPH_TOKEN_THROTTLED', retryAfterMs: microsoftGraphTokenRetryAt - Date.now()
@@ -349,26 +354,40 @@ async function getMicrosoftGraphToken(options = {}) {
 
   const load = (async () => {
     const diagnostic = startGraphTokenDiagnostics(MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS);
-    let timeoutHandle;
+    const controller = new AbortController();
+    const deadline = performance.now() + MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS;
+    let requestPhase = 'credentials';
     let deadlineExceeded = false;
+    const timeoutError = Object.assign(new Error(`Microsoft Graph token request timed out after ${MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS}ms`), {
+      code: 'GRAPH_TOKEN_TIMEOUT'
+    });
+    const expire = () => {
+      if (deadlineExceeded) return;
+      deadlineExceeded = true;
+      diagnostic.summary.timeoutPhase = requestPhase;
+      diagnostic.mark('abortFiredMs');
+      controller.abort(timeoutError);
+    };
+    const timeout = new Promise((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(timeoutError), { once: true });
+    });
+    const timeoutHandle = setTimeout(expire, MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS);
+    const withinDeadline = async work => {
+      try {
+        return await Promise.race([work, timeout]);
+      } finally {
+        if (performance.now() >= deadline) expire();
+        controller.signal.throwIfAborted();
+      }
+    };
     try {
-      const { tenantId, clientId, clientSecret } = await getMicrosoftGraphCredentials({ securityAlerts: Boolean(options.securityAlerts) });
+      const { tenantId, clientId, clientSecret } = await withinDeadline(getMicrosoftGraphCredentials({ securityAlerts: Boolean(options.securityAlerts) }));
       console.log('[Microsoft Graph] Requesting new token...');
       const tokenUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
-      const controller = new AbortController();
       const requestedAt = Date.now();
-      let requestPhase = 'headers';
+      requestPhase = 'headers';
       diagnostic.summary.result = 'request_error';
       diagnostic.mark('requestStartedMs');
-      const timeout = new Promise((_, reject) => {
-        timeoutHandle = setTimeout(() => {
-          deadlineExceeded = true;
-          diagnostic.summary.timeoutPhase = requestPhase;
-          diagnostic.mark('abortFiredMs');
-          controller.abort();
-          reject(new Error('Microsoft Graph token deadline elapsed'));
-        }, MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS);
-      });
       const requestOptions = {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -380,44 +399,51 @@ async function getMicrosoftGraphToken(options = {}) {
         }).toString(),
         signal: controller.signal
       };
-      let response = await Promise.race([diagnostic.fetch(tokenUrl, requestOptions), timeout]);
+      let response = await withinDeadline(diagnostic.fetch(tokenUrl, requestOptions));
       diagnostic.mark('responseHeadersMs');
+      if (Number.isInteger(response.status)) diagnostic.summary.httpStatus = response.status;
       for (let attempt = 1; !response.ok && [429, 502, 503, 504].includes(response.status); attempt++) {
         const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
         if (response.status === 429) microsoftGraphTokenRetryAt = Date.now() + (retryAfterMs ?? 1000);
         const pause = retryAfterMs ?? 250;
         if (attempt > 1 || response.status === 429 && retryAfterMs === null ||
-            Date.now() - requestedAt + pause + 500 >= MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS) break;
+            performance.now() + pause + 500 >= deadline) break;
         diagnostic.summary.retryCount = 1;
         requestPhase = 'retry_backoff';
-        await Promise.race([Promise.resolve(response.body?.cancel()).catch(() => {}), timeout]);
-        await Promise.race([sleep(pause), timeout]);
+        await withinDeadline(Promise.resolve(response.body?.cancel()).catch(() => {}));
+        await withinDeadline(sleep(pause));
         requestPhase = 'headers';
-        response = await Promise.race([diagnostic.fetch(tokenUrl, requestOptions), timeout]);
+        response = await withinDeadline(diagnostic.fetch(tokenUrl, requestOptions));
         diagnostic.mark('responseHeadersMs');
+        if (Number.isInteger(response.status)) diagnostic.summary.httpStatus = response.status;
       }
       requestPhase = 'body';
-      if (Number.isInteger(response.status)) diagnostic.summary.httpStatus = response.status;
       diagnostic.summary.result = response.ok ? 'body_error' : 'http_error';
 
       if (!response.ok) {
-        const errorData = await Promise.race([response.json(), timeout]).then(data => {
+        if (response.status === 401) {
+          response.body?.cancel().catch(() => {});
+          throw Object.assign(new Error('Token request failed: Microsoft Entra returned HTTP 401.'), {
+            status: 401, code: 'GRAPH_TOKEN_UNAUTHORIZED'
+          });
+        }
+        const errorData = await withinDeadline(response.json()).then(data => {
           diagnostic.mark('responseBodyMs');
           return data;
         }).catch(error => {
-          if (deadlineExceeded || error?.code) throw error;
+          if (deadlineExceeded) throw error;
           return {};
         });
-        const error = new Error(`Token request failed: ${errorData?.error_description || response.statusText}`);
+        const error = new Error(`Token request failed: Microsoft Entra returned HTTP ${response.status}.`);
         error.status = response.status;
         if (errorData?.error === 'invalid_client') error.code = 'GRAPH_TOKEN_INVALID_CLIENT';
         throw error;
       }
 
-      const data = await Promise.race([response.json(), timeout]);
+      const data = await withinDeadline(response.json());
       diagnostic.mark('responseBodyMs');
       diagnostic.summary.result = 'invalid_token_response';
-      const expiresInMs = typeof data.expires_in === 'number' || typeof data.expires_in === 'string'
+      const expiresInMs = typeof data?.expires_in === 'number' || typeof data?.expires_in === 'string'
         ? Number(data.expires_in) * 1000
         : NaN;
       const expiresAt = requestedAt + expiresInMs;
@@ -427,8 +453,14 @@ async function getMicrosoftGraphToken(options = {}) {
       if (expiresAt - Date.now() <= refreshMarginMs) {
         throw new Error('Microsoft Graph token expires within the 60-second refresh window');
       }
-      if (typeof data.access_token !== 'string' || !data.access_token.trim()) {
-        throw new Error('Microsoft Graph token response is missing an access token');
+      if (typeof data.access_token !== 'string' || !/^\S+$/.test(data.access_token) ||
+          (data.token_type != null && String(data.token_type).toLowerCase() !== 'bearer')) {
+        throw new Error('Microsoft Graph token response has an invalid access token or token type');
+      }
+      if (graphCoordinator.isTokenRejected(data.access_token)) {
+        throw Object.assign(new Error('Microsoft Entra returned a bearer that Graph already rejected.'), {
+          code: 'GRAPH_TOKEN_REJECTED', status: 401
+        });
       }
       microsoftTokenCache.set(cacheKey, {
         token: data.access_token,
@@ -441,12 +473,20 @@ async function getMicrosoftGraphToken(options = {}) {
     } catch (error) {
       if (deadlineExceeded) {
         diagnostic.summary.result = 'timeout';
-        const timeoutError = new Error(`Microsoft Graph token request timed out after ${MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS}ms`);
-        timeoutError.code = 'GRAPH_TOKEN_TIMEOUT';
-        console.error('[Microsoft Graph] Token generation failed:', timeoutError.message);
+        diagnostic.summary.errorCode = timeoutError.code;
         throw timeoutError;
       }
-      console.error('[Microsoft Graph] Token generation failed.');
+      if (error.status === 401 || error.code === 'GRAPH_TOKEN_INVALID_CLIENT') {
+        diagnostic.summary.result = 'authentication_failed';
+        microsoftGraphTokenAuthFailure = { error, until: Date.now() + 5000 };
+        if (error.code !== 'GRAPH_TOKEN_REJECTED') {
+          // Re-read a rotated secret after an issuer rejection. Keep the cached
+          // tenant and client identifiers that define the authorization scope.
+          microsoftGraphCredentialsCache = null;
+          secretValueCache.delete('MICROSOFT_CLIENT_SECRET');
+        }
+      }
+      if (/^[A-Z][A-Z_0-9]{0,63}$/.test(error?.code || '')) diagnostic.summary.errorCode = error.code;
       throw error;
     } finally {
       clearTimeout(timeoutHandle);
@@ -531,7 +571,13 @@ async function fetchGraphResponseWithDeadline(url, token, { signal = null, colle
             signal,
             label,
             operation: ({ signal: requestSignal }) => graphCoordinator.run(requestSignal, async () => {
+                graphCoordinator.assertTokenUsable?.(token);
                 const response = await fetch(url, { headers: { 'Authorization': `Bearer ${token}` }, signal: requestSignal });
+                if (response.status === 401) {
+                    graphCoordinator.rejectToken?.(token);
+                    response.body?.cancel().catch(() => {});
+                    throw Object.assign(new Error('Microsoft Graph rejected the access token.'), { status: 401, code: 'GRAPH_HTTP_401' });
+                }
                 const body = await readBoundedResponseText(response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, label);
                 return { response, body };
             })
@@ -544,7 +590,10 @@ async function fetchGraphResponseWithDeadline(url, token, { signal = null, colle
         });
         return result;
     } catch (error) {
-        logRuntimeOperation(error?.code === 'STACKCTRL_OPERATION_TIMEOUT' ? 'snapshot_source_http_timeout' : 'snapshot_source_http_failed', { ...context, elapsedMs: Date.now() - startedAt, error: String(error?.message || error) });
+        logRuntimeOperation(error?.code === 'STACKCTRL_OPERATION_TIMEOUT' ? 'snapshot_source_http_timeout' : 'snapshot_source_http_failed', {
+            ...context, elapsedMs: Date.now() - startedAt, httpStatus: error?.status ?? null, errorCode: error?.code ?? null,
+            error: String(error?.message || error)
+        });
         throw error;
     }
 }
@@ -635,6 +684,7 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
         return await graphCoordinator.run(controller.signal, async queueMs => {
             if (performance.now() >= deadline) controller.abort();
             controller.signal.throwIfAborted();
+            graphCoordinator.assertTokenUsable?.(token);
             graphCoordinator.assertAvailable?.(throttleKey);
             dispatched = true;
             logRuntimeOperation('graph_request_start', { label, queueMs: Math.round(queueMs) });
@@ -647,6 +697,11 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
                 signal: controller.signal
             });
             if (!response.ok) {
+                if (response.status === 401) {
+                    graphCoordinator.rejectToken?.(token);
+                    response.body?.cancel().catch(() => {});
+                    throw Object.assign(new Error('Microsoft Graph rejected the access token.'), { status: 401, code: 'GRAPH_HTTP_401' });
+                }
                 const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
                 const throttleDelayMs = response.status === 429 ? retryAfterMs ?? Math.ceil(1000 * (2 ** attempt) + Math.random() * 250) : null;
                 if (throttleDelayMs !== null) graphCoordinator.recordThrottle?.(throttleKey, throttleDelayMs);
@@ -694,12 +749,14 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
 }
 
 function isRetryableGraphError(error, retryTimeouts) {
+    if (error.status === 401 || error.code === 'GRAPH_HTTP_401' || error.code === 'GRAPH_TOKEN_REJECTED') return false;
     if (error.code === 'GRAPH_QUEUE_TIMEOUT' || error.code === 'GRAPH_QUEUE_FULL') return false;
     if (error.code === 'GRAPH_REQUEST_TIMEOUT') return retryTimeouts;
     return /\((?:408|429|5\d\d)\)|timed out|network|fetch failed/i.test(String(error?.message || ''));
 }
 
 async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retries = 1, paginate = false, retryTimeouts = true, retryCollectionTimeouts = false, allowPartial = false, preferDispatch = false, companyId = null } = {}) {
+    graphCoordinator.assertTokenUsable(token);
     const key = shared ? `${Number(companyId) || ''}:${crypto.createHash('sha256').update(token).digest('hex')}:${url}:${paginate}` : null;
     const company = companyId == null ? {} : { companyId };
     const unwrapPayload = payload => {
@@ -707,6 +764,7 @@ async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retri
         if (collection?.status !== 'complete' && collection?.status && !allowPartial) {
             const error = new Error(collection.warnings?.[0] || `${label} returned an incomplete collection`);
             error.code = collection.errorCode || 'GRAPH_COLLECTION_INCOMPLETE';
+            error.status = collection.httpStatus;
             throw error;
         }
         if (allowPartial && collection) {
@@ -769,6 +827,7 @@ async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retri
                     _collection: {
                         status: complete ? 'complete' : result.recordsFetched > 0 || result.hasMore ? 'partial' : 'unavailable',
                         warnings: result.warnings || [],
+                        httpStatus: result.httpStatus,
                         errorCode: result.errorCode || null
                     }
                 },
@@ -925,6 +984,7 @@ async function fetchMicrosoftSignIns(token, daysBack = 30, { requireComplete = f
 async function fetchUserAuthMethods(token, userId, retries = 2, { requireComplete = false, companyId = null } = {}) {
   let cacheKey;
   try {
+    graphCoordinator.assertTokenUsable(token);
     // The opaque bearer binds cached data to its tenant and authorization context.
     cacheKey = `${Number(companyId) || ''}:${crypto.createHash('sha256').update(token).digest('hex')}:${userId}`;
     const cached = getCachedAuthMethods(cacheKey);
@@ -939,6 +999,7 @@ async function fetchUserAuthMethods(token, userId, retries = 2, { requireComplet
     setCachedAuthMethods(cacheKey, methods);
     return methods;
   } catch (error) {
+    if (error.status === 401 || error.code === 'GRAPH_HTTP_401' || error.code === 'GRAPH_TOKEN_REJECTED') throw error;
     const cached = getCachedAuthMethods(cacheKey);
     if (!cached && requireComplete) throw error;
     return cached || [];

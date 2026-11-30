@@ -9,7 +9,7 @@ function microsoftSourceReason(result = {}) {
     if (code === 'GRAPH_CREDENTIALS_UNAVAILABLE' || code === 'GRAPH_TENANT_NOT_CONFIGURED') return 'not_configured';
     if (code === 'GRAPH_ENDPOINT_UNSUPPORTED') return 'unsupported';
     if (httpStatus === 403 && /your tenant is not licensed for this feature/i.test(result.errorDetail || '')) return 'license_required';
-    if (httpStatus === 401 || code === 'GRAPH_TOKEN_INVALID_CLIENT') return 'authentication_failed';
+    if (httpStatus === 401 || ['GRAPH_TOKEN_INVALID_CLIENT', 'GRAPH_TOKEN_UNAUTHORIZED', 'GRAPH_TOKEN_REJECTED'].includes(code)) return 'authentication_failed';
     if (httpStatus === 403) return 'permission_or_entitlement';
     if (httpStatus === 429 || code === 'GRAPH_THROTTLE_ACTIVE' || code === 'GRAPH_TOKEN_THROTTLED') return 'throttled';
     if (code === 'GRAPH_QUEUE_TIMEOUT' || code === 'GRAPH_QUEUE_FULL') return 'local_capacity';

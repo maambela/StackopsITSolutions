@@ -5,22 +5,27 @@ const { channel } = require('node:diagnostics_channel');
 const test = require('node:test');
 const vm = require('node:vm');
 const { parseRetryAfterMs } = require('../services/intelligence/microsoft-graph-collection');
+const { createGraphCoordinator } = require('../services/intelligence/microsoft-graph-coordinator');
 
 const server = fs.readFileSync(require.resolve('../server'), 'utf8');
 const start = server.indexOf('const graphTokenDiagnosticContext');
 const end = server.indexOf('const MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS', start);
 
-function createHarness(fetchToken, { fetchResponse, timers = { setTimeout, clearTimeout } } = {}) {
+function createHarness(fetchToken, { fetchResponse, loadCredentials, timers = { setTimeout, clearTimeout } } = {}) {
     let now = 0;
     const requests = [];
     const diagnostics = [];
     const waits = [];
     let activeMonitors = 0;
     const microsoftTokenCache = new Map();
-    const getToken = vm.runInNewContext(`let microsoftGraphTokenPromise = null;\n${server.slice(start, end)}\ngetMicrosoftGraphToken;`, {
+    const graphCoordinator = createGraphCoordinator({ now: () => now });
+    const secretValueCache = new Map([['MICROSOFT_CLIENT_SECRET', 'fixture'], ['MICROSOFT_TENANT_ID', 'tenant']]);
+    const getToken = vm.runInNewContext(`let microsoftGraphTokenPromise = null;\nlet microsoftGraphCredentialsCache = {};\n${server.slice(start, end)}\ngetMicrosoftGraphToken;`, {
         microsoftTokenCache,
+        secretValueCache,
+        graphCoordinator,
         MICROSOFT_GRAPH_TOKEN_TIMEOUT_MS: 1000,
-        getMicrosoftGraphCredentials: async () => ({ tenantId: 'tenant', clientId: 'client', clientSecret: 'fixture' }),
+        getMicrosoftGraphCredentials: loadCredentials || (async () => ({ tenantId: 'tenant', clientId: 'client', clientSecret: 'fixture' })),
         fetch: async (url, options) => {
             requests.push({ url, options });
             if (fetchResponse) return fetchResponse(options.signal, requests.length);
@@ -46,7 +51,7 @@ function createHarness(fetchToken, { fetchResponse, timers = { setTimeout, clear
         sleep: async ms => { waits.push(ms); now += ms; },
         ...timers
     });
-    return { getToken, requests, diagnostics, waits, microsoftTokenCache, activeMonitors: () => activeMonitors, advance: ms => { now += ms; } };
+    return { getToken, requests, diagnostics, waits, microsoftTokenCache, secretValueCache, graphCoordinator, activeMonitors: () => activeMonitors, advance: ms => { now += ms; } };
 }
 
 test('reuses a valid token and coalesces concurrent refreshes at the margin', async () => {
@@ -260,12 +265,81 @@ test('rejects missing or unusable expiry metadata and allows the next acquisitio
 
 test('counts acquisition delay against token lifetime and never falls back to the expired cache entry', async () => {
     const harness = createHarness(call => {
-        if (call === 2) harness.advance(61000);
-        return { access_token: `token-${call}`, expires_in: 120 };
+        if (call === 2) harness.advance(750);
+        return { access_token: `token-${call}`, expires_in: call === 2 ? 60.5 : 120 };
     });
     assert.equal(await harness.getToken(), 'token-1');
     harness.advance(120000);
     await assert.rejects(harness.getToken(), /60-second refresh window/);
     assert.equal(harness.microsoftTokenCache.size, 0);
     assert.equal(await harness.getToken(), 'token-3');
+});
+
+test('a body completing past the deadline cannot warm the token cache even if the timer has not run', async () => {
+    const timers = controlledDeadline();
+    const harness = createHarness(call => {
+        if (call === 1) harness.advance(1001);
+        return { access_token: `token-${call}`, expires_in: 120 };
+    }, { timers });
+    await assert.rejects(harness.getToken(), { code: 'GRAPH_TOKEN_TIMEOUT' });
+    assert.equal(harness.diagnostics[0].timeoutPhase, 'body');
+    assert.equal(harness.microsoftTokenCache.size, 0);
+    assert.equal(timers.active, false);
+    assert.equal(await harness.getToken(), 'token-2');
+});
+
+test('the acquisition deadline also releases callers stalled on credentials before sending a POST', async () => {
+    const timers = controlledDeadline();
+    let credentialsCalls = 0;
+    const harness = createHarness(() => ({ access_token: 'fresh', expires_in: 120 }), {
+        timers,
+        loadCredentials: async () => ++credentialsCalls === 1
+            ? new Promise(() => {})
+            : { tenantId: 'tenant', clientId: 'client', clientSecret: 'fixture' }
+    });
+    const awaited = Promise.allSettled([harness.getToken(), harness.getToken()]);
+    timers.fire();
+    const results = await awaited;
+    assert.ok(results.every(result => result.reason?.code === 'GRAPH_TOKEN_TIMEOUT'));
+    assert.equal(harness.diagnostics[0].timeoutPhase, 'credentials');
+    assert.equal(harness.requests.length, 0);
+    assert.equal(await harness.getToken(), 'fresh');
+    assert.equal(harness.requests.length, 1);
+});
+
+test('Graph rejection forces a shared refresh and Entra 401 does not retry or leak its body', async () => {
+    const harness = createHarness(undefined, { fetchResponse: async (_signal, call) => call === 2
+        ? { ok: false, status: 401, json: () => assert.fail('401 body should not block recovery') }
+        : { ok: true, status: 200, json: async () => ({ access_token: `token-${call}`, expires_in: 120 }) } });
+    assert.equal(await harness.getToken(), 'token-1');
+    harness.graphCoordinator.rejectToken('token-1');
+    const rejected = await Promise.allSettled([harness.getToken(), harness.getToken()]);
+    assert.ok(rejected.every(result => result.reason?.code === 'GRAPH_TOKEN_UNAUTHORIZED'));
+    assert.equal(harness.requests.length, 2);
+    assert.equal(harness.microsoftTokenCache.size, 0);
+    assert.equal(harness.secretValueCache.has('MICROSOFT_CLIENT_SECRET'), false);
+    assert.equal(harness.secretValueCache.get('MICROSOFT_TENANT_ID'), 'tenant');
+    assert.equal(harness.diagnostics.at(-1).result, 'authentication_failed');
+    assert.equal(harness.diagnostics.at(-1).httpStatus, 401);
+    await assert.rejects(harness.getToken(), { code: 'GRAPH_TOKEN_UNAUTHORIZED' });
+    harness.advance(5000);
+    assert.deepEqual(await Promise.all([harness.getToken(), harness.getToken()]), ['token-3', 'token-3']);
+    assert.equal(harness.requests.length, 3);
+});
+
+test('does not recache the same rejected bearer or expose an invalid-client description', async () => {
+    const harness = createHarness(undefined, { fetchResponse: async (_signal, call) => call === 3
+        ? { ok: false, status: 400, json: async () => ({ error: 'invalid_client', error_description: 'private diagnostics' }) }
+        : { ok: true, status: 200, json: async () => ({ access_token: 'repeated-fixture', expires_in: 120 }) } });
+    const first = await harness.getToken();
+    harness.graphCoordinator.rejectToken(first);
+    await assert.rejects(harness.getToken(), { code: 'GRAPH_TOKEN_REJECTED' });
+    assert.equal(harness.microsoftTokenCache.size, 0);
+    await assert.rejects(harness.getToken(), { code: 'GRAPH_TOKEN_REJECTED' });
+    assert.equal(harness.requests.length, 2);
+    harness.advance(5 * 60000 + 1);
+    assert.equal(harness.graphCoordinator.isTokenRejected(first), true);
+    await assert.rejects(harness.getToken(), { code: 'GRAPH_TOKEN_INVALID_CLIENT', message: /Microsoft Entra returned HTTP 400/ });
+    assert.doesNotMatch(JSON.stringify(harness.diagnostics), /private diagnostics|repeated-fixture/);
+    assert.equal(harness.diagnostics.at(-1).errorCode, 'GRAPH_TOKEN_INVALID_CLIENT');
 });

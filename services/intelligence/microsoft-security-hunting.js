@@ -63,6 +63,7 @@ async function runMicrosoftSecurityHuntingQuery({
 
     try {
         return await graphCoordinator.run(controller.signal, async () => {
+            graphCoordinator.assertTokenUsable(token);
             const response = await fetchImpl(GRAPH_HUNTING_ENDPOINT, {
                 method: 'POST',
                 headers: {
@@ -78,6 +79,11 @@ async function runMicrosoftSecurityHuntingQuery({
             });
 
             if (!response.ok) {
+                if (response.status === 401) {
+                    graphCoordinator.rejectToken(token);
+                    response.body?.cancel().catch(() => {});
+                    throw Object.assign(new Error('Microsoft Graph rejected the access token.'), { status: 401, code: 'GRAPH_HTTP_401' });
+                }
                 const body = await response.json().catch(() => ({}));
                 const error = new Error(buildHuntingErrorMessage(response.status, body));
                 error.status = response.status;

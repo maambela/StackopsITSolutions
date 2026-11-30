@@ -6,12 +6,34 @@ function createGraphCoordinator({ concurrency = 6, maxQueued = 64, now = Date.no
     let yieldToOldest = false;
     const pending = new Set();
     const cooldowns = new Map();
+    const rejectedTokens = new Set();
+    const tokenKey = token => createHash('sha256').update(String(token)).digest('hex');
+
+    function isTokenRejected(token) {
+        if (!rejectedTokens.size) return false;
+        return rejectedTokens.has(tokenKey(token));
+    }
+
+    function rejectToken(token) {
+        const key = tokenKey(token);
+        if (rejectedTokens.has(key)) return;
+        if (rejectedTokens.size >= 128) rejectedTokens.delete(rejectedTokens.values().next().value);
+        rejectedTokens.add(key);
+        console.warn('[Runtime]', JSON.stringify({ event: 'graph_bearer_rejected', httpStatus: 401 }));
+    }
+
+    function assertTokenUsable(token) {
+        if (!isTokenRejected(token)) return;
+        throw Object.assign(new Error('Microsoft Graph authentication was rejected for this bearer.'), {
+            code: 'GRAPH_TOKEN_REJECTED', status: 401
+        });
+    }
 
     function throttleKey(url, token) {
         const path = String(url).split('?')[0].toLowerCase();
         const family = path.endsWith('/auditlogs/signins') ? 'signins'
             : path.endsWith('/authentication/methods') ? 'auth-methods' : null;
-        return family && createHash('sha256').update(String(token)).digest('hex') + ':' + family;
+        return family && tokenKey(token) + ':' + family;
     }
 
     function recordThrottle(key, retryAfterMs) {
@@ -73,7 +95,7 @@ function createGraphCoordinator({ concurrency = 6, maxQueued = 64, now = Date.no
         }
     }
 
-    return { run, throttleKey, recordThrottle, assertAvailable };
+    return { run, throttleKey, recordThrottle, assertAvailable, isTokenRejected, rejectToken, assertTokenUsable };
 }
 
 const graphCoordinator = createGraphCoordinator();

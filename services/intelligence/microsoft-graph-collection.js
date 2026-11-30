@@ -94,6 +94,7 @@ async function fetchGraphCollectionWithRetry({
             const { response, payload } = await coordinator.run(controller.signal, async () => {
                 if (now() >= attemptDeadline) controller.abort();
                 controller.signal.throwIfAborted();
+                coordinator.assertTokenUsable(token);
                 coordinator.assertAvailable(throttleKey);
                 dispatched = true;
                 requestsDispatched++;
@@ -114,6 +115,11 @@ async function fetchGraphCollectionWithRetry({
                         retryDelayMs({ attempt, remainingMs: Infinity, baseDelayMs, maxRetryDelayMs }) + Math.random() * 250
                     );
                     coordinator.recordThrottle(throttleKey, throttleDelay);
+                }
+                if (response.status === 401) {
+                    coordinator.rejectToken(token);
+                    response.body?.cancel().catch(() => {});
+                    return { response, payload: '' };
                 }
                 const payload = response.ok ? await readJson(response) : await response.text().catch(() => '');
                 return { response, payload };
@@ -196,7 +202,7 @@ async function fetchGraphCollectionWithRetry({
                     retryAfterMs: error?.retryAfterMs ?? null }),
                 failedRequests, rateLimits, requestsDispatched,
                 errorCode: aborted ? (dispatched ? 'GRAPH_REQUEST_TIMEOUT' : 'GRAPH_QUEUE_TIMEOUT')
-                    : ['GRAPH_QUEUE_FULL', 'GRAPH_THROTTLE_ACTIVE'].includes(error?.code) ? error.code : 'GRAPH_REQUEST_FAILED',
+                    : ['GRAPH_QUEUE_FULL', 'GRAPH_THROTTLE_ACTIVE', 'GRAPH_TOKEN_REJECTED'].includes(error?.code) ? error.code : 'GRAPH_REQUEST_FAILED',
                 errorDetail: lastErrorDetail
             };
         } finally {
