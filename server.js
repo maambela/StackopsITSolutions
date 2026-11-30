@@ -1097,8 +1097,12 @@ async function fetchMicrosoftGroups(token) {
 // Fetch app role assignments for a service principal
 async function fetchAppRoleAssignments(token, servicePrincipalId, options = {}) {
   const tenantKey = String(options.tenantKey || options.companyId || 'tenant');
+  const sourceTenantId = options.sourceTenantId || (options.companyId
+    ? getCollectionTenant(options.companyId) || await assertSharedGraphTenantForCompany(options.companyId)
+    : null);
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex').slice(0, 16);
-  const scopeKey = `tenant:${tenantKey}:token:${tokenHash}:assignment:${servicePrincipalId}`;
+  const tenantScope = sourceTenantId ? String(sourceTenantId).trim().toLowerCase() : 'unscoped';
+  const scopeKey = `tenant:${tenantKey}:source:${tenantScope}:token:${tokenHash}:assignment:${servicePrincipalId}`;
   return applicationCollectionCoordinator.runAssignment(scopeKey, async () => {
     try {
       const data = await fetchMicrosoftGraphJson(
@@ -2211,6 +2215,7 @@ async function getUserAccessContextByEmail(email) {
         throw new Error('MySQL pool is not available.');
     }
 
+    const graphTenantId = String(microsoftGraphCredentialsCache?.tenantId || '').trim() || null;
     const [rows] = await pool.query(
         `SELECT 
             u.ID AS userId,
@@ -2234,15 +2239,18 @@ async function getUserAccessContextByEmail(email) {
             mt.ID AS microsoftTenantPk,
             mt.TenantName AS tenantName,
             mt.TenantID AS tenantId,
-            mt.ClientID AS clientId,
-            mt.ClientSecret AS clientSecret
+            mt.ClientID AS clientId
          FROM Users u
          LEFT JOIN user_duo_accounts uda ON uda.user_id = u.ID
          LEFT JOIN CompanyMicrosoftMapping cm ON cm.CompanyID = u.CompanyID AND cm.IsActive = 1
          LEFT JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
+            AND ? IS NOT NULL
+            AND mt.TenantID IS NOT NULL AND TRIM(mt.TenantID) <> ''
+            AND LOWER(TRIM(mt.TenantID)) = LOWER(TRIM(?))
          WHERE LOWER(u.Email) = LOWER(?)
+         ORDER BY (mt.ID IS NULL), cm.ID
          LIMIT 1`,
-        [email]
+        [graphTenantId, graphTenantId, email]
     );
 
     const context = rows[0] || null;
@@ -2277,7 +2285,7 @@ async function getAccessContextByUser(reqUser) {
         email: reqUser.email,
         companyId,
         accessType: reqUser.access || cached.accessType || 'standard',
-        tenantId: reqUser.tenantId || cached.tenantId || null
+        tenantId: null
     };
 }
 
@@ -3658,32 +3666,8 @@ function normalizeReportEvent(event = {}, source = 'Dashboard') {
 }
 
 async function getMicrosoftGraphTokenForCompany(companyId) {
-  const cacheKey = `microsoft_graph_company_${companyId}`;
-  const cachedToken = microsoftTokenCache.get(cacheKey);
-  if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.token;
-
-  const [rows] = await pool.query(
-    `SELECT mt.TenantID, mt.ClientID, mt.ClientSecret
-     FROM CompanyMicrosoftMapping cm
-     INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-     WHERE cm.CompanyID = ? AND cm.IsActive = 1
-     LIMIT 1`,
-    [companyId]
-  );
-  const tenant = rows[0];
-  if (!tenant?.TenantID || !tenant?.ClientID || !tenant?.ClientSecret) {
-    const error = new Error('Microsoft Graph is not configured for this tenant');
-    error.statusCode = 503;
-    throw error;
-  }
-
-  const credential = new ClientSecretCredential(tenant.TenantID, tenant.ClientID, tenant.ClientSecret);
-  const tokenResponse = await credential.getToken('https://graph.microsoft.com/.default');
-  microsoftTokenCache.set(cacheKey, {
-    token: tokenResponse.token,
-    expiresAt: Math.min(tokenResponse.expiresOnTimestamp || Date.now() + (30 * 60 * 1000), Date.now() + (30 * 60 * 1000))
-  });
-  return tokenResponse.token;
+  await assertSharedGraphTenantForCompany(companyId);
+  return getMicrosoftGraphToken();
 }
 
 async function assertSharedGraphTenantForCompany(companyId) {
@@ -3694,37 +3678,32 @@ async function assertSharedGraphTenantForCompany(companyId) {
     throw error;
   }
 
-  const [rows] = await pool.query(
-    `SELECT MIN(TRIM(mt.TenantID)) AS TenantID
-     FROM CompanyMicrosoftMapping cm
-     INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-     WHERE cm.CompanyID = ? AND cm.IsActive = 1
-     GROUP BY LOWER(TRIM(mt.TenantID))
-     LIMIT 2`,
-    [numericCompanyId]
-  );
-  if (rows.length > 1) {
-    throw Object.assign(new Error('Company must have exactly one active Microsoft tenant mapping.'), {
-      statusCode: 503, code: 'GRAPH_TENANT_MAPPING_AMBIGUOUS'
-    });
-  }
-  const mappedTenantId = String(rows[0]?.TenantID || '').trim();
-  if (!mappedTenantId) {
-    const error = new Error('Microsoft Graph is not configured for this company.');
+  const sharedCredentials = await getMicrosoftGraphCredentials({ securityAlerts: true });
+  const sharedTenantId = String(sharedCredentials.tenantId || '').trim();
+  if (!sharedTenantId) {
+    const error = new Error('The shared Microsoft Graph credential tenant is not configured.');
     error.statusCode = 503;
-    error.code = 'GRAPH_TENANT_NOT_CONFIGURED';
+    error.code = 'GRAPH_CREDENTIALS_UNAVAILABLE';
     throw error;
   }
 
-  // Shared Graph credentials can only serve companies mapped to their Entra tenant.
-  const sharedCredentials = await getMicrosoftGraphCredentials({ securityAlerts: true });
-  if (mappedTenantId.toLowerCase() !== String(sharedCredentials.tenantId || '').trim().toLowerCase()) {
-    const error = new Error('The requested company is mapped to a different Microsoft tenant than the shared Graph credential.');
+  const [rows] = await pool.query(
+    `SELECT 1 AS authorized
+     FROM CompanyMicrosoftMapping cm
+     INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
+     WHERE cm.CompanyID = ? AND cm.IsActive = 1
+       AND mt.TenantID IS NOT NULL AND TRIM(mt.TenantID) <> ''
+       AND LOWER(TRIM(mt.TenantID)) = LOWER(TRIM(?))
+     LIMIT 1`,
+    [numericCompanyId, sharedTenantId]
+  );
+  if (!rows.length) {
+    const error = new Error('The company has no active Microsoft mapping for the shared Graph credential tenant.');
     error.statusCode = 403;
     error.code = 'SECURITY_ALERTS_TENANT_MISMATCH';
     throw error;
   }
-  return mappedTenantId;
+  return sharedTenantId;
 }
 
 async function getSecurityAlertsGraphTokenForCompany(companyId) {
@@ -8270,10 +8249,12 @@ async function ensureUserEntraIdentitiesTable() {
 
 async function getCompanyForEntraTenant(tenantId) {
     const [rows] = await pool.query(
-        `SELECT cm.CompanyID AS companyId
+        `SELECT DISTINCT cm.CompanyID AS companyId
          FROM CompanyMicrosoftMapping cm
          INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-         WHERE cm.IsActive = 1 AND LOWER(mt.TenantID) = LOWER(?)
+         WHERE cm.IsActive = 1
+           AND mt.TenantID IS NOT NULL AND TRIM(mt.TenantID) <> ''
+           AND LOWER(TRIM(mt.TenantID)) = LOWER(TRIM(?))
          LIMIT 2`,
         [tenantId]
     );
@@ -11143,9 +11124,11 @@ function mergeUsersWithRoleAssignments(users, roleAssignments) {
     });
 }
 
-async function upsertRoleAssignmentsCache(companyId, roleAssignments, collectionStartedAt) {
+async function upsertRoleAssignmentsCache(companyId, roleAssignments, collectionStartedAt, sourceTenantId) {
     if (!pool || !companyId) return;
-    await writeMicrosoftDashboardCache(pool, 'MicrosoftRoleAssignmentsCache', 'CompanyID, AssignmentsPayload', [companyId, JSON.stringify(roleAssignments || [])], collectionStartedAt);
+    sourceTenantId ||= getCollectionTenant(companyId) || await assertSharedGraphTenantForCompany(companyId);
+    await writeMicrosoftDashboardCache(pool, 'MicrosoftRoleAssignmentsCache', 'CompanyID, AssignmentsPayload',
+        [companyId, JSON.stringify({ sourceTenantId, assignments: Array.isArray(roleAssignments) ? roleAssignments : [] })], collectionStartedAt);
 }
 
 async function getCachedRoleAssignments(companyId, tenantId) {
@@ -11172,11 +11155,14 @@ async function getCachedRoleAssignments(companyId, tenantId) {
 
 async function fetchRoleAssignmentsFromApi(companyId) {
     const collectionStartedAt = new Date();
+    const sourceTenantId = companyId
+        ? getCollectionTenant(companyId) || await assertSharedGraphTenantForCompany(companyId)
+        : null;
     const token = await getMicrosoftGraphToken();
     const rawAssignments = await fetchMicrosoftRoleAssignments(token);
     const roleAssignments = processMicrosoftRoleAssignments(rawAssignments);
     if (companyId) {
-        await upsertRoleAssignmentsCache(companyId, roleAssignments, collectionStartedAt);
+        await upsertRoleAssignmentsCache(companyId, roleAssignments, collectionStartedAt, sourceTenantId);
     }
     return roleAssignments;
 }
@@ -11291,6 +11277,7 @@ async function fetchApplicationsPayloadFromApiUncached(tokenOverride = null, opt
             const assignments = await fetchAppRoleAssignments(token, sp.id, {
                 companyId: options.companyId,
                 tenantKey: options.tenantKey,
+                sourceTenantId: options.sourceTenantId,
                 forceRefresh: Boolean(options.forceRefresh)
             });
             assignedCount = new Set(assignments.filter(assignment => assignment.principalType === 'User')
@@ -11350,10 +11337,16 @@ async function fetchApplicationsPayloadFromApiUncached(tokenOverride = null, opt
 }
 
 async function fetchApplicationsPayloadFromApi(tokenOverride = null, options = {}) {
-    if (!options.sourceTenantId && options.companyId) options = { ...options, sourceTenantId: getCollectionTenant(options.companyId) };
+    if (!options.sourceTenantId && options.companyId) {
+        options = {
+            ...options,
+            sourceTenantId: getCollectionTenant(options.companyId) || await assertSharedGraphTenantForCompany(options.companyId)
+        };
+    }
     const token = tokenOverride || await getMicrosoftGraphToken();
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex').slice(0, 16);
-    const scopeKey = `tenant:${options.tenantKey || options.companyId || 'shared'}:token:${tokenHash}:applications-payload`;
+    const tenantScope = options.sourceTenantId ? String(options.sourceTenantId).trim().toLowerCase() : 'unscoped';
+    const scopeKey = `tenant:${options.tenantKey || options.companyId || 'shared'}:source:${tenantScope}:token:${tokenHash}:applications-payload`;
     return applicationCollectionCoordinator.runPayload(
         scopeKey,
         () => fetchApplicationsPayloadFromApiUncached(token, options),
@@ -11381,13 +11374,20 @@ async function writeVerifiedEmailDashboard(companyId, payload, collectionStarted
         return;
     }
     try {
+        const sourceTenantId = await assertSharedGraphTenantForCompany(companyId);
+        if (!sameMicrosoftTenant(payload?.sourceAudit?.sourceTenantId, sourceTenantId)) {
+            throw Object.assign(new Error('Email cache tenant mapping changed before publication'), { code: 'EMAIL_CACHE_TENANT_MISMATCH' });
+        }
         const saved = await withCollectionPublication(pool, companyId, async connection => {
             const [mappings] = await connection.query(
                 `SELECT mt.TenantID FROM CompanyMicrosoftMapping cm
                  INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-                 WHERE cm.CompanyID = ? AND cm.IsActive = 1 LIMIT 1 FOR SHARE`, [companyId]
+                 WHERE cm.CompanyID = ? AND cm.IsActive = 1
+                   AND mt.TenantID IS NOT NULL AND TRIM(mt.TenantID) <> ''
+                   AND LOWER(TRIM(mt.TenantID)) = LOWER(TRIM(?))
+                 FOR SHARE`, [companyId, sourceTenantId]
             );
-            if (mappings[0]?.TenantID !== payload.sourceAudit.sourceTenantId) {
+            if (!mappings.some(mapping => sameMicrosoftTenant(mapping.TenantID, sourceTenantId))) {
                 throw Object.assign(new Error('Email cache tenant mapping changed before publication'), { code: 'EMAIL_CACHE_TENANT_MISMATCH' });
             }
             await connection.query(
@@ -12125,13 +12125,21 @@ async function runOwnedDashboardCacheMiss(res, companyId, source, tenantId, coll
 
 async function upsertDashboardMetricCaches() {
     if (!pool) return;
+    const credentials = await getMicrosoftGraphCredentials();
+    const sharedTenantId = String(credentials.tenantId || '').trim();
+    if (!sharedTenantId) return;
     const [rows] = await pool.query(
-        `SELECT CompanyID, MicrosoftTenantID
-         FROM CompanyMicrosoftMapping
-         WHERE IsActive = 1`
+        `SELECT DISTINCT cm.CompanyID
+         FROM CompanyMicrosoftMapping cm
+         INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
+         WHERE cm.IsActive = 1
+           AND mt.TenantID IS NOT NULL AND TRIM(mt.TenantID) <> ''
+           AND LOWER(TRIM(mt.TenantID)) = LOWER(TRIM(?))`,
+        [sharedTenantId]
     );
     for (const row of rows) {
         const companyId = row.CompanyID;
+        const refreshKey = `${Number(companyId)}:${sharedTenantId.toLowerCase()}`;
         let tenantId;
         try {
             tenantId = await assertSharedGraphTenantForCompany(companyId);
@@ -12153,7 +12161,7 @@ async function upsertDashboardMetricCaches() {
                     logRuntimeOperation('identity_metrics_refresh_skipped_recent_complete', { companyId, cachedAgeMs });
                     return;
                 }
-                const lastAttemptAt = identityMetricsRefreshAttempts.get(Number(companyId)) || 0;
+                const lastAttemptAt = identityMetricsRefreshAttempts.get(refreshKey) || 0;
                 if (Date.now() - lastAttemptAt < 30 * 60 * 1000) {
                     logRuntimeOperation('identity_metrics_refresh_skipped_recent_attempt', {
                         companyId,
@@ -12161,7 +12169,7 @@ async function upsertDashboardMetricCaches() {
                     });
                     return;
                 }
-                identityMetricsRefreshAttempts.set(Number(companyId), Date.now());
+                identityMetricsRefreshAttempts.set(refreshKey, Date.now());
                 const token = await getMicrosoftGraphToken();
                 const inventory = { users: fetchMicrosoftUsers(token), roles: fetchMicrosoftRoleAssignments(token) };
                 const [identity, identityDetails] = await Promise.all([
@@ -12174,7 +12182,7 @@ async function upsertDashboardMetricCaches() {
                         'IdentityMetricsCache', 'CompanyID, TotalUsers, ActiveUsers, AdminRoles, SecurityScore',
                         [companyId, identity.totalUsers, identity.activeUsers, identity.adminRoles, identity.securityScore], sourceFetchedAt
                     );
-                    identityMetricsRefreshAttempts.delete(Number(companyId));
+                    identityMetricsRefreshAttempts.delete(refreshKey);
                 } else {
                     console.warn(`[Cache Worker] Identity sign-in data is ${identity.activeUsersStatus} for company ${companyId}; the last verified metrics were retained.`);
                 }

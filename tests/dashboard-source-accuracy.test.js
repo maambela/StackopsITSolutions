@@ -166,33 +166,62 @@ test('dashboard snapshots reject an older collection and a previous signed-in se
     assert.equal(api.read('identity'), null);
 });
 
-test('shared Graph tenant guard deduplicates same-tenant integrations and rejects genuine conflicts', async () => {
-    let mappings = [{ TenantID: 'sunbird' }];
+test('shared Graph tenant guard selects only the configured active tenant mapping', async () => {
+    const mappings = [
+        { TenantID: 'sunbird', IsActive: 1 },
+        { TenantID: ' StackOps ', IsActive: 1 },
+        { TenantID: null, IsActive: 1 }
+    ];
+    let configuredTenantId = ' SUNBIRD ';
     const queries = [];
     const guard = vm.runInNewContext(section(server, 'async function assertSharedGraphTenantForCompany', 'async function getSecurityAlertsGraphTokenForCompany') +
         '\nassertSharedGraphTenantForCompany;', {
         pool: {
-            async query(sql, [companyId]) {
+            async query(sql, [companyId, tenantId]) {
                 assert.equal(companyId, 25);
                 queries.push(sql);
-                const unique = new Map(mappings.map(row => [
-                    String(row.TenantID || '').trim().toLowerCase(),
-                    String(row.TenantID || '').trim()
-                ]));
-                return [[...unique.values()].slice(0, 2).map(TenantID => ({ TenantID }))];
+                const normalizedTenant = String(tenantId || '').trim().toLowerCase();
+                const matches = mappings.filter(row => row.IsActive === 1
+                    && String(row.TenantID || '').trim()
+                    && String(row.TenantID).trim().toLowerCase() === normalizedTenant);
+                return [matches.length ? [{ authorized: 1 }] : []];
             }
         },
-        getMicrosoftGraphCredentials: async () => ({ tenantId: 'SUNBIRD' })
+        getMicrosoftGraphCredentials: async () => ({ tenantId: configuredTenantId })
     });
-    assert.equal((await guard(25)).toLowerCase(), 'sunbird');
-    mappings = [{ TenantID: 'sunbird' }, { TenantID: ' SUNBIRD ' }];
-    assert.equal((await guard(25)).toLowerCase(), 'sunbird');
-    assert.match(queries.at(-1), /GROUP BY LOWER\(TRIM\(mt\.TenantID\)\)/);
-    mappings = [{ TenantID: 'sunbird' }, { TenantID: 'other-tenant' }];
+    assert.equal(await guard(25), 'SUNBIRD');
+    assert.match(queries.at(-1), /LOWER\(TRIM\(mt\.TenantID\)\) = LOWER\(TRIM\(\?\)\)/);
+    assert.match(queries.at(-1), /cm\.IsActive = 1/);
+
+    configuredTenantId = 'stackops';
+    assert.equal(await guard(25), 'stackops');
+    configuredTenantId = 'unmapped-tenant';
     await assert.rejects(guard(25), {
-        statusCode: 503,
-        code: 'GRAPH_TENANT_MAPPING_AMBIGUOUS'
+        statusCode: 403,
+        code: 'SECURITY_ALERTS_TENANT_MISMATCH'
     });
+});
+
+test('Microsoft sign-in keeps duplicate mappings in one company isolated from cross-company tenant mappings', async () => {
+    let mappings = [
+        { companyId: 25, tenantId: 'sunbird', active: true },
+        { companyId: 25, tenantId: ' SUNBIRD ', active: true }
+    ];
+    const resolve = vm.runInNewContext(section(server, 'async function getCompanyForEntraTenant', 'async function getUserByEntraIdentity') +
+        '\ngetCompanyForEntraTenant;', {
+        pool: {
+            async query(sql, [tenantId]) {
+                assert.match(sql, /SELECT DISTINCT cm\.CompanyID/);
+                const normalizedTenant = String(tenantId).trim().toLowerCase();
+                const companyIds = [...new Set(mappings.filter(mapping => mapping.active
+                    && mapping.tenantId.trim().toLowerCase() === normalizedTenant).map(mapping => mapping.companyId))];
+                return [companyIds.map(companyId => ({ companyId }))];
+            }
+        }
+    });
+    assert.deepEqual(await resolve('sunbird'), { companyId: 25 });
+    mappings.push({ companyId: 26, tenantId: 'sunbird', active: true });
+    await assert.rejects(resolve('sunbird'), /mapped to more than one StackCTRL company/);
 });
 
 test('application inventory counts direct users and rejects an incomplete assignment collection', async () => {
