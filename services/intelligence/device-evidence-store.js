@@ -142,6 +142,14 @@ function deriveDeviceEvidence(payload = {}) {
     };
 }
 
+function deviceEvidencePreview(rows, limit, fields) {
+    if (!Array.isArray(rows)) return null;
+    return rows.slice(0, limit).map(row => Object.fromEntries(fields.flatMap(key => {
+        const value = row?.[key];
+        return typeof value === 'string' ? [[key, value.slice(0, 2048)]] : [];
+    })));
+}
+
 function createDeviceEvidenceStore({ pool, logger = console, now = () => new Date() } = {}) {
     if (!pool?.query) throw new Error('Device evidence storage requires a database pool');
 
@@ -202,6 +210,10 @@ function createDeviceEvidenceStore({ pool, logger = console, now = () => new Dat
                         collectionTrigger,
                         sourceEndpoint,
                         warnings: evidence.warnings,
+                        alerts: deviceEvidencePreview(payload.alerts, 50,
+                            ['id', 'title', 'vendorInformation', 'status', 'severity', 'createdDateTime', 'eventDateTime']),
+                        policies: deviceEvidencePreview(payload.policies, 10,
+                            ['id', 'displayName', 'name', 'description', 'platforms', 'createdDateTime']),
                         credentialSource: 'environment',
                         credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)'
                     }),

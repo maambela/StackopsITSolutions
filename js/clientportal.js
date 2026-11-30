@@ -3472,17 +3472,16 @@ function openSunbirdDevicesDashboard() {
 
     captureDashboardViewHTML();
     dashboardView.innerHTML = renderSunbirdDevicesShell();
+    sunbirdDevicesTableState = { search: '', risk: 'all', compliance: 'all', encryption: 'all', sort: 'risk' };
+    lockedSunbirdDeviceInsightEvidenceKey = null;
     setupSunbirdDevicesDashboard();
 
     const cached = readSunbirdDevicesSnapshot();
-    if (cached && !isOlderMicrosoftDashboardData(cached, sunbirdDevicesDashboardData)) {
+    if (cached && (!sunbirdDevicesDashboardData?.deviceInventoryComplete || !isOlderMicrosoftDashboardData(cached, sunbirdDevicesDashboardData))) {
         sunbirdDevicesDashboardData = normalizeSunbirdDevicesData(cached);
     } else if (!sunbirdDevicesDashboardData && latestDevicesCardData) {
         sunbirdDevicesDashboardData = normalizeSunbirdDevicesData(latestDevicesCardData);
     }
-    if (sunbirdDevicesDashboardData) renderSunbirdDevicesDashboard();
-    else setMicrosoftDashboardUpdate('sunbird-devices-dashboard', null, true);
-
     loadSunbirdDevicesDashboardData();
     startMicrosoftDashboardAutoRefresh();
 }
@@ -3688,45 +3687,66 @@ function normalizeSunbirdDevicesData(data = {}) {
     };
 }
 
-async function loadSunbirdDevicesDashboardData() {
+let sunbirdDevicesRequest;
+let sunbirdDeviceInventoryState = 'loading';
+let openSunbirdDeviceEvidenceKey = null;
+function loadSunbirdDevicesDashboardData() {
     const token = localStorage.getItem('authToken');
     if (!token) return;
+    const scope = microsoftDashboardRefreshScopeKey();
+    if (sunbirdDevicesRequest?.scope === scope) {
+        renderSunbirdDevicesDashboard();
+        return sunbirdDevicesRequest.promise;
+    }
+    const pending = { scope };
+    sunbirdDevicesRequest = pending;
+    sunbirdDeviceInventoryState = 'loading';
+    renderSunbirdDevicesDashboard();
+    pending.promise = refreshSunbirdDeviceEvidence(token, scope).finally(() => {
+        if (sunbirdDevicesRequest === pending) sunbirdDevicesRequest = null;
+    });
+    return pending.promise;
+}
+
+async function refreshSunbirdDeviceEvidence(token, scope) {
+    const read = async url => {
+        const response = await fetch(url, {
+            cache: 'no-store', headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.message || 'Device evidence unavailable');
+        return data;
+    };
 
     try {
-        const metricsResponse = await fetch('/api/db/device-metrics?cacheOnly=1', {
-            method: 'GET',
-            cache: 'no-store',
-            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
-        });
-        const metricsData = await metricsResponse.json();
-        if (token !== localStorage.getItem('authToken')) return;
-        if (metricsResponse.ok && metricsData.success && !sunbirdDevicesDashboardData?.deviceInventoryComplete
-            && !isOlderMicrosoftDashboardData(metricsData, sunbirdDevicesDashboardData)) {
-            sunbirdDevicesDashboardData = normalizeSunbirdDevicesData(metricsData);
-            updateDevicesProjectCard(mockProjects.find(project => project.isDevicesCard), metricsData);
-            renderSunbirdDevicesDashboard();
+        const detailData = await read('/api/microsoft-devices');
+        if (scope !== microsoftDashboardRefreshScopeKey()) return;
+        if (!Array.isArray(detailData.devices) || detailData.deviceInventoryComplete === false) throw new Error('Complete device evidence unavailable');
+        sunbirdDeviceInventoryState = 'ready';
+        if (!sunbirdDevicesDashboardData?.deviceInventoryComplete || !isOlderMicrosoftDashboardData(detailData, sunbirdDevicesDashboardData)) {
+            sunbirdDevicesDashboardData = normalizeSunbirdDevicesData({ ...detailData, deviceInventoryComplete: true });
+            updateDevicesProjectCard(mockProjects.find(project => project.isDevicesCard), detailData, false);
+            saveSunbirdDevicesSnapshot(sunbirdDevicesDashboardData);
         }
+        renderSunbirdDevicesDashboard();
+        return;
     } catch (error) {
-        console.warn('[Device Dashboard] Cached metrics unavailable:', error.message);
+        if (scope !== microsoftDashboardRefreshScopeKey()) return;
+        sunbirdDeviceInventoryState = 'unavailable';
+        renderSunbirdDevicesDashboard();
+        console.warn('[Device Dashboard] Detailed evidence unavailable:', error.message);
     }
 
+    if (sunbirdDevicesDashboardData?.deviceInventoryComplete) return;
     try {
-        const detailResponse = await fetch('/api/microsoft-devices', {
-            method: 'GET',
-            cache: 'no-store',
-            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
-        });
-        const detailData = await detailResponse.json();
-        if (token !== localStorage.getItem('authToken')) return;
-        if (!detailResponse.ok || !detailData.success) throw new Error(detailData.message || 'Device details unavailable');
-        if (isOlderMicrosoftDashboardData(detailData, sunbirdDevicesDashboardData)) return;
-        sunbirdDevicesDashboardData = normalizeSunbirdDevicesData({ ...detailData, deviceInventoryComplete: Array.isArray(detailData.devices) });
-        updateDevicesProjectCard(mockProjects.find(project => project.isDevicesCard), detailData);
-        saveSunbirdDevicesSnapshot(sunbirdDevicesDashboardData);
+        const metrics = await read('/api/db/device-metrics?cacheOnly=1');
+        if (scope !== microsoftDashboardRefreshScopeKey() || sunbirdDevicesDashboardData?.deviceInventoryComplete
+            || isOlderMicrosoftDashboardData(metrics, sunbirdDevicesDashboardData)) return;
+        sunbirdDevicesDashboardData = normalizeSunbirdDevicesData(metrics);
+        updateDevicesProjectCard(mockProjects.find(project => project.isDevicesCard), metrics, false);
         renderSunbirdDevicesDashboard();
     } catch (error) {
-        console.warn('[Device Dashboard] Detailed evidence unavailable:', error.message);
-        setMicrosoftDashboardUpdate('sunbird-devices-dashboard', sunbirdDevicesDashboardData);
+        console.warn('[Device Dashboard] Cached metrics unavailable:', error.message);
     }
 }
 
@@ -3766,13 +3786,16 @@ function buildSunbirdDevicesModel(data = sunbirdDevicesDashboardData) {
 }
 
 function renderSunbirdDevicesDashboard() {
-    setMicrosoftDashboardUpdate('sunbird-devices-dashboard', sunbirdDevicesDashboardData, false);
+    setMicrosoftDashboardUpdate('sunbird-devices-dashboard', sunbirdDevicesDashboardData, sunbirdDeviceInventoryState === 'loading');
     const model = buildSunbirdDevicesModel();
     renderSunbirdDevicesMetrics(model);
     renderSunbirdDevicesInsights(model);
     renderSunbirdDevicesCharts(model);
     renderSunbirdDevicesPanels(model);
     renderSunbirdDevicesTable(model);
+    if (document.getElementById('sunbird-device-evidence-modal')?.classList.contains('open')) {
+        openSunbirdDeviceEvidence(openSunbirdDeviceEvidenceKey);
+    }
 }
 
 function renderSunbirdDevicesMetrics(model) {
@@ -3805,11 +3828,11 @@ function renderSunbirdDevicesInsights(model) {
         { title: 'Stale devices', value: model.evidence.staleDevices.length || model.summary.staleDevices || 0, evidence: 'staleDevices', tone: 'warn', sort: 'lastSync' },
         { title: 'Dead 30+ days', value: model.evidence.deadDevices.length || model.activityBreakdown.dead30days || 0, evidence: 'deadDevices', tone: 'bad', sort: 'lastSync' },
         { title: 'Unmanaged', value: model.evidence.unmanagedDevices.length, evidence: 'unmanagedDevices', tone: 'warn' },
-        { title: 'Security alerts', value: model.alerts.length, evidence: 'securityAlerts', tone: model.alerts.length ? 'bad' : 'good' }
+        { title: 'Security alerts', value: model.alerts.length || (model.deviceEvidenceAvailable?.alerts ? 0 : 'Unavailable'), evidence: 'securityAlerts', tone: model.alerts.length ? 'bad' : 'neutral' }
     ];
 
     el.innerHTML = insights.map((item, index) => `
-        <article class="sunbird-id-insight tone-${item.tone}" role="button" tabindex="0" data-device-evidence-key="${item.evidence}" onclick="toggleSunbirdDeviceInsightEvidenceLock('${item.evidence}')" onkeydown="handleSunbirdDeviceInsightEvidenceKey(event, '${item.evidence}')">
+        <article class="sunbird-id-insight tone-${item.tone}${lockedSunbirdDeviceInsightEvidenceKey === item.evidence ? ' locked' : ''}" role="button" tabindex="0" data-device-evidence-key="${item.evidence}" onclick="toggleSunbirdDeviceInsightEvidenceLock('${item.evidence}')" onkeydown="handleSunbirdDeviceInsightEvidenceKey(event, '${item.evidence}')">
             <span>${escapeIdentityText(item.title)}</span>
             <strong>${escapeIdentityText(item.value)}</strong>
             ${renderSunbirdDeviceInsightEvidencePreview(item, model, index)}
@@ -3822,7 +3845,7 @@ function renderSunbirdDeviceInsightEvidencePreview(item, model, index) {
     const previewRows = rows.slice(0, 4);
     return `
         <div class="sunbird-id-insight-evidence" onclick="event.stopPropagation()">
-            <p>${rows.length} evidence item${rows.length === 1 ? '' : 's'} matched this signal.</p>
+            <p>${escapeIdentityText(rows.length ? `${rows.length} evidence item${rows.length === 1 ? '' : 's'} matched this signal.` : sunbirdDeviceEvidenceEmptyText(item.evidence, model))}</p>
             <div class="sunbird-id-insight-evidence-list">
                 ${previewRows.length ? previewRows.map(row => `
                     <div>
@@ -3830,7 +3853,7 @@ function renderSunbirdDeviceInsightEvidencePreview(item, model, index) {
                         <span>${escapeIdentityText(row.subtitle)}</span>
                         <small>${escapeIdentityText(row.meta)}</small>
                     </div>
-                `).join('') : '<em>No evidence found.</em>'}
+                `).join('') : ''}
             </div>
             ${rows.length > previewRows.length ? `<small>${rows.length - previewRows.length} more in full evidence</small>` : ''}
             <button type="button" onclick="openSunbirdDeviceEvidence('${item.evidence}', 'insight-${index}')">Open Evidence</button>
@@ -3966,7 +3989,7 @@ function renderSunbirdDeviceMiniStatEvidence(row, model) {
     const previewRows = rows.slice(0, 3);
     return `
         <div class="sunbird-device-mini-evidence" onclick="event.stopPropagation()">
-            <p>${rows.length} evidence item${rows.length === 1 ? '' : 's'} matched this timeline signal.</p>
+            <p>${escapeIdentityText(rows.length ? `${rows.length} evidence item${rows.length === 1 ? '' : 's'} matched this timeline signal.` : sunbirdDeviceEvidenceEmptyText(row.evidence, model))}</p>
             <div class="sunbird-id-insight-evidence-list">
                 ${previewRows.length ? previewRows.map(item => `
                     <div>
@@ -3974,7 +3997,7 @@ function renderSunbirdDeviceMiniStatEvidence(row, model) {
                         <span>${escapeIdentityText(item.subtitle)}</span>
                         <small>${escapeIdentityText(item.meta)}</small>
                     </div>
-                `).join('') : '<em>No evidence found.</em>'}
+                `).join('') : ''}
             </div>
             ${rows.length > previewRows.length ? `<small>${rows.length - previewRows.length} more in full evidence</small>` : ''}
             <small>Click tile to open full evidence.</small>
@@ -3995,7 +4018,7 @@ function renderSunbirdDevicePolicyPanel(model) {
                 </div>
                 <div>
                     <span>Policies</span>
-                    <strong>${policies.length}</strong>
+                    <strong>${model.deviceEvidenceAvailable?.policies ? policies.length : 'Unavailable'}</strong>
                 </div>
             </div>
             <div class="sunbird-id-signin-list sunbird-device-policy-list">
@@ -4018,7 +4041,9 @@ function renderSunbirdDevicesTable(model = buildSunbirdDevicesModel()) {
     if (!body) return;
     const devices = getFilteredSunbirdDevices(model);
     if (!devices.length) {
-        body.innerHTML = '<tr><td colspan="13" class="sunbird-id-empty">No devices match the current filters.</td></tr>';
+        const message = model.devices.length ? 'No devices match the current filters.'
+            : model.deviceInventoryComplete ? 'No managed devices were found.' : sunbirdDeviceEvidenceEmptyText('allDevices', model);
+        body.innerHTML = `<tr><td colspan="13" class="sunbird-id-empty">${escapeIdentityText(message)}</td></tr>`;
         return;
     }
 
@@ -4075,11 +4100,12 @@ function getFilteredSunbirdDevices(model = buildSunbirdDevicesModel()) {
 }
 
 function applySunbirdDeviceTableFilter(filter = {}) {
-    sunbirdDevicesTableState = { ...sunbirdDevicesTableState, ...filter };
+    sunbirdDevicesTableState = { search: '', risk: 'all', compliance: 'all', encryption: 'all', sort: 'risk', ...filter };
     const setValue = (id, value) => {
         const el = document.getElementById(id);
         if (el) el.value = value;
     };
+    setValue('sunbird-devices-search', sunbirdDevicesTableState.search);
     setValue('sunbird-devices-risk-filter', sunbirdDevicesTableState.risk);
     setValue('sunbird-devices-compliance-filter', sunbirdDevicesTableState.compliance);
     setValue('sunbird-devices-encryption-filter', sunbirdDevicesTableState.encryption);
@@ -4093,6 +4119,7 @@ function openSunbirdDeviceEvidence(evidenceKey) {
     const rows = getSunbirdDeviceEvidenceRows(evidenceKey, model);
     const modal = document.getElementById('sunbird-device-evidence-modal');
     if (!modal) return;
+    openSunbirdDeviceEvidenceKey = evidenceKey;
     const titleMap = {
         allDevices: 'Total Devices',
         compliantDevices: 'Compliant Devices',
@@ -4139,7 +4166,7 @@ function openSunbirdDeviceEvidence(evidenceKey) {
                         <span>${escapeIdentityText(row.subtitle)}</span>
                         <small>${escapeIdentityText(row.meta)}</small>
                     </div>
-                `).join('') : '<div class="sunbird-id-empty">No evidence found for this item.</div>'}
+                `).join('') : `<div class="sunbird-id-empty">${escapeIdentityText(sunbirdDeviceEvidenceEmptyText(evidenceKey, model))}</div>`}
             </div>
             <div class="sunbird-id-modal-actions">
                 <button type="button" class="sunbird-id-evidence-btn" onclick='applySunbirdDeviceTableFilter(${JSON.stringify(filterMap[evidenceKey] || {})}); closeSunbirdDeviceEvidence();'>View in Table</button>
@@ -4153,8 +4180,17 @@ function openSunbirdDeviceEvidence(evidenceKey) {
 function closeSunbirdDeviceEvidence() {
     const modal = document.getElementById('sunbird-device-evidence-modal');
     if (!modal) return;
+    openSunbirdDeviceEvidenceKey = null;
     modal.classList.remove('open');
     modal.setAttribute('aria-hidden', 'true');
+}
+
+function sunbirdDeviceEvidenceEmptyText(key, model) {
+    if (!model.deviceInventoryComplete) return sunbirdDeviceInventoryState === 'loading'
+        ? 'Loading device evidence…' : 'Device evidence is temporarily unavailable.';
+    if (key === 'policies' && model.deviceEvidenceAvailable?.policies !== true) return 'Policy evidence is unavailable.';
+    if (key === 'securityAlerts' && model.deviceEvidenceAvailable?.alerts !== true) return 'Security alert evidence is unavailable.';
+    return 'No evidence found for this item.';
 }
 
 function getSunbirdDeviceEvidenceRows(evidenceKey, model = buildSunbirdDevicesModel()) {
@@ -4189,6 +4225,7 @@ function toggleSunbirdDeviceInsightEvidenceLock(evidenceKey) {
 }
 
 function handleSunbirdDeviceInsightEvidenceKey(event, evidenceKey) {
+    if (event.target !== event.currentTarget) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
     toggleSunbirdDeviceInsightEvidenceLock(evidenceKey);
@@ -4520,6 +4557,11 @@ function getSecurityDashboardMetrics(data = {}) {
         securityScore: data.coreCoverageComplete === true && summary.securityScore != null
             ? `${summary.securityScore}%` : unavailable
     };
+}
+
+function getObservedSecurityCount(value, complete) {
+    if (complete === true) return value;
+    return value > 0 ? `${value} observed (partial)` : 'Temporarily unavailable';
 }
 
 function canReplaceSecurityDashboard(incoming, previous) {
@@ -5748,27 +5790,35 @@ let sunbirdSecurityLiveCompany = null;
 function mergeSunbirdRawRecords(previous = [], incoming = []) {
     const rows = new Map(previous.map(row => [row.uid, row]));
     incoming.forEach(row => { const prior = rows.get(row.uid); if (!prior || (Number(row.providerVersion || 0) >= Number(prior.providerVersion || 0) && String(row.retrievedAt || '') >= String(prior.retrievedAt || ''))) rows.set(row.uid, row); });
-    return [...rows.values()];
+    const merged = [...rows.values()];
+    return merged.length <= 2000 ? merged : merged.sort((a, b) =>
+        String(b.retrievedAt || '').localeCompare(String(a.retrievedAt || ''))).slice(0, 2000);
 }
 async function loadSunbirdSecurityHistory() {
     if (sunbirdSecurityHistoryLoading) return;
     sunbirdSecurityHistoryLoading = true;
     const company = sunbirdSecurityLiveCompany;
+    const session = microsoftDashboardSession();
+    const selectedRange = sunbirdSecurityRange;
+    const isCurrent = () => company === sunbirdSecurityLiveCompany && session === microsoftDashboardSession() && selectedRange === sunbirdSecurityRange;
     let after = '';
     const range = new URLSearchParams(Object.entries(sunbirdSecurityRange).filter(([, value]) => value));
+    // Freeze the default end time so pagination cannot move the requested window.
+    if (!range.has('until')) range.set('until', new Date().toISOString());
     try {
         do {
             const response = await fetch('/api/security-events/history?' + range + '&after=' + encodeURIComponent(after), { cache: 'no-store', headers: { Authorization: 'Bearer ' + localStorage.getItem('authToken') } });
             const data = await response.json();
             if (!response.ok || !data.success) throw new Error(data.message || 'History unavailable');
-            if (company !== sunbirdSecurityLiveCompany) return;
+            if (!isCurrent()) return;
             sunbirdSecurityDashboardData.rawRecords = mergeSunbirdRawRecords(sunbirdSecurityDashboardData.rawRecords, data.records);
             renderSunbirdSecurityTable();
+            if (data.next === after) throw new Error('History cursor did not advance');
             after = data.next;
         } while (after);
     } catch (error) {
-        sunbirdSecurityDashboardData.warnings = [...(sunbirdSecurityDashboardData.warnings || []), 'Saved history: ' + error.message];
-    } finally { sunbirdSecurityHistoryLoading = false; refreshSunbirdSecurityHealth(); renderSunbirdSecurityRawEvidenceHeader(); }
+        if (isCurrent()) sunbirdSecurityDashboardData.warnings = [...(sunbirdSecurityDashboardData.warnings || []), 'Saved history: ' + error.message];
+    } finally { sunbirdSecurityHistoryLoading = false; if (isCurrent()) { refreshSunbirdSecurityHealth(); renderSunbirdSecurityRawEvidenceHeader(); } }
 }
 function applySunbirdSecurityRange() {
     if (sunbirdSecurityLiveRequest) { sunbirdSecurityDashboardData.warnings = [...(sunbirdSecurityDashboardData.warnings || []), 'The selected period will start after the current collection finishes.']; }
@@ -5804,7 +5854,7 @@ async function loadSunbirdSecurityDashboardData() {
             } });
             clearTimeout(renderTimer);
             if (range !== sunbirdSecurityRange || session !== microsoftDashboardSession()) return;
-            if (!canReplaceSecurityDashboard(data, sunbirdSecurityDashboardData)) {
+            if (isOlderMicrosoftDashboardData(data, sunbirdSecurityDashboardData)) {
                 sunbirdSecurityDashboardData.findingLoadState = 'error';
                 renderSunbirdSecurityDashboard();
                 return;
@@ -5848,7 +5898,7 @@ function normalizeSunbirdSecurityData(data = {}) {
     const cloudflareCollection = payload.rawEvidence?.cloudflare || payload.collection?.sources?.cloudflare || {};
     const rawEvidence = {
         ...(payload.rawEvidence && typeof payload.rawEvidence === 'object' ? payload.rawEvidence : {}),
-        rawRecordCount: payload.rawEvidence?.rawRecordCount ?? (alerts.length + incidents.length + suspiciousSignIns.length + threats.length),
+        rawRecordCount: payload.rawEvidence?.rawRecordCount ?? payload.evidencePreview?.total ?? (alerts.length + incidents.length + suspiciousSignIns.length + threats.length),
         rawEvidenceUpdatedAt: payload.rawEvidence?.rawEvidenceUpdatedAt || payload.fetchedAt || null,
         correlationEvaluatedAt: payload.rawEvidence?.correlationEvaluatedAt || payload.assessmentMeta?.assessedAt || payload.fetchedAt || null,
         correlationStatus: payload.rawEvidence?.correlationStatus || 'evaluation_time_not_supplied',
@@ -5883,7 +5933,7 @@ function normalizeSunbirdSecurityData(data = {}) {
             activeIncidents,
             highSeverityAlerts,
             totalAlerts,
-            threatIndicators: threats.length,
+            threatIndicators: summary.threatIndicators ?? threats.length,
             usersUnderAttack: summary.usersUnderAttack ?? usersUnderAttack.length,
             securityScore
         }
@@ -6066,9 +6116,10 @@ function renderSunbirdSecurityInvestigationSummary(data = {}) {
     const collection = data.collectionStatus || data.collection?.status;
     const collectionText = collection ? sunbirdSecurityStatusLabel(collection) : 'Collection status not supplied';
     const warnings = getSunbirdSecurityCollectionWarnings(data);
+    const metrics = getSecurityDashboardMetrics(data);
     return `<section class="sunbird-security-investigation-summary">
         <div><p class="sunbird-security-eyebrow">Correlation boundary</p><h3>${findings.length} evidence-backed finding${findings.length === 1 ? '' : 's'}</h3><p>${limited ? 'Collection is limited or incomplete. No finding does not mean no risk was present.' : 'These are correlated findings, not the raw provider ledger. Provider values stay separate from Stack CTRL’s assessment.'}</p></div>
-        <dl><div><dt>High severity alerts</dt><dd>${sunbirdSecurityEscape(data.summary?.highSeverityAlerts ?? 0)}</dd></div><div><dt>Active incidents</dt><dd>${sunbirdSecurityEscape(data.summary?.activeIncidents ?? 0)}</dd></div><div class="sunbird-security-collection-state"><dt>Collection state</dt><dd><span class="sunbird-security-status ${sunbirdSecurityStatusClass(collection)}">${sunbirdSecurityEscape(collectionText)}</span>${warnings.length ? `<small>${warnings.length} source warning${warnings.length === 1 ? '' : 's'}</small>` : ''}</dd></div></dl>
+        <dl><div><dt>High severity alerts</dt><dd>${sunbirdSecurityEscape(metrics.highSeverityAlerts)}</dd></div><div><dt>Active incidents</dt><dd>${sunbirdSecurityEscape(metrics.activeIncidents)}</dd></div><div class="sunbird-security-collection-state"><dt>Collection state</dt><dd><span class="sunbird-security-status ${sunbirdSecurityStatusClass(collection)}">${sunbirdSecurityEscape(collectionText)}</span>${warnings.length ? `<small>${warnings.length} source warning${warnings.length === 1 ? '' : 's'}</small>` : ''}</dd></div></dl>
     </section>`;
 }
 
@@ -6331,13 +6382,13 @@ function renderSunbirdSecurityInsights(model) {
     const el = document.getElementById('sunbird-security-insights');
     if (!el) return;
     const insights = [
-        { title: 'Users under attack', value: model.evidence.usersUnderAttack.length, evidence: 'usersUnderAttack', tone: model.evidence.usersUnderAttack.length ? 'bad' : 'good' },
+        { title: 'Users under attack', value: getObservedSecurityCount(model.summary.usersUnderAttack, model.dashboardCoverage?.alerts && model.dashboardCoverage?.signIns), evidence: 'usersUnderAttack', tone: model.summary.usersUnderAttack ? 'bad' : 'neutral' },
         { title: 'Threat indicators', value: model.indicatorFeedUnsupported && !model.summary.threatIndicators ? 'Not available' : model.summary.threatIndicators, evidence: 'threatIndicators', tone: model.summary.threatIndicators ? 'warn' : 'neutral' },
-        { title: 'Suspicious sign-ins', value: model.evidence.suspiciousSignIns.length, evidence: 'suspiciousSignIns', tone: model.evidence.suspiciousSignIns.length ? 'bad' : 'good' },
+        { title: 'Suspicious sign-ins', value: getObservedSecurityCount(model.summary.suspiciousSignIns ?? model.evidence.suspiciousSignIns.length, model.dashboardCoverage?.signIns), evidence: 'suspiciousSignIns', tone: model.summary.suspiciousSignIns ? 'bad' : 'neutral' },
         { title: 'Cloudflare One', value: model.evidence.cloudflareAlerts.length + model.evidence.cloudflareIncidents.length, evidence: 'cloudflareAlerts', tone: model.evidence.cloudflareIncidents.length ? 'bad' : model.evidence.cloudflareAlerts.length ? 'warn' : 'good' },
         { title: 'MITRE techniques', value: model.evidence.mitre.length, evidence: 'mitre', tone: model.evidence.mitre.length ? 'warn' : 'neutral' },
         { title: 'Attack regions', value: model.evidence.regionDistribution.length, evidence: 'regionDistribution', tone: model.evidence.regionDistribution.length ? 'warn' : 'neutral' },
-        { title: 'Open incidents', value: model.evidence.activeIncidents.length, evidence: 'activeIncidents', tone: model.evidence.activeIncidents.length ? 'bad' : 'good' },
+        { title: 'Open incidents', value: getObservedSecurityCount(model.summary.activeIncidents, model.dashboardCoverage?.incidents), evidence: 'activeIncidents', tone: model.summary.activeIncidents ? 'bad' : 'neutral' },
         { title: 'Recommendations', value: model.recommendations.length, evidence: 'recommendations', tone: model.recommendations.some(r => r.priority === 'critical') ? 'bad' : 'warn' }
     ];
     el.innerHTML = insights.map((item, index) => `
@@ -6385,22 +6436,24 @@ function renderSunbirdSecurityCharts(model) {
     if (!el) return;
     const severityCounts = countSunbirdSecurityBy(model.alerts, alert => getSunbirdSecurityProviderSeverity(alert?.severity));
     const statusCounts = countSunbirdSecurityBy(model.incidents, i => String(i.status || 'active').toLowerCase());
-    const severityValue = label => severityCounts.find(i => i.label === label)?.value || 0;
-    const statusValue = label => statusCounts.find(i => i.label === label)?.value || 0;
+    const severityValue = label => model.detailTotals?.alertSeverity?.[label] ?? (severityCounts.find(i => i.label === label)?.value || 0);
+    const statusValue = label => model.detailTotals?.incidentStatus?.[label] ?? (statusCounts.find(i => i.label === label)?.value || 0);
+    const alertTotal = model.detailTotals?.alerts ?? model.alerts.length;
+    const incidentTotal = model.detailTotals?.incidents ?? model.incidents.length;
     el.innerHTML = `
         ${renderSunbirdSecurityChartWithAction(renderSunbirdSecurityRiskTrendChart(model), 'sunbird-security-evidence-table-section', 'Review source events')}
-        ${renderSunbirdSecurityChartWithAction(renderSunbirdPieChart('Alert severity', [
+        ${model.dashboardCoverage?.alerts === false && alertTotal === 0 ? '<p>Alert severity is temporarily unavailable.</p>' : renderSunbirdSecurityChartWithAction(renderSunbirdPieChart('Alert severity', [
             { label: 'Critical', value: severityValue('critical'), tone: 'bad' },
             { label: 'High', value: severityValue('high'), tone: 'warn' },
             { label: 'Medium', value: severityValue('medium'), tone: 'neutral' },
             { label: 'Low', value: severityValue('low'), tone: 'good' },
             { label: 'Unknown / unassessed', value: severityValue('unassessed'), tone: 'neutral' }
-        ], Math.max(1, model.alerts.length), '', getSunbirdSecurityChartToneColor), 'sunbird-security-evidence-table-section', 'Review alert evidence')}
-        ${renderSunbirdSecurityChartWithAction(renderSunbirdPieChart('Incident status', [
+        ], Math.max(1, alertTotal), model.dashboardCoverage?.alerts === false ? 'Partial coverage' : '', getSunbirdSecurityChartToneColor), 'sunbird-security-evidence-table-section', 'Review alert evidence')}
+        ${model.dashboardCoverage?.incidents === false && incidentTotal === 0 ? '<p>Incident status is temporarily unavailable.</p>' : renderSunbirdSecurityChartWithAction(renderSunbirdPieChart('Incident status', [
             { label: 'Active', value: statusValue('active') + statusValue('inprogress') + statusValue('newalert'), tone: 'bad' },
             { label: 'Resolved', value: statusValue('resolved'), tone: 'good' },
-            { label: 'Other', value: Math.max(0, model.incidents.length - statusValue('resolved') - statusValue('active') - statusValue('inprogress') - statusValue('newalert')), tone: 'neutral' }
-        ], Math.max(1, model.incidents.length), '', getSunbirdSecurityChartToneColor), 'sunbird-security-evidence-table-section', 'Review incident evidence')}
+            { label: 'Other', value: Math.max(0, incidentTotal - statusValue('resolved') - statusValue('active') - statusValue('inprogress') - statusValue('newalert')), tone: 'neutral' }
+        ], Math.max(1, incidentTotal), model.dashboardCoverage?.incidents === false ? 'Partial coverage' : '', getSunbirdSecurityChartToneColor), 'sunbird-security-evidence-table-section', 'Review incident evidence')}
         ${renderSunbirdSecurityRadar(model)}
         ${renderSunbirdSecurityChartWithAction(renderSunbirdDeviceBars('Top targeted users', model.topTargetedUsers.slice(0, 5).map((u, index) => ({ label: (u.user || 'Unknown').split('@')[0], value: u.total || u.failedAttempts || 0, tone: index === 0 ? 'bad' : index === 1 ? 'warn' : 'neutral' })), Math.max(1, ...model.topTargetedUsers.map(u => u.total || u.failedAttempts || 0))), 'sunbird-security-evidence-table-section', 'Review user evidence')}
         ${renderSunbirdSecurityChartWithAction(renderSunbirdDeviceBars('MITRE ATT&CK Mapping', model.mitre.slice(0, 5).map(item => ({ label: item.technique || item.tactic, value: item.count || 0, tone: ['critical', 'high'].includes(getSunbirdSecurityProviderSeverity(item.severity)) ? 'bad' : 'warn' })), Math.max(1, ...model.mitre.map(item => item.count || 0))), 'sunbird-security-evidence-table-section', 'Review mapped events')}
@@ -6663,6 +6716,7 @@ function getSunbirdSecurityDisplayAsset(event = {}) {
 
 function getSunbirdSecurityCoverageWarnings(model = {}) {
     const refreshWarning = model.findingLoadState === 'error' ? ['Security monitoring could not refresh. Recent activity may be missing.'] : [];
+    if (model.detailPreview && Object.keys(model.detailPreview).length) refreshWarning.push('Dashboard details are shown as a preview. Review Security Activity for available original evidence.');
     if (Array.isArray(model.retrieval?.coverage)) return [...refreshWarning, ...model.retrieval.coverage.map(row => row.message).filter(Boolean)];
     const warnings = [...refreshWarning];
     const status = String(model.rawEvidence?.cloudflare?.status || '').toLowerCase();
@@ -6863,7 +6917,7 @@ function openSunbirdSecurityEvidence(evidenceKey) {
             <div class="sunbird-id-evidence-summary">
                 <span>Alerts: ${model.summary.totalAlerts || 0}</span>
                 <span>Incidents: ${model.summary.activeIncidents || 0}</span>
-                <span>Score: ${model.summary.securityScore || 0}%</span>
+                <span>Score: ${sunbirdSecurityEscape(getSecurityDashboardMetrics(model).securityScore)}</span>
             </div>
             <div class="sunbird-id-evidence-list">
                 ${rows.length ? rows.slice(0, 120).map(row => `
@@ -11037,7 +11091,7 @@ function applyMicrosoftDashboardSnapshots(snapshots) {
         }
 
         const devices = snapshots.devices;
-        const currentDevices = sunbirdDevicesDashboardData || latestDevicesCardData;
+        const currentDevices = sunbirdDevicesDashboardData?.deviceInventoryComplete ? sunbirdDevicesDashboardData : null;
         if (isNewerVerifiedMicrosoftDashboardSnapshot(devices, currentDevices,
             data => data?.complete === true && data.success === true && Array.isArray(data.devices))) {
             latestDevicesCardData = devices;
@@ -13140,17 +13194,19 @@ function augmentSunbirdSecurityDataWithCloudflare(data = {}) {
         sourceCoverage,
         activityFeed,
         recommendations,
-        sourceDistribution: null,
-        categoryDistribution: null,
-        attackTimeline: null,
-        mitre: null,
-        topTargetedUsers: null,
+        sourceDistribution: payload.detailTotals ? payload.sourceDistribution : null,
+        categoryDistribution: payload.detailTotals ? payload.categoryDistribution : null,
+        attackTimeline: payload.detailTotals ? payload.attackTimeline : null,
+        mitre: payload.detailTotals ? payload.mitre : null,
+        topTargetedUsers: payload.detailTotals ? payload.topTargetedUsers : null,
         summary: {
             ...baseSummary,
-            highSeverityAlerts: baseHigh + generatedCloudflareAlerts.filter(alert => ['critical', 'high'].includes(String(alert.severity || '').toLowerCase())).length,
-            activeIncidents: baseActive + generatedCloudflareIncidents.filter(incident => ['active', 'inprogress', 'newalert'].includes(String(incident.status || '').toLowerCase())).length,
-            totalAlerts: baseTotal + generatedCloudflareAlerts.length,
-            securityScore: Math.max(0, Math.min(100, securityScore - (polledCloudflareCategories.size ? 0 : signals.scorePenalty))),
+            ...(payload.detailTotals ? {} : {
+                highSeverityAlerts: baseHigh + generatedCloudflareAlerts.filter(alert => ['critical', 'high'].includes(String(alert.severity || '').toLowerCase())).length,
+                activeIncidents: baseActive + generatedCloudflareIncidents.filter(incident => ['active', 'inprogress', 'newalert'].includes(String(incident.status || '').toLowerCase())).length,
+                totalAlerts: baseTotal + generatedCloudflareAlerts.length,
+                securityScore: Math.max(0, Math.min(100, securityScore - (polledCloudflareCategories.size ? 0 : signals.scorePenalty)))
+            }),
             cloudflareAlerts: alerts.filter(alert => /cloudflare/i.test(String(alert.source || alert.vendor || ''))).length,
             cloudflareIncidents: incidents.filter(incident => /cloudflare/i.test(String(incident.source || incident.vendor || ''))).length,
             cloudflareIntegrated: true
@@ -18542,8 +18598,7 @@ async function renderSunbirdSecurityAlertsView(forceRefresh = false) {
         const findings = Array.isArray(data.findings) ? data.findings : [];
         const highFindings = findings.filter(finding => ['high', 'critical'].includes(String(finding?.severity || '').toLowerCase())).length;
         const incidents = (data.incidents || []).slice(0, 10);
-        const highSeverityAlerts = data.summary?.highSeverityAlerts || 0;
-        const activeIncidents = data.summary?.activeIncidents || 0;
+        const { highSeverityAlerts, activeIncidents } = getSecurityDashboardMetrics(data);
 
         const rowsHtml = incidents.length
             ? incidents.map(incident => `
@@ -18554,7 +18609,7 @@ async function renderSunbirdSecurityAlertsView(forceRefresh = false) {
                     <td>${sunbirdSecurityEscape(incident.assignedTo, 'Unassigned')}</td>
                 </tr>
             `).join('')
-            : '<tr><td colspan="4" class="sunbird-empty-row">No incidents found</td></tr>';
+            : `<tr><td colspan="4" class="sunbird-empty-row">${data.dashboardCoverage?.incidents === true ? 'No incidents found' : 'Incident data is temporarily unavailable'}</td></tr>`;
 
         if (!isSunbirdBillingViewActive('security')) return;
         
@@ -18592,11 +18647,11 @@ async function renderSunbirdSecurityAlertsView(forceRefresh = false) {
                 <div class="sunbird-mini-stats">
                     <div class="sunbird-mini-stat">
                         <span>Findings</span>
-                        <strong>${findings.length}</strong>
+                        <strong>${data.detailTotals?.findings ?? findings.length}</strong>
                     </div>
                     <div class="sunbird-mini-stat">
                         <span>High / Critical Findings</span>
-                        <strong>${highFindings}</strong>
+                        <strong>${data.detailTotals?.highFindings ?? highFindings}</strong>
                     </div>
                 </div>
 

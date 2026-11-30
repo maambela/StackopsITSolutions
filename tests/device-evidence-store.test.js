@@ -263,6 +263,21 @@ test('Device evidence storage writes one readable device row per displayed recor
     assert.equal(snapshotWrite.params[21], 1);
     assert.equal(snapshotWrite.params[22], 4);
     assert.equal(snapshotWrite.params[25], 19);
+    const sourceAudit = JSON.parse(snapshotWrite.params[33]);
+    assert.equal(sourceAudit.alerts.length, 19);
+    assert.ok(sourceAudit.alerts.every(alert => typeof alert.title === 'string' && !Object.hasOwn(alert, 'sourceMaterials')));
+    const poolForRead = { async query(sql, params) {
+        if (sql.includes('CompanyMicrosoftMapping')) return [[{ MicrosoftTenantID: 1 }], []];
+        if (sql.includes('FROM StackCTRLDeviceEvidenceSnapshots')) return [[{
+            ID: 801, IsComplete: 1, EvidenceRecordCount: 17, CollectedAt: NOW, CollectionStatus: 'complete', SourceAuditJson: sourceAudit
+        }], []];
+        assert.match(sql, /FROM StackCTRLDeviceEvidence/);
+        assert.deepEqual(params, [801, 1]);
+        return [deviceWrites.map(write => ({ ProcessedEvidenceJson: write.params[12] })), []];
+    } };
+    const saved = await devicesAdapter({ pool: poolForRead, companyId: 1, capability: { profileKey: 'sunbird', isExpected: true, isEnabled: true, refreshMode: 'stored_only' } });
+    assert.equal(saved.evidence.find(item => item.evidenceType === 'devices')?.data.length, 17);
+    assert.deepEqual(saved.evidence.find(item => item.evidenceType === 'deviceAlerts')?.data, sourceAudit.alerts);
     assert.equal(deviceWrites[0].params[4], 'Compliant Active 1');
     assert.equal(deviceWrites[0].params[6], 'compliant');
     assert.equal(deviceWrites[0].params[7], 1);

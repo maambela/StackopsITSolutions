@@ -1,8 +1,7 @@
 const { createRawEvidenceJournal } = require('./services/intelligence/raw-evidence-journal');
 const { SECURITY_ALERT_STORAGE_ENABLED } = require('./services/intelligence/security-storage-policy');
-const { canViewSecurityDiagnostics, securityCoverage, presentSecurityPayload, serializeSecurityDashboardResponse, presentSecurityEvent, SECURITY_EVIDENCE_PREVIEW_MAX_RECORDS } = require('./services/intelligence/raw-evidence-delivery');
+const { canViewSecurityDiagnostics, securityCoverage, serializeSecurityDashboardResponse, presentSecurityEvent, SECURITY_EVIDENCE_PREVIEW_MAX_RECORDS } = require('./services/intelligence/raw-evidence-delivery');
 const { createRawEvidencePoller } = require('./services/intelligence/raw-evidence-poller');
-const { presentRawEvidence } = require('./services/intelligence/raw-evidence-interpretation');
 const { parseCloudflareLogpushPayload } = require('./services/intelligence/cloudflare-logpush');
 const { rawSecurityRecord, summarizeRawSecurityRecords } = require('./services/intelligence/raw-security-records');
 const { microsoftSourceReason } = require('./services/intelligence/microsoft-source-availability');
@@ -12627,6 +12626,8 @@ async function readSavedDeviceDashboard(companyId) {
     });
     const deviceRows = devices.evidence?.find(item => item.evidenceType === 'devices')?.data;
     if (devices.sourceLineage?.isComplete === true && Array.isArray(deviceRows)) {
+        const alerts = devices.evidence.find(item => item.evidenceType === 'deviceAlerts')?.data;
+        const policies = devices.evidence.find(item => item.evidenceType === 'devicePolicies')?.data;
         return {
             success: true,
             source: 'db',
@@ -12634,6 +12635,12 @@ async function readSavedDeviceDashboard(companyId) {
             summary: devices.metrics,
             metrics: devices.metrics,
             devices: deviceRows,
+            alerts: alerts || [],
+            policies: policies || [],
+            deviceEvidenceAvailable: {
+                alerts: Array.isArray(alerts) && !devices.warnings?.some(warning => /^device_security_alerts_/.test(warning)),
+                policies: Array.isArray(policies)
+            },
             deviceInventoryComplete: true,
             warnings: devices.warnings || []
         };
@@ -14405,13 +14412,13 @@ async function fetchSecurityAlerts(token, { withCoverage = false } = {}) {
  */
 app.get('/api/microsoft-devices', authenticateToken, async (req, res) => {
     try {
-        const tenant = getTenantByEmail(req.user.email);
+        const tenant = await getAccessContextByUser(req.user);
         if (!tenant?.companyId) return res.sendStatus(403);
         await assertSharedGraphTenantForCompany(tenant.companyId);
         const saved = await readSavedDeviceDashboard(Number(tenant.companyId));
         if (!saved) return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         res.set('Cache-Control', 'no-store');
-        return res.json({ ...saved, tenant: tenant.clientId });
+        return res.json({ ...saved, tenant: tenant.accessType });
     } catch (error) {
         console.warn('[Devices Dashboard] Saved data unavailable:', error.message);
         return res.status(error.statusCode || 503).json({ success: false, message: 'Temporarily unavailable' });
@@ -15242,7 +15249,7 @@ function buildCloudflarePollingSecurityAlerts(summary = {}) {
     }));
 }
 
-function runSecurityGraphSource(token, authFailure, collect, empty) {
+async function runSecurityGraphSource(token, authFailure, collect, empty) {
     if (token) return collect(token);
     return {
         ...empty, ok: false, unavailable: true, httpStatus: null, recordsFetched: 0, attempts: 0,
@@ -15269,7 +15276,8 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
     const collection = options.collection || rawEvidenceJournal?.collection(companyId, {
         onEvent: options.onEvent,
         range: options.range,
-        bypassGraphCache: Boolean(options.bypassGraphCache)
+        bypassGraphCache: Boolean(options.bypassGraphCache),
+        dashboardSnapshot: options.rawPreviewOnly ? readBoundedResponseText : null
     });
     const collectionOptions = { collection, range: options.range };
     const allMetrics = {
@@ -15284,7 +15292,7 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
 
     const stages = [{ stage: 'security_alerts:start', status: 'complete', at: new Date().toISOString() }];
 
-    const cloudflarePending = getCompanyScopedCloudflareSecuritySummary(companyId, collectionOptions);
+    const cloudflarePending = Promise.resolve().then(() => getCompanyScopedCloudflareSecuritySummary(companyId, collectionOptions));
     // Attach a handler immediately while Graph authentication is still pending.
     cloudflarePending.catch(() => {});
     let token;
@@ -15976,7 +15984,7 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
         return audit.completed ? 'complete' : audit.partial ? 'partial' : 'unavailable';
     };
     const payload = {
-        success: hasPrimaryEvidence || rawRecords.length > 0 || [alertsResult, incidentsResult, signInsResult, cloudflareResult].some(result => result.ok),
+        success: options.rawPreviewOnly || hasPrimaryEvidence || rawRecords.length > 0 || [alertsResult, incidentsResult, signInsResult, cloudflareResult].some(result => result.ok),
         fetchedAt: new Date().toISOString(),
         collectionStartedAt: collectionStartedAt.toISOString(),
         dashboardCoverage,
@@ -16160,6 +16168,9 @@ async function fetchSecurityEventsPayloadFromApi(options = {}) {
     if (options.skipFindingAiAssessment && options.skipWhatsAppAuto) {
         const scope = String(options.companyId) + ':' + (options.rawPreviewOnly ? 'preview:' : 'full:') + (options.range?.explicit ? JSON.stringify(options.range) : 'live');
         if (activeRawSecurityCollections.has(scope)) return activeRawSecurityCollections.get(scope);
+        if (options.rawPreviewOnly && [...activeRawSecurityCollections.keys()].filter(key => /^\d+:preview:/.test(key)).length >= 2) {
+            throw Object.assign(new Error('Security monitoring is already refreshing. Try again shortly.'), { code: 'SECURITY_DASHBOARD_BUSY' });
+        }
         const pending = buildSecurityEventsPayloadFromApi(options).finally(() => activeRawSecurityCollections.delete(scope));
         activeRawSecurityCollections.set(scope, pending);
         return pending;
@@ -16291,9 +16302,9 @@ app.get('/api/db/security-events', authenticateToken, async (req, res) => {
         await assertSharedGraphTenantForCompany(context.companyId);
         if (!SECURITY_ALERT_STORAGE_ENABLED) {
             const payload = await fetchSecurityEventsPayloadFromApi({ companyId: Number(context.companyId), tenantKey: context.tenantId || context.accessType,
-                skipFindingAiAssessment: true, skipWhatsAppAuto: true });
+                rawPreviewOnly: true, skipFindingAiAssessment: true, skipWhatsAppAuto: true });
             res.set('Cache-Control', 'no-store');
-            return res.json({ ...rawEvidenceClientPayload(payload), source: 'api', storageMode: 'memory_only' });
+            return res.type('application/json').send(serializeSecurityDashboardResponse({ ...payload, storageMode: 'memory_only' }));
         }
 
         const [rows] = await pool.query(
@@ -16309,7 +16320,9 @@ app.get('/api/db/security-events', authenticateToken, async (req, res) => {
                         await mergeStoredRealtimeSecurityAlerts(context.companyId, payload)
                     );
                     if (mergedPayload.success) {
-                        return res.json({ ...rawEvidenceClientPayload(mergedPayload, canViewSecurityDiagnostics(req.user)), source: 'db', fetchedAt: mergedPayload.fetchedAt || rows[0].LastUpdated });
+                        return res.type('application/json').send(serializeSecurityDashboardResponse(
+                            { ...mergedPayload, fetchedAt: mergedPayload.fetchedAt || rows[0].LastUpdated },
+                            { source: 'db', diagnostics: canViewSecurityDiagnostics(req.user) }));
                     }
                 }
             } catch (_) {}
@@ -16327,8 +16340,10 @@ app.get('/api/db/security-events', authenticateToken, async (req, res) => {
         const mergedApi = sanitizeCachedSecurityIndicators(
             await mergeStoredRealtimeSecurityAlerts(context.companyId, api)
         );
-        return res.json({ ...rawEvidenceClientPayload(mergedApi, canViewSecurityDiagnostics(req.user)), source: 'api-fallback' });
+        return res.type('application/json').send(serializeSecurityDashboardResponse(mergedApi,
+            { source: 'api-fallback', diagnostics: canViewSecurityDiagnostics(req.user) }));
     } catch (error) {
+        if (error.code === 'SECURITY_DASHBOARD_BUSY') return res.status(503).json({ success: false, error: error.code, message: error.message });
         return res.status(500).json({ success: false, message: error.message });
     }
 });
@@ -16344,7 +16359,7 @@ function securityEvidenceRange(query = {}) {
     return { since: since.toISOString(), until: until.toISOString(), explicit: Boolean(query.since || query.until) };
 }
 function rawEvidenceClientPayload(payload, diagnostics = false) {
-    return presentSecurityPayload(payload, diagnostics);
+    return JSON.parse(serializeSecurityDashboardResponse(payload, { diagnostics }));
 }
 function rawEvidenceClientEvent(event, diagnostics = false, companyId) {
     return presentSecurityEvent(event, diagnostics, rawEvidenceJournal.sources(companyId));
@@ -16366,7 +16381,11 @@ app.get('/api/security-events/live', authenticateToken, (req, res) => {
     res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
     const diagnostics = canViewSecurityDiagnostics(req.user);
-    const send = event => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(rawEvidenceClientEvent(event, diagnostics, tenant.companyId)) + '\n'); };
+    const send = event => {
+        if (res.destroyed || res.writableEnded) return;
+        if (res.writableLength > 4 * 1024 * 1024) return res.destroy();
+        res.write(JSON.stringify(rawEvidenceClientEvent(event, diagnostics, tenant.companyId)) + '\n');
+    };
     send({ type: 'start', companyId: tenant.companyId, canViewDiagnostics: diagnostics });
     const unsubscribe = rawEvidenceJournal.subscribe(tenant.companyId, send);
     const heartbeat = setInterval(() => send({ type: 'heartbeat' }), 15000);
@@ -16379,9 +16398,9 @@ for (const kind of ['history', 'health']) app.get('/api/security-events/' + kind
     try {
         const range = securityEvidenceRange(req.query);
         const data = kind === 'health' ? await rawEvidenceJournal.health(tenant.companyId)
-            : await rawEvidenceJournal.history(tenant.companyId, { after: String(req.query.after || ''), since: range.since, until: range.until });
+            : await rawEvidenceJournal.history(tenant.companyId, { after: String(req.query.after || ''), since: range.since, until: range.until, preview: true });
         if (kind === 'health' && !canViewSecurityDiagnostics(req.user)) return res.json({ success: true, canViewDiagnostics: false, coverage: securityCoverage(data.sources) });
-        res.json({ success: true, ...data, ...(kind === 'health' ? { coverage: securityCoverage(data.sources) } : {}), canViewDiagnostics: canViewSecurityDiagnostics(req.user), ...(data.records ? { records: data.records.map(presentRawEvidence) } : {}) });
+        res.json({ success: true, ...data, ...(kind === 'health' ? { coverage: securityCoverage(data.sources) } : {}), canViewDiagnostics: canViewSecurityDiagnostics(req.user) });
     } catch (error) { res.status(503).json({ success: false, message: canViewSecurityDiagnostics(req.user) ? error.message : 'Security monitoring could not refresh. Recent activity may be missing.' }); }
 });
 app.get('/api/security-events', authenticateToken, async (req, res) => {
@@ -16389,13 +16408,17 @@ app.get('/api/security-events', authenticateToken, async (req, res) => {
     let streamCompanyId;
     const diagnostics = canViewSecurityDiagnostics(req.user);
     const streaming = req.query.stream === '1';
-    const send = event => { if (streaming && !res.destroyed && !res.writableEnded) res.write(JSON.stringify(rawEvidenceClientEvent(event, diagnostics, streamCompanyId)) + '\n'); };
+    const send = event => {
+        if (!streaming || res.destroyed || res.writableEnded) return;
+        if (res.writableLength > 4 * 1024 * 1024) return res.destroy();
+        res.write(JSON.stringify(rawEvidenceClientEvent(event, diagnostics, streamCompanyId)) + '\n');
+    };
     try {
         const userEmail = req.user.email;
         console.log(`[Security Events] Fetching dashboard data for: ${userEmail}`);
 
         const tenant = getTenantByEmail(userEmail);
-        if (!tenant || tenant.clientId !== 'sunbird') {
+        if (!tenant?.companyId || tenant.clientId !== 'sunbird') {
             console.warn(`[Security Events] Access denied for ${userEmail}`);
             return res.status(403).json({ 
                 error: 'Access denied',
@@ -16455,7 +16478,7 @@ app.get('/api/security-events', authenticateToken, async (req, res) => {
         console.error('[Security Events] ❌ Error:', error.message);
         
         if (streaming && res.headersSent) { send({ type: 'error', message: error.message }); res.end(); return; }
-        if (error.code === 'SECURITY_DASHBOARD_RESPONSE_TOO_LARGE') {
+        if (error.code === 'SECURITY_DASHBOARD_RESPONSE_TOO_LARGE' || error.code === 'SECURITY_DASHBOARD_BUSY') {
             return res.status(503).json({ success: false, error: error.code, message: error.message, historyEndpoint: error.historyEndpoint });
         }
         res.status(500).json({ 
@@ -17425,7 +17448,10 @@ async function performDeviceEvidenceCollection(companyId, collectionTrigger) {
         });
         const [devices, policies, alerts] = await Promise.all([
             fetchMicrosoftDevices(token),
-            fetchCompliancePolicies(token),
+            fetchCompliancePolicies(token).catch(error => {
+                console.warn('[Device Evidence] Compliance policies unavailable; continuing device refresh:', error.message);
+                return null;
+            }),
             alertsPromise
         ]);
         const payload = buildDeviceDashboardPayload({
@@ -17437,7 +17463,8 @@ async function performDeviceEvidenceCollection(companyId, collectionTrigger) {
         return deviceEvidenceService.persistProcessedEvidence({
             companyId,
             tenantKey: 'sunbird',
-            payload: { ...payload, collectionStartedAt: collectionStartedAt.toISOString() },
+            payload: { ...payload, ...(policies === null ? { policies: null, warnings: [...payload.warnings, 'device_compliance_policies_unavailable'] } : {}),
+                collectionStartedAt: collectionStartedAt.toISOString() },
             collectionTrigger,
             sourceEndpoint
         });

@@ -574,8 +574,8 @@ const definitions = {
                 const deviceRows = await queryRows(
                     pool,
                     `SELECT * FROM StackCTRLDeviceEvidence
-                     WHERE SnapshotID = ? ORDER BY ID`,
-                    [snapshot.ID]
+                     WHERE SnapshotID = ? AND CompanyID = ? ORDER BY ID`,
+                    [snapshot.ID, companyId]
                 );
                 if (deviceRows.length !== Number(snapshot.EvidenceRecordCount)) {
                     return {
@@ -630,7 +630,11 @@ const definitions = {
                         evidenceRecordCount: Number(snapshot.EvidenceRecordCount),
                         omittedRecordCount: Number(snapshot.OmittedRecordCount)
                     },
-                    evidence: [{ evidenceType: 'devices', data: devices }],
+                    evidence: [
+                        { evidenceType: 'devices', data: devices },
+                        ...(Array.isArray(sourceAudit?.alerts) ? [{ evidenceType: 'deviceAlerts', data: sourceAudit.alerts }] : []),
+                        ...(Array.isArray(sourceAudit?.policies) ? [{ evidenceType: 'devicePolicies', data: sourceAudit.policies }] : [])
+                    ],
                     warnings: [...new Set(warnings)],
                     rawReference: { table: this.table, recordId: snapshot.ID }
                 };

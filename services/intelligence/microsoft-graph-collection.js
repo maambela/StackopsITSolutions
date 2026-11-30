@@ -54,6 +54,7 @@ async function fetchGraphCollectionWithRetry({
     token,
     fetchImpl = globalThis.fetch,
     readJson = response => response.json(),
+    readError = response => response.text(),
     timeoutMs = 60000,
     attemptTimeoutMs = timeoutMs,
     maxAttempts = 3,
@@ -121,7 +122,7 @@ async function fetchGraphCollectionWithRetry({
                     response.body?.cancel().catch(() => {});
                     return { response, payload: '' };
                 }
-                const payload = response.ok ? await readJson(response) : await response.text().catch(() => '');
+                const payload = response.ok ? await readJson(response) : await readError(response).catch(() => '');
                 return { response, payload };
             }, { preferDispatch });
 

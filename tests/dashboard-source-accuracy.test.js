@@ -130,6 +130,23 @@ test('direct Microsoft dashboards read saved evidence, and browser fallback read
     }
 });
 
+test('Device Protection reads the authenticated company inventory using the same access mapping as its metrics', async () => {
+    let handler;
+    vm.runInNewContext(section(server, "app.get('/api/microsoft-devices',", '\n});') + '\n});', {
+        app: { get(_path, _auth, route) { handler = route; } },
+        authenticateToken() {},
+        getAccessContextByUser: async user => user.authorized ? { companyId: 7, accessType: 'sunbird' } : null,
+        assertSharedGraphTenantForCompany: async id => assert.equal(id, 7),
+        readSavedDeviceDashboard: async id => { assert.equal(id, 7); return { success: true, devices: [{ deviceName: 'Managed laptop' }] }; }
+    });
+    let data;
+    const response = { set() {}, json(value) { data = value; }, sendStatus(code) { return code; } };
+    await handler({ user: { authorized: true, companyId: 9 } }, response);
+    assert.equal(data.devices[0].deviceName, 'Managed laptop');
+    assert.equal(data.tenant, 'sunbird');
+    assert.equal(await handler({ user: { authorized: false, companyId: 9 } }, response), 403);
+});
+
 test('dashboard snapshots reject an older collection and a previous signed-in session', () => {
     const storage = new Map([['userEmail', 'first@example.test'], ['loginTime', '100']]);
     const api = vm.runInNewContext(section(client, 'function microsoftDashboardSession()', 'function hasRealProjectMetrics(') +

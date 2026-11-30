@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto');
 const { rawSecurityRecord } = require('./raw-security-records');
+const { securityEvidencePage } = require('./raw-evidence-delivery');
 const { fetchGraphCollectionPagesWithRetry } = require('./microsoft-graph-collection');
 const { graphCoordinator } = require('./microsoft-graph-coordinator');
 const { SECURITY_ALERT_STORAGE_ENABLED } = require('./security-storage-policy');
@@ -164,7 +165,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
         queues.set(companyId, handled);
         return task;
     }
-    function collection(companyId, { onEvent = () => {}, range = {}, bypassGraphCache = false } = {}) {
+    function collection(companyId, { onEvent = () => {}, range = {}, bypassGraphCache = false, dashboardSnapshot = null } = {}) {
         if (!Number.isInteger(companyId) || companyId <= 0) throw new Error('A valid company is required');
         // Start hydration without delaying the first provider request.
         hydrate(companyId);
@@ -177,8 +178,14 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             const state = { ...prior, provider, endpoint, recordType, requestedRange: progress.status === 'receiving' ? prior.requestedRange || range : range, lastAttemptAt: at,
                 ...progress, storageStatus: persistenceEnabled ? 'pending' : 'memory_only', recordsRetrieved: (progress.recordsRetrieved ?? prior.recordsRetrieved ?? 0),
                 lastSuccessAt: progress.complete ? at : prior.lastSuccessAt || null };
+            if (dashboardSnapshot && provider === 'Microsoft Graph') {
+                // A bounded dashboard observation must not move the independent poller's checkpoint.
+                for (const field of ['requestedRange', 'continuation', 'headIds', 'completeThrough', 'lastReconciledAt']) state[field] = prior[field];
+            }
             states.set(sourceKey, state);
-            emit({ type: 'records', records, source: publicState(state) });
+            for (let offset = 0; offset < Math.max(1, records.length); offset += 16) {
+                emit({ type: 'records', records: records.slice(offset, offset + 16), source: publicState(state) });
+            }
             queue(companyId, records, state).then(() => {
                 if (states.get(sourceKey) === state) { state.storageStatus = !persistenceEnabled ? 'memory_only' : storageFailures.has(sourceKey) ? 'partial' : 'stored'; if (!storageFailures.has(sourceKey)) delete state.storageError; }
                 emit({ type: 'health', source: publicState(state) });
@@ -191,7 +198,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
                     requestsDispatched: 0, httpStatus: 401, errorCode: 'GRAPH_TOKEN_REJECTED',
                     warnings: ['Microsoft Graph authentication was rejected.'] });
             }
-            const scope = companyId + ':' + new URL(options.url).pathname + ':' +
+            const scope = companyId + ':' + (dashboardSnapshot ? 'dashboard:' : '') + new URL(options.url).pathname + ':' +
                 (range.explicit ? JSON.stringify(range) : 'live') + ':' + hash(options.token || '');
             const endpoint = new URL(options.url).pathname;
             if (activeGraph.has(scope)) return activeGraph.get(scope);
@@ -223,11 +230,19 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             const timeoutMs = Math.min(300000, Math.max(1000, Number(options.timeoutMs) || 60000));
             const collectionDeadline = monotonicNow() + timeoutMs;
             options = { ...options, now: monotonicNow, collectionDeadline };
+            if (dashboardSnapshot) {
+                let remainingBytes = 8 * 1024 * 1024;
+                options = { ...options, maxPages: 19, readJson: async response => {
+                    const text = await dashboardSnapshot(response, Math.min(4 * 1024 * 1024, remainingBytes), 'Security source page');
+                    remainingBytes -= Buffer.byteLength(text);
+                    return JSON.parse(text);
+                }, readError: response => dashboardSnapshot(response, 8192, 'Security source error') };
+            }
             const requestedUrl = new URL(options.url);
             const endpoint = requestedUrl.pathname;
             const previousState = states.get(key(companyId, 'Microsoft Graph', endpoint));
             const reconcile = !previousState?.lastReconciledAt || now().getTime() - Date.parse(previousState.lastReconciledAt) >= 3600000;
-            const incremental = !range.explicit && !previousState?.requestedRange?.explicit && !reconcile && previousState?.completeThrough && ['stored', 'memory_only'].includes(previousState.storageStatus);
+            const incremental = !dashboardSnapshot && !range.explicit && !previousState?.requestedRange?.explicit && !reconcile && previousState?.completeThrough && ['stored', 'memory_only'].includes(previousState.storageStatus);
             const filterSince = incremental ? new Date(Math.max(Date.parse(range.since), Date.parse(previousState.completeThrough) - 300000)).toISOString() : range.since;
             if (range.since && ['/v1.0/security/alerts_v2', '/v1.0/security/incidents'].includes(endpoint)) {
                 const field = range.explicit ? 'createdDateTime' : 'lastUpdateDateTime';
@@ -253,7 +268,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             } catch (error) { head = { ok: false, value: [], warnings: [error.message], errorCode: 'GRAPH_COLLECTION_FAILED' }; }
             // Hydration ran concurrently with the first API page; it never gates the first evidence.
             const prior = priorAtStart || restored.get(sourceKey);
-            const savedNextLink = prior?.continuation && (range.explicit ? JSON.stringify(prior.requestedRange) === JSON.stringify(range) : !prior.requestedRange?.explicit) ? prior.continuation : null;
+            const savedNextLink = !dashboardSnapshot && prior?.continuation && (range.explicit ? JSON.stringify(prior.requestedRange) === JSON.stringify(range) : !prior.requestedRange?.explicit) ? prior.continuation : null;
             const parsedResume = typeof savedNextLink === 'string' ? URL.parse(savedNextLink) : null;
             const headUrl = new URL(options.url);
             if (savedNextLink && parsedResume?.origin !== headUrl.origin) throw new Error('Invalid saved Graph continuation');
@@ -312,7 +327,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
         const sources = healthMemory(companyId);
         return { sources, stored: counts };
     }
-    async function history(companyId, { after = '', since = null, until = null, pageSize = 500 } = {}) {
+    async function history(companyId, { after = '', since = null, until = null, pageSize = 500, preview = false } = {}) {
         if (!persistenceEnabled) {
             const limit = Math.min(1000, Math.max(1, Number(pageSize) || 500));
             const available = [...recent.values()].map(entry => entry.record).filter(record => {
@@ -322,13 +337,16 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
                     (!since || time >= Date.parse(since)) && (!until || time <= Date.parse(until));
             }).sort((a, b) => a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0);
             const records = available.slice(0, limit);
-            return { records, next: available.length > limit ? records[records.length - 1].uid : null, storageMode: 'memory_only' };
+            const next = available.length > limit ? records[records.length - 1].uid : null;
+            return { ...(preview ? securityEvidencePage(records, next, record => record.uid) : { records, next }), storageMode: 'memory_only' };
         }
         const [rows] = await pool.query(
             `SELECT RecordKey, RecordJson FROM StackCTRLRawSecurityRecords WHERE CompanyID = ? AND RecordKey > ?
              AND (? IS NULL OR COALESCE(EventTime, LastRetrievedAt) >= ?) AND (? IS NULL OR COALESCE(EventTime, LastRetrievedAt) <= ?) ORDER BY RecordKey LIMIT ?`,
             [companyId, after, since, since, until, until, Math.min(1000, Math.max(1, Number(pageSize) || 500))]);
-        return { records: rows.map(row => parse(row.RecordJson)), next: rows.length ? rows[rows.length - 1].RecordKey : null };
+        const records = rows.map(row => parse(row.RecordJson));
+        const next = rows.length ? rows[rows.length - 1].RecordKey : null;
+        return preview ? securityEvidencePage(records, next, record => hash(record.uid)) : { records, next };
     }
     async function record(companyId, uid) {
         if (!Number.isInteger(companyId) || companyId <= 0 || typeof uid !== 'string' || !uid.startsWith(companyId + ':')) return null;

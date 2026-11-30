@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
-const { serializeSecurityDashboardResponse } = require('../services/intelligence/raw-evidence-delivery');
+const { serializeSecurityDashboardResponse, securityEvidencePage } = require('../services/intelligence/raw-evidence-delivery');
 
 const server = fs.readFileSync(require.resolve('../server'), 'utf8');
 const routeStart = server.indexOf("app.get('/api/security-events', authenticateToken");
@@ -99,14 +99,86 @@ test('preview preparation interprets a bounded sample while counting all dedupli
     assert.deepEqual(preview.records.map(record => record.title), ['updated']);
 });
 
-test('small Security payloads keep their preview and oversized summaries fail explicitly', () => {
+test('small Security payloads keep their preview and oversized details do not block the summary', () => {
     const body = JSON.parse(serializeSecurityDashboardResponse({
         rawRecords: [{ uid: '7:1', presentation: { title: 'Preview' } }]
     }));
     assert.equal(body.evidencePreview.truncated, false);
     assert.equal(body.evidencePreview.shown, 1);
-    assert.throws(() => serializeSecurityDashboardResponse({ summary: { detail: 'x'.repeat(24 * 1024 * 1024) } }), {
-        code: 'SECURITY_DASHBOARD_RESPONSE_TOO_LARGE',
-        historyEndpoint: '/api/security-events/history'
+    const description = '\u0000'.repeat(16384);
+    const alerts = Array.from({ length: 480 }, (_, i) => ({ id: i, severity: 'high', description, rawPayload: { private: 'original only' } }));
+    assert.ok(Buffer.byteLength(JSON.stringify(alerts)) > 32 * 1024 * 1024);
+    const result = serializeSecurityDashboardResponse({ alerts, summary: { totalAlerts: 480, highSeverityAlerts: 480 } });
+    assert.ok(Buffer.byteLength(result) < 300 * 1024);
+    const dashboard = JSON.parse(result);
+    assert.deepEqual(dashboard.summary, { totalAlerts: 480, highSeverityAlerts: 480 });
+    assert.equal(dashboard.detailTotals.alertSeverity.high, 480);
+    assert.deepEqual(dashboard.detailPreview.alerts, { total: 480, shown: dashboard.alerts.length });
+    assert.ok(dashboard.alerts.length > 0 && dashboard.alerts.length < 480);
+    assert.equal(dashboard.alerts[0].id, 0);
+    assert.doesNotMatch(result, /original only/);
+    assert.equal(alerts[0].description, description);
+});
+
+test('unavailable sources cannot produce verified zeroes while complete and partial evidence survives', () => {
+    const result = JSON.parse(serializeSecurityDashboardResponse({
+        success: true,
+        dashboardCoverage: { alerts: false, incidents: true, signIns: false },
+        summary: { totalAlerts: 2, highSeverityAlerts: 0, activeIncidents: 0, suspiciousSignIns: 0, securityScore: 98 },
+        signIns: { all: 0, suspicious: [] },
+        collection: { sources: { alerts: { status: 'partial' }, incidents: { status: 'complete' }, signIns: { status: 'unavailable' } } }
+    }));
+    assert.equal(result.success, true);
+    assert.equal(result.retrieval.coverage[0].status, 'partial');
+    assert.equal(result.signIns.all, null);
+    assert.deepEqual(result.summary, {
+        totalAlerts: 2, highSeverityAlerts: null, activeIncidents: 0, suspiciousSignIns: null, securityScore: null
     });
+});
+
+test('history byte limits keep the cursor at the last delivered record', () => {
+    const presentation = { description: '\u0000'.repeat(5000) };
+    const records = Array.from({ length: 200 }, (_, i) => ({ uid: '7:' + i, presentation, rawPayload: { original: true } }));
+    let after = '';
+    const recovered = [];
+    do {
+        const start = records.findIndex(row => row.uid === after) + 1;
+        const page = securityEvidencePage(records.slice(start), null, row => row.uid);
+        assert.ok(Buffer.byteLength(JSON.stringify(page)) < 2 * 1024 * 1024 + 512);
+        assert.ok(page.records.every(row => row.detailTruncated && !Object.hasOwn(row, 'rawPayload')));
+        recovered.push(...page.records.map(row => row.uid));
+        after = page.next;
+    } while (after);
+    assert.deepEqual(recovered, records.map(row => row.uid));
+});
+
+test('bounded dashboard Graph fetches flag partial pagination without reusing an incremental window', async () => {
+    const { createRawEvidenceJournal } = require('../services/intelligence/raw-evidence-journal');
+    const journal = createRawEvidenceJournal({});
+    const calls = [];
+    const baseUrl = 'https://graph.microsoft.com/v1.0/security/alerts_v2';
+    const range = { since: '2026-11-01T00:00:00.000Z', until: '2026-11-23T00:00:00.000Z' };
+    const responseForPage = (page, next) => new Response(JSON.stringify({ value: [{ id: String(page) }],
+        ...(next ? { '@odata.nextLink': `${baseUrl}?page=${page + 1}` } : {}) }));
+    const setup = journal.collection(7, { range });
+    await setup.graph({ url: baseUrl, token: 'dashboard-fixture', fetchImpl: async () => responseForPage(1, false) });
+    await journal.flush(7);
+    const dashboard = journal.collection(7, { range, dashboardSnapshot: async (response, limit) => {
+        assert.ok(limit <= 4 * 1024 * 1024);
+        return response.text();
+    } });
+    const result = await dashboard.graph({ url: baseUrl, token: 'dashboard-fixture', fetchImpl: async url => {
+        const parsed = new URL(url);
+        calls.push(parsed);
+        return responseForPage(Number(parsed.searchParams.get('page') || 1), true);
+    } });
+    assert.match(calls[0].searchParams.get('$filter'), /ge 2026-11-01T00:00:00.000Z/);
+    assert.equal(calls.length, 20);
+    assert.equal(result.value.length, 20);
+    assert.equal(result.hasMore, true);
+    assert.equal(result.pageLimitReached, true);
+    assert.match(result.warnings.join(' '), /additional pages/i);
+    assert.equal(journal.sources(7).find(source => source.endpoint === new URL(baseUrl).pathname).status, 'partial');
+    assert.equal(setup.getState('Microsoft Graph', new URL(baseUrl).pathname).continuation, null);
+    assert.equal((await journal.history(8)).records.length, 0);
 });

@@ -124,3 +124,50 @@ test('Intune card accepts a verified zero from dashboard details and rejects an 
     assert.equal(project.cardMetrics[2].value, ': Temporarily unavailable');
     assert.equal(project.lastUpdate, '2026-11-23T12:20:00Z');
 });
+
+test('Device Protection loads saved rows ahead of newer metrics and shares overlapping refreshes', async () => {
+    const calls = [];
+    let finish;
+    let displayed;
+    const load = vm.runInNewContext([
+        section(client, 'let sunbirdDevicesRequest;', 'function buildSunbirdDevicesModel'),
+        section(client, 'function microsoftDashboardSourceTime', 'function writeMicrosoftDashboardCache'),
+        'loadSunbirdDevicesDashboardData;'
+    ].join('\n'), {
+        localStorage: { getItem: () => 'token' },
+        microsoftDashboardRefreshScopeKey: () => 'tenant-session',
+        sunbirdDevicesDashboardData: { metrics: { TotalDevices: 1, LastUpdated: '2026-11-23T12:30:00Z' } },
+        normalizeSunbirdDevicesData: data => data,
+        saveSunbirdDevicesSnapshot: data => { displayed = data; },
+        renderSunbirdDevicesDashboard() {},
+        updateDevicesProjectCard() {},
+        mockProjects: [],
+        fetch: url => { calls.push(url); return new Promise(resolve => { finish = resolve; }); }
+    });
+    const first = load();
+    assert.equal(load(), first);
+    assert.deepEqual(calls, ['/api/microsoft-devices']);
+    finish({ ok: true, json: async () => ({ success: true, fetchedAt: '2026-11-23T12:20:00Z', devices: [{ id: '1', deviceName: 'Managed laptop' }] }) });
+    await first;
+    assert.deepEqual(calls, ['/api/microsoft-devices']);
+    assert.equal(displayed.deviceInventoryComplete, true);
+    assert.equal(displayed.devices[0].deviceName, 'Managed laptop');
+});
+
+test('opening Device Evidence in the table clears filters unrelated to that evidence', () => {
+    const fields = new Map(['search', 'risk-filter', 'compliance-filter', 'encryption-filter', 'sort'].map(key => [
+        'sunbird-devices-' + key, { value: 'old' }
+    ]));
+    const open = vm.runInNewContext(section(client, 'function applySunbirdDeviceTableFilter', 'function openSunbirdDeviceEvidence') +
+        '\n(filter) => { applySunbirdDeviceTableFilter(filter); return { ...sunbirdDevicesTableState }; };', {
+        sunbirdDevicesTableState: { search: 'obsolete', compliance: 'compliant' },
+        document: { getElementById: id => fields.get(id), querySelector: () => null },
+        renderSunbirdDevicesTable() {}
+    });
+    const state = open({ risk: 'high' });
+    assert.equal(state.search, '');
+    assert.equal(state.risk, 'high');
+    assert.equal(state.compliance, 'all');
+    assert.equal(fields.get('sunbird-devices-search').value, '');
+    assert.equal(fields.get('sunbird-devices-risk-filter').value, 'high');
+});

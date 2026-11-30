@@ -10,7 +10,7 @@ const record = rawSecurityRecord(raw, { companyId: 7, provider: 'Microsoft Graph
 
 test('one failed Graph authentication skips all dependent Security sources and a later bearer recovers', async () => {
     const server = fs.readFileSync(require.resolve('../server'), 'utf8');
-    const start = server.indexOf('function runSecurityGraphSource');
+    const start = server.indexOf('async function runSecurityGraphSource');
     const end = server.indexOf('async function buildSecurityEventsPayloadFromApi', start);
     const run = vm.runInNewContext(server.slice(start, end) + '\nrunSecurityGraphSource;');
     const failure = { code: 'GRAPH_TOKEN_TIMEOUT', message: 'Microsoft Graph token request timed out after 12000ms' };
@@ -24,6 +24,11 @@ test('one failed Graph authentication skips all dependent Security sources and a
         source.errorCode === failure.code && source.errorDetail === failure.message));
     await Promise.all(sources.map(source => run('recovered', null, collect, { [source]: [] })));
     assert.equal(dispatches, sources.length);
+    const settled = await Promise.allSettled([
+        run('recovered', null, () => { throw new Error('source failed'); }),
+        run('recovered', null, collect)
+    ]);
+    assert.deepEqual(settled.map(item => item.status), ['rejected', 'fulfilled']);
 });
 
 test('directory audit failures limit Microsoft coverage without leaking Graph diagnostics', () => {
