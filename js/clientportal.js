@@ -7391,56 +7391,109 @@ function normalizeSunbirdBackupData(data = {}) {
     const summary = payload.summary || {};
     const storage = payload.storage || {};
     const byService = storage.byService || {};
+    const reportAvailability = payload.sourceAudit?.reports || storage.sourceAvailability || null;
+    const hasReportAvailability = reportAvailability && typeof reportAvailability === 'object';
+    const reportAvailable = key => {
+        if (!hasReportAvailability) return true;
+        const status = reportAvailability[key];
+        return typeof status === 'boolean' ? status : status?.available === true;
+    };
+    const allReportsAvailable = ['oneDrive', 'sharePoint', 'exchange'].every(reportAvailable);
+    const activityCoverageComplete = reportAvailable('oneDrive') && reportAvailable('exchange');
+    const hasSummaryMetric = key => Object.prototype.hasOwnProperty.call(summary, key);
+    const serviceValue = (summaryKey, serviceKey, availabilityKey) => {
+        if (hasSummaryMetric(summaryKey)) return summary[summaryKey];
+        if (!reportAvailable(availabilityKey)) return null;
+        return byService[serviceKey] ?? 0;
+    };
     const users = Array.isArray(storage.users) ? storage.users : [];
     const sites = Array.isArray(storage.sites) ? storage.sites : [];
     const inactiveUsers = Array.isArray(storage.inactiveUsers) ? storage.inactiveUsers : [];
-    const inactiveUsersCount = inactiveUsers.length
-        ? new Set(inactiveUsers.map(user => String(user.user || '').toLowerCase()).filter(Boolean)).size
-        : (summary.inactiveUsersCount ?? users.filter(user => user.lastActivity && getSunbirdBackupActivityAge(user.lastActivity) > 30).length);
-    const totalStorageGB = summary.totalStorageGB ?? Number(((byService.onedrive || 0) + (byService.sharepoint || 0) + (byService.exchange || 0)).toFixed(1));
+    const inactiveUsersCount = !activityCoverageComplete
+        ? null
+        : (hasSummaryMetric('inactiveUsersCount')
+            ? summary.inactiveUsersCount
+            : (inactiveUsers.length
+            ? new Set(inactiveUsers.map(user => String(user.user || '').toLowerCase()).filter(Boolean)).size
+            : users.filter(user => user.lastActivity && getSunbirdBackupActivityAge(user.lastActivity) > 30).length));
+    const oneDriveStorageGB = serviceValue('oneDriveStorageGB', 'onedrive', 'oneDrive');
+    const sharePointStorageGB = serviceValue('sharePointStorageGB', 'sharepoint', 'sharePoint');
+    const exchangeStorageGB = serviceValue('exchangeStorageGB', 'exchange', 'exchange');
+    const totalStorageGB = hasSummaryMetric('totalStorageGB')
+        ? summary.totalStorageGB
+        : (!allReportsAvailable || [oneDriveStorageGB, sharePointStorageGB, exchangeStorageGB].some(value => value == null)
+            ? null
+            : Number((oneDriveStorageGB + sharePointStorageGB + exchangeStorageGB).toFixed(1)));
+    const servicesCovered = hasSummaryMetric('servicesCovered')
+        ? summary.servicesCovered
+        : (hasReportAvailability
+            ? ['oneDrive', 'sharePoint', 'exchange'].filter(reportAvailable).length
+            : 3);
     return {
         ...payload,
         summary: {
             ...summary,
             totalStorageGB,
-            oneDriveStorageGB: summary.oneDriveStorageGB ?? byService.onedrive ?? 0,
-            sharePointStorageGB: summary.sharePointStorageGB ?? byService.sharepoint ?? 0,
-            exchangeStorageGB: summary.exchangeStorageGB ?? byService.exchange ?? 0,
-            activeUsersCount: summary.activeUsersCount ?? users.filter(user => user.lastActivity).length,
+            oneDriveStorageGB,
+            sharePointStorageGB,
+            exchangeStorageGB,
+            activeUsersCount: !activityCoverageComplete
+                ? null
+                : (hasSummaryMetric('activeUsersCount') ? summary.activeUsersCount : users.filter(user => user.lastActivity).length),
             inactiveUsersCount,
-            servicesCovered: summary.servicesCovered ?? 3,
+            servicesCovered,
             backupConfigured: summary.backupConfigured ?? null
         },
         storage: {
             ...storage,
             byService: {
-                onedrive: byService.onedrive ?? summary.oneDriveStorageGB ?? 0,
-                sharepoint: byService.sharepoint ?? summary.sharePointStorageGB ?? 0,
-                exchange: byService.exchange ?? summary.exchangeStorageGB ?? 0
+                onedrive: oneDriveStorageGB,
+                sharepoint: sharePointStorageGB,
+                exchange: exchangeStorageGB
             },
             users,
             sites,
             inactiveUsers,
-            inactiveUserStorageGB: storage.inactiveUserStorageGB ?? 0
+            inactiveUserStorageGB: Object.prototype.hasOwnProperty.call(storage, 'inactiveUserStorageGB')
+                ? (activityCoverageComplete ? storage.inactiveUserStorageGB : null)
+                : (activityCoverageComplete ? 0 : null)
         },
+        activityCoverageComplete,
         insights: Array.isArray(payload.insights) ? payload.insights : []
     };
+}
+
+function formatSunbirdBackupValue(value, unit = '') {
+    return value === null || value === undefined || value === ''
+        ? 'Unavailable'
+        : `${value}${unit}`;
 }
 
 function buildSunbirdBackupModel(data = cachedSunbirdBackupData) {
     const normalized = normalizeSunbirdBackupData(data || {});
     const rows = buildSunbirdBackupRows(normalized);
     const userRows = rows.filter(row => row.service !== 'SharePoint');
-    const inactiveRows = userRows.filter(row => row.activityAge > 30 || !row.lastActivity);
+    const inactiveRows = normalized.activityCoverageComplete
+        ? userRows.filter(row => row.lastActivity && row.activityAge > 30)
+        : [];
     const highStorageRows = rows.filter(row => row.storageGB >= 20);
-    const staleRows = rows.filter(row => row.activityAge > 90 || !row.lastActivity);
+    const staleRows = rows.filter(row => row.lastActivity && row.activityAge > 90);
     const serviceRows = [
-        { service: 'OneDrive', storageGB: normalized.summary.oneDriveStorageGB || 0 },
-        { service: 'SharePoint', storageGB: normalized.summary.sharePointStorageGB || 0 },
-        { service: 'Exchange', storageGB: normalized.summary.exchangeStorageGB || 0 }
+        { service: 'OneDrive', storageGB: normalized.summary.oneDriveStorageGB },
+        { service: 'SharePoint', storageGB: normalized.summary.sharePointStorageGB },
+        { service: 'Exchange', storageGB: normalized.summary.exchangeStorageGB }
     ];
     const backupCoverageScore = Math.round(((normalized.summary.servicesCovered || 0) / 3) * 100);
-    const dataExposureRiskScore = Math.min(100, Math.round((inactiveRows.length * 3) + (highStorageRows.length * 5) + (normalized.storage.inactiveUserStorageGB || 0) / 10));
+    const reports = normalized.sourceAudit?.reports || normalized.storage.sourceAvailability;
+    const hasReportAvailability = reports && typeof reports === 'object';
+    const allReportsAvailable = !hasReportAvailability || ['oneDrive', 'sharePoint', 'exchange'].every(key => {
+        const status = reports[key];
+        return typeof status === 'boolean' ? status : status?.available === true;
+    });
+    const dataExposureRiskScore = allReportsAvailable
+        && (!hasReportAvailability || normalized.storage.inactiveUserStorageGB != null)
+        ? Math.min(100, Math.round((inactiveRows.length * 3) + (highStorageRows.length * 5) + (normalized.storage.inactiveUserStorageGB || 0) / 10))
+        : null;
     const recommendations = buildSunbirdBackupRecommendations(normalized, { inactiveRows, highStorageRows, staleRows, backupCoverageScore, dataExposureRiskScore });
     return {
         ...normalized,
@@ -7477,9 +7530,9 @@ function renderSunbirdBackupMetrics(model) {
     const el = document.getElementById('sunbird-backup-metrics');
     if (!el) return;
     const metrics = [
-        { label: 'Total Storage', value: `${model.summary.totalStorageGB || 0} GB`, tone: model.summary.totalStorageGB > 1000 ? 'warn' : 'neutral', evidence: 'serviceRows' },
-        { label: 'Active Users', value: model.summary.activeUsersCount || 0, tone: 'good', evidence: 'topUsers' },
-        { label: 'Inactive Users', value: model.summary.inactiveUsersCount || 0, tone: model.summary.inactiveUsersCount ? 'warn' : 'good', evidence: 'inactiveRows' },
+        { label: 'Total Storage', value: formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB'), tone: model.summary.totalStorageGB > 1000 ? 'warn' : 'neutral', evidence: 'serviceRows' },
+        { label: 'Active Users', value: formatSunbirdBackupValue(model.summary.activeUsersCount), tone: 'good', evidence: 'topUsers' },
+        { label: 'Inactive Users', value: formatSunbirdBackupValue(model.summary.inactiveUsersCount), tone: model.summary.inactiveUsersCount ? 'warn' : 'good', evidence: 'inactiveRows' },
         { label: 'Coverage Score', value: `${model.scores.backupCoverageScore}%`, tone: model.scores.backupCoverageScore >= 100 ? 'good' : 'warn', evidence: 'recommendations' }
     ];
     el.innerHTML = metrics.map(metric => `
@@ -7495,7 +7548,7 @@ function renderSunbirdBackupInsights(model) {
     const el = document.getElementById('sunbird-backup-insights');
     if (!el) return;
     const insights = [
-        { title: 'Growth risk', value: `${model.summary.totalStorageGB || 0} GB`, evidence: 'serviceRows', tone: model.summary.totalStorageGB > 1000 ? 'bad' : 'warn' },
+        { title: 'Growth risk', value: formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB'), evidence: 'serviceRows', tone: model.summary.totalStorageGB > 1000 ? 'bad' : 'warn' },
         { title: 'Inactive data holders', value: model.evidence.inactiveRows.length, evidence: 'inactiveRows', tone: model.evidence.inactiveRows.length ? 'bad' : 'good' },
         { title: 'Top storage users', value: model.evidence.topUsers.length, evidence: 'topUsers', tone: 'neutral' },
         { title: 'Top SharePoint sites', value: model.evidence.topSites.length, evidence: 'topSites', tone: 'neutral' },
@@ -7536,18 +7589,20 @@ function renderSunbirdBackupCharts(model) {
     const el = document.getElementById('sunbird-backup-charts');
     if (!el) return;
     const buckets = model.evidence.lastActivityBuckets;
+    const availableServiceRows = model.serviceRows.filter(row => row.storageGB !== null && row.storageGB !== undefined);
+    const reportedStorageTotal = availableServiceRows.reduce((total, row) => total + Number(row.storageGB), 0);
     el.innerHTML = `
-        ${renderSunbirdPieChart('Storage distribution', [
-            { label: 'OneDrive', value: model.summary.oneDriveStorageGB || 0, tone: 'neutral' },
-            { label: 'SharePoint', value: model.summary.sharePointStorageGB || 0, tone: 'warn' },
-            { label: 'Exchange', value: model.summary.exchangeStorageGB || 0, tone: 'good' }
-        ], Math.max(1, model.summary.totalStorageGB || 0))}
-        ${renderSunbirdBackupActivityRadarCard()}
-        ${renderSunbirdDeviceBars('Service comparison', model.serviceRows.map((row, index) => ({
+        ${renderSunbirdPieChart('Reported storage (available sources)', availableServiceRows.map((row, index) => ({
             label: row.service,
             value: row.storageGB,
             tone: index === 0 ? 'neutral' : index === 1 ? 'warn' : 'good'
-        })), Math.max(1, ...model.serviceRows.map(row => row.storageGB)))}
+        })), Math.max(1, reportedStorageTotal))}
+        ${renderSunbirdBackupActivityRadarCard()}
+        ${renderSunbirdDeviceBars('Service comparison', availableServiceRows.map((row, index) => ({
+            label: row.service,
+            value: row.storageGB,
+            tone: index === 0 ? 'neutral' : index === 1 ? 'warn' : 'good'
+        })), Math.max(1, ...availableServiceRows.map(row => row.storageGB)), 'Service report data is unavailable.')}
         ${renderSunbirdBackupHealthGraph(model)}
     `;
     renderSunbirdBackupActivityFreshnessRadar(model);
@@ -7638,9 +7693,11 @@ function renderSunbirdBackupActivityFreshnessRadar(model) {
 
 function renderSunbirdBackupHealthGraph(model) {
     const coverage = model.scores.backupCoverageScore;
-    const active = model.summary.activeUsersCount || 0;
-    const inactive = model.summary.inactiveUsersCount || 0;
-    const activity = active + inactive ? Math.round((active / (active + inactive)) * 100) : 100;
+    const active = model.summary.activeUsersCount;
+    const inactive = model.summary.inactiveUsersCount;
+    const activity = Number.isFinite(active) && Number.isFinite(inactive)
+        ? (active + inactive ? Math.round((active / (active + inactive)) * 100) : 100)
+        : null;
     const exposureRisk = model.scores.dataExposureRiskScore;
     return `
         <article class="sunbird-id-chart-card sunbird-id-health-card">
@@ -7652,8 +7709,10 @@ function renderSunbirdBackupHealthGraph(model) {
             ].map(item => `
                 <div class="sunbird-id-health-row">
                     <span>${item.label}</span>
-                    <div class="sunbird-id-health-track"><div class="sunbird-id-health-fill tone-${item.tone}" style="width:${item.value}%"></div></div>
-                    <strong>${item.value}%</strong>
+                    ${item.value == null
+                        ? '<span>Unavailable</span>'
+                        : `<div class="sunbird-id-health-track"><div class="sunbird-id-health-fill tone-${item.tone}" style="width:${item.value}%"></div></div>`}
+                    <strong>${formatSunbirdBackupValue(item.value, '%')}</strong>
                 </div>
             `).join('')}
         </article>
@@ -7879,8 +7938,8 @@ function openSunbirdBackupEvidence(evidenceKey) {
                 <button type="button" onclick="closeSunbirdBackupEvidence()" class="sunbird-id-modal-close">&times;</button>
             </div>
             <div class="sunbird-id-evidence-summary">
-                <span>Total storage: ${model.summary.totalStorageGB || 0} GB</span>
-                <span>Active users: ${model.summary.activeUsersCount || 0}</span>
+                <span>Total storage: ${formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB')}</span>
+                <span>Active users: ${formatSunbirdBackupValue(model.summary.activeUsersCount)}</span>
                 <span>Coverage: ${model.scores.backupCoverageScore}%</span>
             </div>
             <div class="sunbird-id-evidence-list">
@@ -7978,12 +8037,12 @@ function updateBackupProjectCardFromData(data, render = true) {
     const model = buildSunbirdBackupModel(data);
     project.status = 'active';
     project.cardMetrics = [
-        { label: 'Total Storage', value: `: ${model.summary.totalStorageGB || 0} GB`, icon: 'fas fa-database' },
-        { label: 'Active Users', value: `: ${model.summary.activeUsersCount || 0}`, icon: 'fas fa-users' },
-        { label: 'Inactive Users', value: `: ${model.summary.inactiveUsersCount || 0}`, icon: 'fas fa-user-clock' },
+        { label: 'Total Storage', value: `: ${formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB')}`, icon: 'fas fa-database' },
+        { label: 'Active Users', value: `: ${formatSunbirdBackupValue(model.summary.activeUsersCount)}`, icon: 'fas fa-users' },
+        { label: 'Inactive Users', value: `: ${formatSunbirdBackupValue(model.summary.inactiveUsersCount)}`, icon: 'fas fa-user-clock' },
         { label: 'Coverage Score', value: `: ${model.scores.backupCoverageScore}%`, icon: 'fas fa-cloud' }
     ];
-    project.cardFooter = `${model.summary.servicesCovered || 0}/3 services covered | ${model.summary.totalStorageGB || 0} GB`;
+    project.cardFooter = `${formatSunbirdBackupValue(model.summary.servicesCovered)}/3 services covered | ${formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB')}`;
     project.risks = {
         critical: model.recommendations.filter(item => item.priority === 'critical').length,
         high: model.recommendations.filter(item => item.priority === 'high').length,
@@ -9423,8 +9482,8 @@ function collectSunbirdRiskItems() {
 
     if (cachedSunbirdBackupData?.summary) {
         const backup = cachedSunbirdBackupData.summary;
-        pushItem('Backup & Recovery', 'Storage Growth Risk', 'medium', `${backup.totalStorageGB || 0} GB protected storage to monitor for growth.`);
-        pushItem('Backup & Recovery', 'Coverage Risk', 'medium', `${backup.activeUsersCount || 0} active users currently included in coverage.`);
+        pushItem('Backup & Recovery', 'Storage Growth Risk', 'medium', `${formatSunbirdBackupValue(backup.totalStorageGB, ' GB')} protected storage to monitor for growth.`);
+        pushItem('Backup & Recovery', 'Coverage Risk', 'medium', `${formatSunbirdBackupValue(backup.activeUsersCount)} active users currently included in coverage.`);
     }
 
     // Include all project-card level risk footers so we don't miss existing risk hints.
@@ -12488,7 +12547,7 @@ function getMobileTotalStorageValue() {
     const data = cachedSunbirdBackupData || readSunbirdBackupSnapshot?.() || {};
     const summary = data.summary || {};
     const value = summary.totalStorageGB ?? summary.totalStorage ?? data.totalStorageGB;
-    if (value == null || value === '') return '0 GB';
+    if (value == null || value === '') return 'Unavailable';
     const numeric = Number(value);
     if (Number.isFinite(numeric)) return `${numeric} GB`;
     return String(value);
@@ -15713,10 +15772,10 @@ function buildBackupPreviewModel() {
             : 'Backup and recovery evidence is awaiting cached Graph report data';
     return {
         topMetrics: [
-            { label: 'Total Storage', value: `${summary.totalStorageGB || 0} GB`, icon: 'fas fa-database', tone: 'info' },
-            { label: 'OneDrive', value: `${summary.oneDriveStorageGB || 0} GB`, icon: 'fas fa-cloud', tone: 'info' },
-            { label: 'SharePoint', value: `${summary.sharePointStorageGB || 0} GB`, icon: 'fas fa-sitemap', tone: 'warning' },
-            { label: 'Exchange', value: `${summary.exchangeStorageGB || 0} GB`, icon: 'fas fa-envelope', tone: 'success' }
+            { label: 'Total Storage', value: formatSunbirdBackupValue(summary.totalStorageGB, ' GB'), icon: 'fas fa-database', tone: 'info' },
+            { label: 'OneDrive', value: formatSunbirdBackupValue(summary.oneDriveStorageGB, ' GB'), icon: 'fas fa-cloud', tone: 'info' },
+            { label: 'SharePoint', value: formatSunbirdBackupValue(summary.sharePointStorageGB, ' GB'), icon: 'fas fa-sitemap', tone: 'warning' },
+            { label: 'Exchange', value: formatSunbirdBackupValue(summary.exchangeStorageGB, ' GB'), icon: 'fas fa-envelope', tone: 'success' }
         ],
         riskBreakdown: [
             { label: 'High', value: model.evidence.staleRows.length, tone: 'critical' },
@@ -18958,11 +19017,11 @@ async function renderSunbirdBackupRecoveryView(forceRefresh = false) {
                 <div class="sunbird-mini-stats">
                     <div class="sunbird-mini-stat">
                         <span>Total Storage</span>
-                        <strong>${summary.totalStorageGB || 0} GB</strong>
+                        <strong>${formatSunbirdBackupValue(summary.totalStorageGB, ' GB')}</strong>
                     </div>
                     <div class="sunbird-mini-stat">
                         <span>Active Users</span>
-                        <strong>${summary.activeUsersCount || 0}</strong>
+                        <strong>${formatSunbirdBackupValue(summary.activeUsersCount)}</strong>
                     </div>
                 </div>
 

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
 const { hasEmailDashboardState, mergeVerifiedEmailSources, readEmailReportRefreshDate } = require('../services/intelligence/email-dashboard-processor');
+const { sameMicrosoftTenant } = require('../services/intelligence/microsoft-source-availability');
 
 const server = fs.readFileSync(require.resolve('../server'), 'utf8');
 function section(start, end) {
@@ -45,6 +46,17 @@ test('cache worker limits domain fan-out and persists healthy domains after anot
         pool: {
             async query(sql, parameters) {
                 if (sql.includes('FOR SHARE')) return [[{ TenantID: 'tenant-fixture' }]];
+                if (sql.includes('SELECT Payload, LastUpdated FROM BackupRecoveryPayloadCache')) {
+                    return [[{
+                        Payload: JSON.stringify({
+                            success: true,
+                            sourceTenantId: 'tenant-fixture',
+                            summary: {},
+                            storage: { sites: [] }
+                        }),
+                        LastUpdated: new Date()
+                    }]];
+                }
                 if (sql.includes('SELECT')) return [[{ CompanyID: 7 }]];
                 if (sql.startsWith('UPDATE EmailSecurityPayloadCache')) {
                     writes.set('EmailSecurityPayloadCache', JSON.parse(parameters[0]));
@@ -54,10 +66,19 @@ test('cache worker limits domain fan-out and persists healthy domains after anot
             }
         },
         hasEmailDashboardState,
+        sameMicrosoftTenant,
+        isBackupRecoveryPayloadComplete(payload) {
+            return Boolean(payload?.success && payload.summary && payload.storage
+                && Array.isArray(payload.storage.sites)
+                && Array.isArray(payload.storage.users)
+                && Array.isArray(payload.storage.inactiveUsers));
+        },
         mergeVerifiedEmailSources,
         parseReportJson: (value, fallback) => value ? JSON.parse(value) : fallback,
         console: { warn() {}, error: (...args) => failures.push(args.join(' ')) },
         async assertSharedGraphTenantForCompany(companyId) { assert.equal(companyId, 7); return 'tenant-fixture'; },
+        getCollectionTenant(companyId) { assert.equal(companyId, 7); return 'tenant-fixture'; },
+        async getMicrosoftGraphCredentials() { return { tenantId: 'tenant-fixture' }; },
         runWithCollectionOwnership: async (_pool, _scope, collect) => collect(),
         withCollectionPublication: async (database, _company, publish) => publish(database),
         STACKCTRL_COLLECTOR_TIMEOUT_MS: 180000,
@@ -70,15 +91,36 @@ test('cache worker limits domain fan-out and persists healthy domains after anot
         fetchMicrosoftRoleAssignments: async () => [],
         async fetchIdentityMetricsFromApi(_token, inventory) { await inventory.users; },
         async fetchIdentityDetailsFromApi(_token, inventory) { await inventory.users; },
-        fetchDeviceMetricsFromApi() {
+        async performDeviceEvidenceCollection(companyId, trigger) {
+            assert.equal(companyId, 7);
+            assert.equal(trigger, 'dashboard_cache_worker');
             starts.push('devices');
-            return new Promise(resolve => { finishDevices = resolve; });
+            return new Promise(resolve => { finishDevices = () => resolve({ dashboardMetrics: {
+                totalDevices: 12, nonCompliantDevices: 2, notEncryptedDevices: 3, staleDevices: 4
+            } }); });
         },
         fetchApplicationMetricsFromApi: async () => ({}),
-        fetchApplicationsPayloadFromApi: async () => ({}),
+        async fetchApplicationsPayloadFromApi(_token, options) {
+            assert.equal(options.sourceTenantId, 'tenant-fixture');
+            return {
+                success: true,
+                sourceTenantId: 'tenant-fixture',
+                applications: [{ id: 'assigned-app', userCount: 1 }],
+                summary: { totalApplications: 1 }
+            };
+        },
         fetchEmailSecurityPayloadFromApi: async () => { starts.push('email'); return email; },
         fetchSecurityEventsPayloadFromApi: async () => ({}),
-        fetchBackupRecoveryPayloadFromApi: async () => ({}),
+        async fetchBackupRecoveryPayloadFromApi(_token, options) {
+            assert.equal(options.collectorContext.sourceTenantId, 'tenant-fixture');
+            starts.push('backup');
+            return {
+                success: true,
+                sourceTenantId: 'tenant-fixture',
+                summary: { servicesCovered: 3 },
+                storage: { sites: [], users: [], inactiveUsers: [] }
+            };
+        },
         SECURITY_ALERT_STORAGE_ENABLED: true
     });
     const pending = refresh();
@@ -92,6 +134,9 @@ test('cache worker limits domain fan-out and persists healthy domains after anot
     assert.equal(writes.get('DeviceMetricsCache')[1], 12);
     assert.equal(starts.filter(source => source === 'email').length, 1);
     assert.equal(starts.filter(source => source === 'email-hunting').length, 1);
+    assert.equal(starts.filter(source => source === 'backup').length, 1);
+    assert.equal(JSON.parse(writes.get('BackupRecoveryPayloadCache')[1]).sourceTenantId, 'tenant-fixture');
+    assert.equal(JSON.parse(writes.get('ApplicationPayloadCache')[1]).applications[0].id, 'assigned-app');
     assert.ok(starts.indexOf('email-hunting') < starts.indexOf('email'));
     assert.deepEqual(writes.get('EmailMetricsCache').slice(0, 5), [7, 1, 2, 3, 4]);
     const savedEmail = writes.get('EmailSecurityPayloadCache');

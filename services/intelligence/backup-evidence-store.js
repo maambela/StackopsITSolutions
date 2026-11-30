@@ -147,7 +147,14 @@ function createBackupEvidenceStore({ pool, logger = console, now = () => new Dat
                     metrics.activeUsersCount, metrics.inactiveUsersCount, metrics.servicesCovered, metrics.inactiveUserStorageGB,
                     metrics.backupCoverageScore, metrics.dataExposureRiskScore, metrics.recommendationsCount,
                     evidence.stackctrlRiskScore, evidence.stackctrlHealthScore, JSON.stringify(metrics),
-                    JSON.stringify({ source: 'stackctrl_processed_backup_dashboard', collectionTrigger, sourceEndpoint, credentialSource: 'environment', credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)' }),
+                    JSON.stringify({
+                        source: 'stackctrl_processed_backup_dashboard',
+                        tenantId: payload?.sourceTenantId || payload?.sourceAudit?.sourceTenantId || null,
+                        collectionTrigger,
+                        sourceEndpoint,
+                        credentialSource: 'environment',
+                        credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)'
+                    }),
                     crypto.createHash('sha256').update(JSON.stringify({ rows: evidence.evidenceRows, dashboardMetrics: metrics })).digest('hex'),
                     evidence.incompleteReason
                 ]

@@ -11956,24 +11956,41 @@ async function fetchEmailSecurityPayloadFromApi(tokenOverride = null, { signal =
 
 async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal = null, collectorContext = {} } = {}) {
     const token = tokenOverride || await getMicrosoftGraphToken();
-
-    // Fetch OneDrive usage (returns CSV)
-    const oneDriveUrl = 'https://graph.microsoft.com/v1.0/reports/getOneDriveUsageAccountDetail(period=\'D7\')';
-    const oneDriveCSV = await fetchGraphReportCSV(oneDriveUrl, token, 'OneDrive', { signal, collectorContext });
-    const oneDriveData = parseGraphReportCSV(oneDriveCSV, 'OneDrive', ['Owner Principal Name', 'Storage Used (Byte)'])
-        .filter(row => !/^true$/i.test(row['Is Deleted']));
-
-    // Fetch SharePoint usage (returns CSV)
-    const sharePointUrl = 'https://graph.microsoft.com/v1.0/reports/getSharePointSiteUsageDetail(period=\'D7\')';
-    const sharePointCSV = await fetchGraphReportCSV(sharePointUrl, token, 'SharePoint', { signal, collectorContext });
-    const sharePointData = parseGraphReportCSV(sharePointCSV, 'SharePoint', ['Site URL', 'Storage Used (Byte)'])
-        .filter(row => !/^true$/i.test(row['Is Deleted']));
-
-    // Fetch Exchange (Mailbox) usage (returns CSV)
-    const exchangeUrl = 'https://graph.microsoft.com/v1.0/reports/getMailboxUsageDetail(period=\'D7\')';
-    const exchangeCSV = await fetchGraphReportCSV(exchangeUrl, token, 'Exchange', { signal, collectorContext });
-    const exchangeData = parseGraphReportCSV(exchangeCSV, 'Exchange', ['User Principal Name', 'Storage Used (Byte)'])
-        .filter(row => !/^true$/i.test(row['Is Deleted']));
+    const reportDefinitions = [
+        ['oneDrive', 'OneDrive', 'https://graph.microsoft.com/v1.0/reports/getOneDriveUsageAccountDetail(period=\'D7\')', ['Owner Principal Name', 'Storage Used (Byte)']],
+        ['sharePoint', 'SharePoint', 'https://graph.microsoft.com/v1.0/reports/getSharePointSiteUsageDetail(period=\'D7\')', ['Site URL', 'Storage Used (Byte)']],
+        ['exchange', 'Exchange', 'https://graph.microsoft.com/v1.0/reports/getMailboxUsageDetail(period=\'D7\')', ['User Principal Name', 'Storage Used (Byte)']]
+    ];
+    const reportResults = [];
+    for (const [key, label, url, headers] of reportDefinitions) {
+        try {
+            const csv = await fetchGraphReportCSV(url, token, label, { signal, collectorContext });
+            const rows = parseGraphReportCSV(csv, label, headers)
+                .filter(row => !/^true$/i.test(row['Is Deleted']));
+            reportResults.push([key, { available: true, rows }]);
+        } catch (error) {
+            if (signal?.aborted || error?.name === 'AbortError'
+                || ['ABORT_ERR', 'STACKCTRL_COLLECTOR_TIMEOUT'].includes(error?.code)) throw error;
+            console.warn(`[Backup Recovery] ${label} report unavailable; retaining other report data.`, {
+                errorCode: error.code || null,
+                httpStatus: error.status || null
+            });
+            reportResults.push([key, { available: false, rows: [], errorCode: error.code || null, httpStatus: error.status || null }]);
+        }
+    }
+    const reports = Object.fromEntries(reportResults);
+    const availableReports = Object.values(reports).filter(report => report.available).length;
+    if (availableReports === 0) {
+        throw Object.assign(new Error('No Microsoft 365 usage report was available.'), {
+            statusCode: 503,
+            code: 'BACKUP_REPORTS_UNAVAILABLE'
+        });
+    }
+    const oneDriveData = reports.oneDrive.rows;
+    const sharePointData = reports.sharePoint.rows;
+    const exchangeData = reports.exchange.rows;
+    const sourceTenantId = collectorContext.sourceTenantId || collectorContext.tenantId ||
+        (collectorContext.companyId ? getCollectionTenant(collectorContext.companyId) : null);
 
     const reportSourceDates = Object.fromEntries(Object.entries({ oneDrive: oneDriveData, sharePoint: sharePointData, exchange: exchangeData })
         .map(([source, rows]) => [source, rows.reduce((date, row) => {
@@ -12032,11 +12049,17 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
         }
     });
 
-    const totalStorageBytes = oneDriveStorageBytes + sharePointStorageBytes + exchangeStorageBytes;
-    const totalStorageGB = parseFloat((totalStorageBytes / (1024 ** 3)).toFixed(1));
-    const oneDriveStorageGB = parseFloat((oneDriveStorageBytes / (1024 ** 3)).toFixed(1));
-    const sharePointStorageGB = parseFloat((sharePointStorageBytes / (1024 ** 3)).toFixed(1));
-    const exchangeStorageGB = parseFloat((exchangeStorageBytes / (1024 ** 3)).toFixed(1));
+    const toGigabytes = bytes => bytes === null ? null : parseFloat((bytes / (1024 ** 3)).toFixed(1));
+    const oneDriveBytes = reports.oneDrive.available ? oneDriveStorageBytes : null;
+    const sharePointBytes = reports.sharePoint.available ? sharePointStorageBytes : null;
+    const exchangeBytes = reports.exchange.available ? exchangeStorageBytes : null;
+    const totalStorageBytes = [oneDriveBytes, sharePointBytes, exchangeBytes].every(value => value !== null)
+        ? oneDriveBytes + sharePointBytes + exchangeBytes
+        : null;
+    const totalStorageGB = toGigabytes(totalStorageBytes);
+    const oneDriveStorageGB = toGigabytes(oneDriveBytes);
+    const sharePointStorageGB = toGigabytes(sharePointBytes);
+    const exchangeStorageGB = toGigabytes(exchangeBytes);
 
     const activityReportDates = [reportSourceDates.oneDrive, reportSourceDates.exchange].filter(Boolean).sort();
     const activityCutoff = Date.parse(activityReportDates[0] || new Date().toISOString()) - 30 * 86400000;
@@ -12057,11 +12080,12 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
         else inactiveUserKeys.add(key);
     });
     const inactiveUsers = allUsers.filter(u => inactiveUserKeys.has(String(u.user || '').toLowerCase()));
-    const activeUsersCount = activeUserKeys.size;
-    const inactiveUsersCount = inactiveUserKeys.size;
-    const unknownActivityUsersCount = userActivity.size - activeUsersCount - inactiveUsersCount;
+    const activityCoverageComplete = reports.oneDrive.available && reports.exchange.available;
+    const activeUsersCount = activityCoverageComplete ? activeUserKeys.size : null;
+    const inactiveUsersCount = activityCoverageComplete ? inactiveUserKeys.size : null;
+    const unknownActivityUsersCount = activityCoverageComplete ? userActivity.size - activeUsersCount - inactiveUsersCount : null;
     const inactiveUserStorageBytes = inactiveUsers.reduce((sum, u) => sum + u.storage, 0);
-    const inactiveUserStorageGB = parseFloat((inactiveUserStorageBytes / (1024 ** 3)).toFixed(1));
+    const inactiveUserStorageGB = activityCoverageComplete ? toGigabytes(inactiveUserStorageBytes) : null;
 
     const backupConfigured = null;
 
@@ -12073,7 +12097,7 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
         activeUsersCount,
         inactiveUsersCount,
         unknownActivityUsersCount,
-        servicesCovered: 3,
+        servicesCovered: availableReports,
         backupConfigured
     };
 
@@ -12086,7 +12110,10 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
         inactiveUserStorageGB,
         sites: sharePointSites.sort((a, b) => b.storage - a.storage).slice(0, 10),
         users: allUsers.sort((a, b) => b.storage - a.storage).slice(0, 20),
-        inactiveUsers: inactiveUsers.sort((a, b) => b.storage - a.storage)
+        inactiveUsers: activityCoverageComplete
+            ? inactiveUsers.sort((a, b) => b.storage - a.storage)
+            : [],
+        sourceAvailability: Object.fromEntries(Object.entries(reports).map(([key, report]) => [key, report.available]))
     };
 
     const insights = [];
@@ -12101,6 +12128,17 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
     return {
         success: true,
         fetchedAt: new Date().toISOString(),
+        ...(sourceTenantId ? { sourceTenantId } : {}),
+        sourceAudit: {
+            ...(sourceTenantId ? { sourceTenantId } : {}),
+            complete: availableReports === reportDefinitions.length,
+            reports: Object.fromEntries(Object.entries(reports).map(([key, report]) => [key, {
+                available: report.available,
+                recordCount: report.rows.length,
+                ...(report.errorCode ? { errorCode: report.errorCode } : {}),
+                ...(report.httpStatus ? { httpStatus: report.httpStatus } : {})
+            }]))
+        },
         summary,
         reportSourceDates,
         storage,
@@ -12191,15 +12229,16 @@ async function upsertDashboardMetricCaches() {
             },
             async devices() {
                 const collectionStartedAt = new Date();
-                const devices = await fetchDeviceMetricsFromApi();
+                const collected = await performDeviceEvidenceCollection(companyId, 'dashboard_cache_worker');
+                const devices = collected.dashboardMetrics;
                 await writeMicrosoftDashboardCache(pool,
                     'DeviceMetricsCache', 'CompanyID, TotalDevices, NonCompliant, NotEncrypted, StaleDevices',
-                    [companyId, devices.totalDevices, devices.nonCompliant, devices.notEncrypted, devices.staleDevices], collectionStartedAt
+                    [companyId, devices.totalDevices, devices.nonCompliantDevices, devices.notEncryptedDevices, devices.staleDevices], collectionStartedAt
                 );
             },
             async applications() {
                 const [cachedRows] = await pool.query(
-                    'SELECT Payload, LastUpdated FROM ApplicationPayloadCache WHERE CompanyID = ? LIMIT 1',
+                    'SELECT Payload, LastUpdated FROM ApplicationPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
                     [companyId]
                 );
                 if (cachedRows.length > 0) {
@@ -12220,7 +12259,9 @@ async function upsertDashboardMetricCaches() {
                     }
                 }
                 const collectionStartedAt = new Date();
-                const appPayload = await fetchApplicationsPayloadFromApi(null, { companyId, tenantKey: `company:${companyId}` });
+                const appPayload = await fetchApplicationsPayloadFromApi(null, {
+                    companyId, tenantKey: `company:${companyId}`, sourceTenantId: tenantId
+                });
                 await writeMicrosoftDashboardCache(pool,
                     'ApplicationMetricsCache', 'CompanyID, TotalApps, ExternalApps, HighRiskApps, HighAccessApps',
                     [companyId, appPayload.totalApplications, appPayload.externalApplications, appPayload.highRiskApps, appPayload.highAccessApps], collectionStartedAt
@@ -12255,8 +12296,20 @@ async function upsertDashboardMetricCaches() {
                 );
             },
             async backup() {
+                const [cachedRows] = await pool.query(
+                    'SELECT Payload, LastUpdated FROM BackupRecoveryPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
+                    [companyId]
+                );
+                const cachedPayload = parseReportJson(cachedRows[0]?.Payload, null);
+                const cachedAt = cachedRows[0]?.LastUpdated ? new Date(cachedRows[0].LastUpdated).getTime() : 0;
+                const cachedAgeMs = cachedAt ? Date.now() - cachedAt : Number.POSITIVE_INFINITY;
+                if (sameMicrosoftTenant(cachedPayload?.sourceTenantId, tenantId)
+                    && isBackupRecoveryPayloadComplete(cachedPayload)
+                    && cachedAgeMs >= 0 && cachedAgeMs < 6 * 60 * 60 * 1000) return;
                 const collectionStartedAt = new Date();
-                const backup = await fetchBackupRecoveryPayloadFromApi();
+                const backup = await fetchBackupRecoveryPayloadFromApi(null, {
+                    collectorContext: { companyId, sourceTenantId: tenantId, sourceKey: 'backup' }
+                });
                 await writeMicrosoftDashboardCache(pool,
                     'BackupRecoveryPayloadCache', 'CompanyID, Payload',
                     [companyId, JSON.stringify(backup)], collectionStartedAt
@@ -12391,7 +12444,14 @@ app.get('/api/db/device-metrics', authenticateToken, async (req, res) => {
         if (req.query?.cacheOnly === '1') return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         return await runOwnedDashboardCacheMiss(res, context.companyId, 'devices', tenantId, async () => {
             const collectionStartedAt = new Date();
-            const api = await fetchDeviceMetricsFromApi();
+            const collected = await performDeviceEvidenceCollection(context.companyId, 'dashboard_cache_miss');
+            const metrics = collected.dashboardMetrics;
+            const api = {
+                totalDevices: metrics.totalDevices,
+                nonCompliant: metrics.nonCompliantDevices,
+                notEncrypted: metrics.notEncryptedDevices,
+                staleDevices: metrics.staleDevices
+            };
             await writeMicrosoftDashboardCache(pool,
                 'DeviceMetricsCache', 'CompanyID, TotalDevices, NonCompliant, NotEncrypted, StaleDevices',
                 [context.companyId, api.totalDevices, api.nonCompliant, api.notEncrypted, api.staleDevices], collectionStartedAt
@@ -12545,7 +12605,9 @@ app.get('/api/db/applications', authenticateToken, async (req, res) => {
         if (req.query?.cacheOnly === '1') return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         return await runOwnedDashboardCacheMiss(res, context.companyId, 'applications', tenantId, async () => {
             const collectionStartedAt = new Date();
-            const api = await fetchApplicationsPayloadFromApi(null, { companyId: context.companyId, tenantKey: `company:${context.companyId}` });
+            const api = await fetchApplicationsPayloadFromApi(null, {
+                companyId: context.companyId, tenantKey: `company:${context.companyId}`, sourceTenantId: tenantId
+            });
             await writeMicrosoftDashboardCache(pool,
                 'ApplicationPayloadCache', 'CompanyID, Payload',
                 [context.companyId, JSON.stringify(api)], collectionStartedAt
@@ -12563,6 +12625,8 @@ function isBackupRecoveryPayloadComplete(payload) {
     if (!Array.isArray(payload.storage.sites)) return false;
     if (!Array.isArray(payload.storage.users)) return false;
     if (!Array.isArray(payload.storage.inactiveUsers)) return false;
+    const reports = payload.sourceAudit?.reports;
+    if (reports && !Object.values(reports).some(report => report?.available === true)) return false;
     return true;
 }
 
@@ -12594,7 +12658,9 @@ app.get('/api/db/backup-recovery', authenticateToken, async (req, res) => {
         if (req.query?.cacheOnly === '1') return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         return await runOwnedDashboardCacheMiss(res, context.companyId, 'backup', tenantId, async () => {
             const collectionStartedAt = new Date();
-            const api = await fetchBackupRecoveryPayloadFromApi();
+            const api = await fetchBackupRecoveryPayloadFromApi(null, {
+                collectorContext: { companyId: context.companyId, sourceTenantId: tenantId, sourceKey: 'backup' }
+            });
             await writeMicrosoftDashboardCache(pool,
                 'BackupRecoveryPayloadCache', 'CompanyID, Payload',
                 [context.companyId, JSON.stringify(api)], collectionStartedAt
@@ -12694,11 +12760,13 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
                 route: 'auto_refresh', companyId, snapshotId: identity.sourceLineage.evidenceSnapshotId ?? null,
                 collectionStartedAt: identity.sourceLineage.collectedAt ?? null, sourceFetchedAt: fetchedAt ?? null
             });
+
             const signInCollection = identity.dashboardSourceMetrics?.signInCollection;
             const history = await readIdentityBackfill(pool, companyId, sourceTenantId).catch(error => {
                 console.warn('[Identity Backfill] Checkpoint read failed:', error.message);
                 return null;
             });
+
             const dashboard = await readIdentityDashboardMetrics(companyId, sourceTenantId, identityUsers, identity.metrics, fetchedAt);
             const cachedRoles = await getCachedRoleAssignments(companyId, sourceTenantId).catch(() => null);
             snapshots.identity = {
@@ -17871,11 +17939,23 @@ async function performBackupEvidenceCollection(companyId, collectionTrigger, col
     if (!backupEvidenceService) throw new Error('Backup evidence storage is not initialized');
     const sourceEndpoint = 'Microsoft Graph processed by StackCTRL Backup and Recovery';
     try {
-        await assertSharedGraphTenantForCompany(companyId);
+        const sourceTenantId = await assertSharedGraphTenantForCompany(companyId);
         const collectionStartedAt = new Date();
-        const payload = await fetchBackupRecoveryPayloadFromApi(null, { signal: collectorContext.signal || null, collectorContext: { ...collectorContext, companyId, sourceKey: 'backup' } });
+        const payload = await fetchBackupRecoveryPayloadFromApi(null, {
+            signal: collectorContext.signal || null,
+            collectorContext: { ...collectorContext, companyId, sourceTenantId, sourceKey: 'backup' }
+        });
         const dashboardPayload = buildBackupDashboardPayload({ tenantKey: 'sunbird', payload });
         await writeBackupRecoveryPayloadCache(companyId, dashboardPayload, { collectionStartedAt, signal: collectorContext.signal || null, collectorContext });
+        if (dashboardPayload.sourceAudit?.complete === false) {
+            return {
+                companyId: Number(companyId),
+                status: 'completed_with_warnings',
+                cachePublished: true,
+                sourceTenantId,
+                availableReports: dashboardPayload.summary.servicesCovered
+            };
+        }
         return backupEvidenceService.persistProcessedEvidence({ companyId, tenantKey: 'sunbird', payload: { ...dashboardPayload, collectionStartedAt: collectionStartedAt.toISOString() }, collectionTrigger, sourceEndpoint, signal: collectorContext.signal || null, timeoutMs: BACKUP_DATABASE_TIMEOUT_MS });
     } catch (error) {
         await backupEvidenceService.recordCollectionFailure({ companyId, tenantKey: 'sunbird', collectionTrigger, sourceEndpoint, error, timeoutMs: BACKUP_DATABASE_TIMEOUT_MS }).catch(() => {});
@@ -17897,13 +17977,18 @@ async function collectBackupEvidenceForConfiguredTenants({ trigger = 'scheduled_
     return { companyCount: companies.length, results };
 }
 
-async function performApplicationsEvidenceCollection(companyId, collectionTrigger) {
+async function performApplicationsEvidenceCollection(companyId, collectionTrigger, collectorContext = {}) {
     if (!applicationsEvidenceService) throw new Error('Applications evidence storage is not initialized');
     const sourceEndpoint = 'Microsoft Graph processed by StackCTRL Applications';
     try {
-        await assertSharedGraphTenantForCompany(companyId);
+        const sourceTenantId = await assertSharedGraphTenantForCompany(companyId);
         const collectionStartedAt = new Date();
-        const payload = await fetchApplicationsPayloadFromApi(null, { companyId, tenantKey: `company:${companyId}` });
+        const payload = await fetchApplicationsPayloadFromApi(null, {
+            companyId,
+            tenantKey: `company:${companyId}`,
+            sourceTenantId,
+            signal: collectorContext.signal || null
+        });
         const dashboardPayload = buildApplicationsDashboardPayload({ tenantKey: 'sunbird', payload });
         await writeMicrosoftDashboardCache(pool, 'ApplicationMetricsCache', 'CompanyID, TotalApps, ExternalApps, HighRiskApps, HighAccessApps', [companyId, dashboardPayload.summary.totalApplications, dashboardPayload.summary.externalApplications, dashboardPayload.summary.highRiskApps, dashboardPayload.summary.highAccessApps], collectionStartedAt);
         await writeMicrosoftDashboardCache(pool, 'ApplicationPayloadCache', 'CompanyID, Payload', [companyId, JSON.stringify(dashboardPayload)], collectionStartedAt);

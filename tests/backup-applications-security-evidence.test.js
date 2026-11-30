@@ -1,7 +1,8 @@
 const { buildBackupDashboardPayload } = require('../services/intelligence/backup-dashboard-processor');
 const { deriveBackupEvidence } = require('../services/intelligence/backup-evidence-store');
+const { createBackupEvidenceStore } = require('../services/intelligence/backup-evidence-store');
 const { buildApplicationsDashboardPayload } = require('../services/intelligence/applications-dashboard-processor');
-const { deriveApplicationsEvidence } = require('../services/intelligence/applications-evidence-store');
+const { createApplicationsEvidenceStore, deriveApplicationsEvidence } = require('../services/intelligence/applications-evidence-store');
 const { buildSecurityDashboardPayload } = require('../services/intelligence/security-dashboard-processor');
 const { deriveSecurityEvidence } = require('../services/intelligence/security-evidence-store');
 
@@ -45,6 +46,46 @@ test('applications evidence stores one row per application', () => {
     assert.equal(evidence.dashboardMetrics.totalApplications, 2);
     assert.equal(evidence.dashboardMetrics.externalApplications, 1);
     assert.equal(evidence.isComplete, true);
+});
+
+test('Backup and Applications evidence snapshots persist their resolved tenant scope', async () => {
+    const auditPayloads = [];
+    const connection = {
+        async beginTransaction() {},
+        async commit() {},
+        async rollback() {},
+        release() {},
+        async query(sql, parameters) {
+            if (sql.includes('INSERT INTO StackCTRLBackupEvidenceSnapshots')
+                || sql.includes('INSERT INTO StackCTRLApplicationsEvidenceSnapshots')) {
+                    const auditIndex = sql.includes('StackCTRLBackupEvidenceSnapshots') ? 26 : 25;
+                    auditPayloads.push(JSON.parse(parameters[auditIndex]));
+                return [{ insertId: auditPayloads.length }, []];
+            }
+            return [{ affectedRows: 1 }, []];
+        }
+    };
+    const pool = { query: async () => [[], []], getConnection: async () => connection };
+    const backupStore = createBackupEvidenceStore({ pool, logger: { log() {} } });
+    const applicationsStore = createApplicationsEvidenceStore({ pool, logger: { log() {} } });
+
+    await backupStore.persistProcessedEvidence({
+        companyId: 1,
+        payload: {
+            success: true,
+            sourceTenantId: 'tenant-A',
+            summary: { totalStorageGB: 1, servicesCovered: 3 },
+            storage: { byService: { onedrive: 1, sharepoint: 0, exchange: 0 }, users: [], sites: [], inactiveUsers: [] }
+        }
+    });
+    await applicationsStore.persistProcessedEvidence({
+        companyId: 1,
+        payload: { success: true, sourceTenantId: 'tenant-A', applications: [] }
+    });
+
+    assert.equal(auditPayloads.length, 2);
+    assert.equal(auditPayloads[0].tenantId, 'tenant-A');
+    assert.equal(auditPayloads[1].tenantId, 'tenant-A');
 });
 
 test('security evidence stores alerts, incidents, sign-ins, and indicators', () => {

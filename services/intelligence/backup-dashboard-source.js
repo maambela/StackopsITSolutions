@@ -78,23 +78,66 @@ function buildBackupRecommendations(summary, evidence) {
 function buildBackupDashboardSource({ payload = {}, summary = {}, storage = {} } = {}) {
     const mergedSummary = { ...(payload.summary || {}), ...summary };
     const mergedStorage = { ...(payload.storage || {}), ...storage };
+    const reportAvailability = payload.sourceAudit?.reports || mergedStorage.sourceAvailability || null;
+    const hasReportAvailability = reportAvailability && typeof reportAvailability === 'object';
+    const reportAvailable = key => {
+        if (!hasReportAvailability) return true;
+        const status = reportAvailability[key];
+        return typeof status === 'boolean' ? status : status?.available === true;
+    };
+    const allReportsAvailable = !hasReportAvailability || ['oneDrive', 'sharePoint', 'exchange'].every(reportAvailable);
+    const activityCoverageComplete = reportAvailable('oneDrive') && reportAvailable('exchange');
     const rows = buildBackupRows({ storage: mergedStorage });
     const userRows = rows.filter(row => row.service !== 'SharePoint');
-    const inactiveRows = userRows.filter(row => row.lastActivity && row.activityAge > 30);
+    const inactiveRows = activityCoverageComplete
+        ? userRows.filter(row => row.lastActivity && row.activityAge > 30)
+        : [];
     const staleRows = rows.filter(row => row.lastActivity && row.activityAge > 90);
     const highStorageRows = rows.filter(row => row.storageGB >= 20);
-    const backupCoverageScore = Math.round((numberValue(mergedSummary.servicesCovered, 3) / 3) * 100);
-    const dataExposureRiskScore = Math.min(100, Math.round((inactiveRows.length * 3) + (highStorageRows.length * 5) + numberValue(mergedStorage.inactiveUserStorageGB) / 10));
+    const servicesCovered = hasReportAvailability
+        ? ['oneDrive', 'sharePoint', 'exchange'].filter(reportAvailable).length
+        : numberValue(mergedSummary.servicesCovered, 3);
+    const backupCoverageScore = Math.round((servicesCovered / 3) * 100);
+    const dataExposureRiskScore = allReportsAvailable
+        && (!hasReportAvailability || mergedStorage.inactiveUserStorageGB != null)
+        ? Math.min(100, Math.round((inactiveRows.length * 3) + (highStorageRows.length * 5) + numberValue(mergedStorage.inactiveUserStorageGB) / 10))
+        : null;
     const recommendations = buildBackupRecommendations(mergedSummary, { inactiveRows: inactiveRows.length, staleRows: staleRows.length });
+    const storageMetric = (summaryValue, storageValue, sourceKey) => {
+        if (!reportAvailable(sourceKey)) return null;
+        const value = summaryValue !== undefined ? summaryValue : storageValue;
+        return value === null || value === undefined ? (hasReportAvailability ? null : 0) : numberValue(value);
+    };
+    const hasSummaryMetric = key => Object.prototype.hasOwnProperty.call(mergedSummary, key);
+    const oneDriveStorageGB = storageMetric(mergedSummary.oneDriveStorageGB, mergedStorage.byService?.onedrive, 'oneDrive');
+    const sharePointStorageGB = storageMetric(mergedSummary.sharePointStorageGB, mergedStorage.byService?.sharepoint, 'sharePoint');
+    const exchangeStorageGB = storageMetric(mergedSummary.exchangeStorageGB, mergedStorage.byService?.exchange, 'exchange');
+    const totalStorageGB = hasSummaryMetric('totalStorageGB')
+        ? (mergedSummary.totalStorageGB == null ? null : numberValue(mergedSummary.totalStorageGB))
+        : (allReportsAvailable && [oneDriveStorageGB, sharePointStorageGB, exchangeStorageGB].every(Number.isFinite)
+            ? oneDriveStorageGB + sharePointStorageGB + exchangeStorageGB
+            : null);
     const dashboardMetrics = {
-        totalStorageGB: numberValue(mergedSummary.totalStorageGB),
-        oneDriveStorageGB: numberValue(mergedSummary.oneDriveStorageGB, mergedStorage.byService?.onedrive),
-        sharePointStorageGB: numberValue(mergedSummary.sharePointStorageGB, mergedStorage.byService?.sharepoint),
-        exchangeStorageGB: numberValue(mergedSummary.exchangeStorageGB, mergedStorage.byService?.exchange),
-        activeUsersCount: numberValue(mergedSummary.activeUsersCount),
-        inactiveUsersCount: numberValue(mergedSummary.inactiveUsersCount, inactiveRows.length),
-        servicesCovered: numberValue(mergedSummary.servicesCovered, 3),
-        inactiveUserStorageGB: numberValue(mergedStorage.inactiveUserStorageGB),
+        totalStorageGB,
+        oneDriveStorageGB,
+        sharePointStorageGB,
+        exchangeStorageGB,
+        activeUsersCount: activityCoverageComplete
+            ? (hasSummaryMetric('activeUsersCount')
+                ? (mergedSummary.activeUsersCount == null ? null : numberValue(mergedSummary.activeUsersCount))
+                : 0)
+            : null,
+        inactiveUsersCount: activityCoverageComplete
+            ? (hasSummaryMetric('inactiveUsersCount')
+                ? (mergedSummary.inactiveUsersCount == null ? null : numberValue(mergedSummary.inactiveUsersCount))
+                : inactiveRows.length)
+            : null,
+        servicesCovered,
+        inactiveUserStorageGB: activityCoverageComplete
+            ? (Object.prototype.hasOwnProperty.call(mergedStorage, 'inactiveUserStorageGB')
+                ? (mergedStorage.inactiveUserStorageGB == null ? null : numberValue(mergedStorage.inactiveUserStorageGB))
+                : 0)
+            : null,
         backupConfigured: mergedSummary.backupConfigured ?? null,
         backupCoverageScore,
         dataExposureRiskScore,

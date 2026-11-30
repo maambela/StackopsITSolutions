@@ -151,7 +151,14 @@ function createApplicationsEvidenceStore({ pool, logger = console, now = () => n
                     metrics.excessivePermissionApps, metrics.groupAssignedApps, metrics.applicationGovernanceScore,
                     metrics.userCount, metrics.groupCount, metrics.recommendationsCount,
                     evidence.stackctrlRiskScore, evidence.stackctrlHealthScore, JSON.stringify(metrics),
-                    JSON.stringify({ source: 'stackctrl_processed_applications_dashboard', collectionTrigger, sourceEndpoint, credentialSource: 'environment', credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)' }),
+                    JSON.stringify({
+                        source: 'stackctrl_processed_applications_dashboard',
+                        tenantId: payload?.sourceTenantId || null,
+                        collectionTrigger,
+                        sourceEndpoint,
+                        credentialSource: 'environment',
+                        credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)'
+                    }),
                     crypto.createHash('sha256').update(JSON.stringify({ rows: evidence.evidenceRows, dashboardMetrics: metrics })).digest('hex'),
                     evidence.incompleteReason
                 ]
