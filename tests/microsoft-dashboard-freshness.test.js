@@ -55,6 +55,19 @@ test('dashboard freshness describes an available, outdated, updating, or unavail
     assert.match(update({ fetchedAt: new Date(Date.now() - 360000).toISOString() }), /^Outdated · Last updated /);
     assert.equal(update({ refreshing: true }), 'Updating…');
     assert.equal(update(null), 'Temporarily unavailable');
+    assert.equal(update({ collectionStartedAt: new Date().toISOString() }), 'Temporarily unavailable');
+    assert.match(update({ fetchedAt: new Date().toISOString(), findingLoadState: 'error' }), /^Refresh incomplete · Last updated /);
+});
+
+test('dashboard freshness follows each collector cadence rather than the browser polling interval', () => {
+    const getLimit = vm.runInNewContext(section(client, 'function microsoftDashboardFreshnessLimit', 'function updateMicrosoftDashboardCardTimestamp') +
+        '\nmicrosoftDashboardFreshnessLimit;', { microsoftDashboardCollectionIntervals: { identity: 45 * 60000 } });
+    assert.equal(getLimit('identity'), 45 * 60000);
+    assert.equal(getLimit('devices'), 30 * 60000);
+    assert.equal(getLimit('email'), 60 * 60000);
+    assert.equal(getLimit('security'), 30000);
+    assert.equal(getLimit('applications'), 60 * 60000);
+    assert.equal(getLimit('backup'), 6 * 60 * 60000);
 });
 
 test('Microsoft project card footer shows only the last updated timestamp when data is available', () => {

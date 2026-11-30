@@ -367,6 +367,26 @@ test('Cloudflare zone discovery preserves HTTP status and zone count by response
    }
 });
 
+test('Network Security follows zone pages and excludes zones from another account', async () => {
+    const requestedPages = [];
+    const client = { async get(url, options) {
+        if (url !== '/zones') return { status: 200, data: { result: [] } };
+        const { params } = options;
+        assert.equal(params['account.id'], 'sunbird-account');
+        assert.equal(params.type, 'full,partial,secondary,internal');
+        const page = params.page || 1;
+        requestedPages.push(page);
+        return { status: 200, data: { result_info: { page, total_pages: 2 }, result: page === 1
+            ? [{ id: 'one', name: 'sunbird.eu', account: { id: 'sunbird-account' } }]
+            : [{ id: 'two', name: 'internal.test', account: { id: 'sunbird-account' } }, { id: 'other', name: 'other.test', account: { id: 'other-account' } }]
+        } };
+    } };
+    const result = await getCloudflareNetworkSecuritySummary({ client, accountId: 'sunbird-account', apiToken: 'fixture' });
+    assert.deepEqual(requestedPages, [1, 2]);
+    assert.deepEqual(result.zones.map(zone => zone.name), ['sunbird.eu', 'internal.test']);
+    assert.equal(result.sections.zones.status, 'error');
+});
+
 test('saved raw history is reachable beyond one API page and tenant boundaries remain enforced', async () => {
     const pool = fakePool(), journal = createRawEvidenceJournal({ persistenceEnabled: true, pool });
     const records = Array.from({ length: 1005 }, (_, index) => rawSecurityRecord({ id: String(index) }, {

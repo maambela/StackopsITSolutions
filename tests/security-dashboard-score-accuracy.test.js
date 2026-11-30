@@ -94,3 +94,26 @@ test('Security metrics rendering labels unavailable values without NaN or zero b
     assert.doesNotMatch(html, /NaN/);
     assert.match(html, /Protected Apps<\/span><strong>Unavailable<\/strong>\s*<\/div>\s*<i><\/i>/);
 });
+
+test('Network Security shows one Sunbird zone on the card and all zones in Overview', () => {
+    const project = { id: 10 };
+    const ui = vm.runInNewContext([
+        section('function normalizeNetworkSecurityData', 'function getCurrentNetworkSecurityData'),
+        section('function getNetworkSecurityObservedCount', 'async function fetchNetworkSecurityCardData'),
+        section('function renderNetworkSecurityOverview', 'function renderSunbirdNetworkSecurityDashboard'),
+        '({ normalizeNetworkSecurityData, updateNetworkSecurityProjectCard, renderNetworkSecurityOverview });'
+    ].join('\n'), {
+        mockProjects: [project], latestNetworkSecurityData: null,
+        compactNetworkIdentityProvider: String, escapeIdentityText: String, saveProjectCardToCache() {},
+        buildCloudflareSecuritySignals: () => ({ alerts: [], incidents: [] }), renderNetworkEvidencePopover: () => '',
+        formatNetworkSecurityDate: String, networkSecurityBoolLabel: String
+    });
+    const snapshot = { success: true, sections: { zones: { status: 'ok' } }, zones: [{ name: 'alpha.test' }, { name: 'sunbird.eu' }] };
+    ui.updateNetworkSecurityProjectCard(snapshot);
+    assert.equal(project.cardFooter, 'Zones: sunbird.eu');
+    assert.match(ui.renderNetworkSecurityOverview(ui.normalizeNetworkSecurityData(snapshot)), /Cloudflare Zones<\/span><strong>alpha.test<br>sunbird.eu<\/strong>/);
+    for (const [status, label] of [['permission_unavailable', 'Permission unavailable'], ['empty', 'None returned'], ['error', 'Unavailable']]) {
+        ui.updateNetworkSecurityProjectCard({ success: true, zones: [], sections: { zones: { status } } });
+        assert.equal(project.cardFooter, `Zones: ${label}`);
+    }
+});

@@ -8,6 +8,22 @@ const source = { provider: 'Cloudflare', endpoint: '/accounts/private/audit', st
 const raw = { id: 'fixture', createdDateTime: '2026-11-17T10:12:34Z', status: { errorCode: 0 }, userDisplayName: 'Gary', appDisplayName: 'Loop' };
 const record = rawSecurityRecord(raw, { companyId: 7, provider: 'Microsoft Graph', endpoint: '/v1.0/auditLogs/signIns', recordType: 'signin' });
 
+test('active Security Insights expose the affected asset and dismissed findings stay in raw evidence only', () => {
+    const server = fs.readFileSync(require.resolve('../server'), 'utf8');
+    const start = server.indexOf('function buildCloudflarePollingSecurityAlerts');
+    const end = server.indexOf('async function runSecurityGraphSource', start);
+    const build = vm.runInNewContext(server.slice(start, end) + '\nbuildCloudflarePollingSecurityAlerts;');
+    const active = { id: 'one', issue_class: 'always_use_https_not_enabled', subject: 'example.test', severity: 'Low', status: 'active' };
+    const records = [active, { ...active, id: 'two', dismissed: true }, { ...active, id: 'three', user_classification: 'false_positive' }]
+        .map(payload => ({ payload, recordType: 'securityInsights' }));
+    const alerts = build({ rawSecurityRecords: records });
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].title, 'always use https not enabled');
+    assert.equal(alerts[0].domain, 'example.test');
+    assert.equal(alerts[0].sourceSeverity, 'Low');
+    assert.equal(records.length, 3);
+});
+
 test('one failed Graph authentication skips all dependent Security sources and a later bearer recovers', async () => {
     const server = fs.readFileSync(require.resolve('../server'), 'utf8');
     const start = server.indexOf('async function runSecurityGraphSource');

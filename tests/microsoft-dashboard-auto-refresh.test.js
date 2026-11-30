@@ -217,6 +217,7 @@ test('saved snapshot route is authenticated, company-scoped, and never invokes G
         } },
         parseReportJson: (value, fallback) => value == null ? fallback : JSON.parse(value),
         sameMicrosoftTenant: require('../services/intelligence/microsoft-source-availability').sameMicrosoftTenant,
+        process: { env: { IDENTITY_EVIDENCE_COLLECTION_INTERVAL_MS: '2700000' } },
         selectScopedEmailDashboard,
         logEmailDashboardCache() {},
         console: { warn() {} }
@@ -235,6 +236,7 @@ test('saved snapshot route is authenticated, company-scoped, and never invokes G
     assert.equal(saved.statusCode, 200);
     assert.equal(saved['Cache-Control'], 'no-store');
     assert.equal(saved.body.companyId, 25);
+    assert.equal(saved.body.collectionIntervals.identity, 2700000);
     assert.deepEqual(checkedTables, ['SecurityEventsPayloadCache', 'EmailSecurityPayloadCache', 'ApplicationPayloadCache', 'BackupRecoveryPayloadCache']);
     assert.equal(saved.body.snapshots.email.complete, true);
     assert.equal(saved.body.snapshots.email.summary.activeThreats, 7);

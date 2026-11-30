@@ -46,6 +46,10 @@ test('Cloudflare audit requires verified token identity, GET, success and 2xx be
     assert.doesNotMatch(record.presentation.description, /read-only/i);
     const p = interpretRawEvidence(record, { platformTokenIds: ['verified-token'] });
     assert.equal(p.routine, true); assert.equal(p.activityClass, 'platform');
+    const historyRead = row({ ...audit, actor: { token_id: 'verified-token', token_name: 'StackCTRL' },
+        raw: { method: 'GET', status_code: 200, uri: '/client/v4/accounts/test/logs/audit/entry/history' } }, 'accountLogs', 'Cloudflare');
+    assert.equal(interpretRawEvidence(historyRead, { platformTokenIds: ['verified-token'] }).routine, true);
+    assert.equal(interpretRawEvidence(historyRead, { platformTokenIds: ['different-token'] }).routine, false);
     for (const payload of [
         { ...audit, action: { ...audit.action, result: 'failure' } },
         { ...audit, raw: { ...audit.raw, method: 'POST' } },

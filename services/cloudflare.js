@@ -352,7 +352,18 @@ async function fetchCloudflareEndpoint(client, endpoint, accountId, options = {}
   const previous = collector?.getState('Cloudflare', url);
   const incremental = !options.range?.explicit && ['stored', 'memory_only'].includes(previous?.storageStatus) && previous.completeThrough && Date.now() - Date.parse(previous.lastReconciledAt || '') < 3600000;
   let query = typeof endpoint.query === 'function' ? endpoint.query(accountId) : endpoint.query;
-  if (endpoint.key === 'zones') query = { ...query, 'account.id': accountId };
+  if (endpoint.key === 'zones') {
+    const response = await fetchCloudflarePages(client, url, {
+      'account.id': accountId, per_page: 50, type: 'full,partial,secondary,internal'
+    }, { signal: options.signal, requireCollection: true });
+    const returned = getList(response);
+    const zones = returned.filter(zone => zone?.id && typeof zone.name === 'string' && zone.name.trim() &&
+      (!zone.account?.id || zone.account.id === accountId));
+    if (zones.length === returned.length) return response;
+    return { ...response, result: zones, collection: {
+      ...response.collection, complete: false, error: 'Cloudflare returned a zone without a valid name, ID or account scope.'
+    } };
+  }
   if (['accessLogs', 'auditLogs', 'accountLogs', 'notificationHistory'].includes(endpoint.key)) {
     const range = options.range || { since: new Date(Date.now() - (Number(process.env.SECURITY_EVIDENCE_HISTORY_DAYS) || 15) * 86400000).toISOString(), until: new Date().toISOString() };
     const since = incremental ? new Date(Math.max(Date.parse(range.since), Date.parse(previous.completeThrough) - 300000)).toISOString() : range.since;

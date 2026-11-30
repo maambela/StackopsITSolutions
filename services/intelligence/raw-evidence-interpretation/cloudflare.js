@@ -8,19 +8,21 @@ function audit(record, { platformTokenIds = [] } = {}) {
     const succeeded = result === 'success' || action.result === true;
     p.outcome = succeeded ? 'Successful' : result === 'failure' || action.result === false ? 'Failed' : result || (httpStatus ? 'HTTP ' + httpStatus : 'Outcome not provided');
     p.action = first(action.description, action.type);
-    p.actor = first(r.actor?.email, r.actor?.token?.name, r.actor?.name);
+    p.actor = first(r.actor?.email, r.actor?.token_name, r.actor?.token?.name, r.actor?.name);
     p.asset = first(r.resource?.display_name, r.resource?.name, r.resource?.type, r.resource?.product, r.account?.name);
     const auditRead = (method === 'GET' && /^\/(?:client\/v4\/)?accounts\/[^/]+\/(logs\/audit|audit_logs)(?:\?|$)/.test(uri)) || ['Get account audit logs (Version 2)', 'Get account audit logs'].includes(action.description);
     p.title = auditRead ? 'Cloudflare account audit logs accessed' : p.action || 'Unclassified Cloudflare account activity';
     p.description = `${p.actor || 'The recorded actor'}${p.action ? ' performed "' + p.action + '"' : ' generated an account audit record'}${p.asset ? ' involving ' + p.asset : ''}. ${result || action.result === true || action.result === false ? 'Cloudflare reported: ' + p.outcome.toLowerCase() + '.' : 'The operation outcome was not supplied.'}`;
     // A token name is not proof of ownership, scope or read-only permissions.
-    const knownToken = Boolean(r.actor?.token?.id && platformTokenIds.includes(String(r.actor.token.id)));
-    const auditedEndpoint = /^\/(?:client\/v4\/)?accounts\/[^/]+\/(logs\/audit|audit_logs)(?:\?|$)/.test(uri);
-    p.routine = knownToken && auditedEndpoint && method === 'GET' && succeeded && httpStatus >= 200 && httpStatus < 300 && !record.severity;
+    const tokenId = first(r.actor?.token_id, r.actor?.token?.id);
+    const knownToken = Boolean(tokenId && platformTokenIds.includes(tokenId));
+    const path = uri.split('?')[0].replace(/^\/client\/v4/, '');
+    const pollingEndpoint = path === '/zones' || /^\/accounts\/[^/]+\/(?:logs\/audit(?:\/[^/]+\/history)?|audit_logs|alerting\/v3\/history|security-center\/insights|access\/logs\/access_requests)$/.test(path);
+    p.routine = knownToken && pollingEndpoint && method === 'GET' && succeeded && httpStatus >= 200 && httpStatus < 300 && !record.severity;
     p.activityClass = p.routine ? 'platform' : p.outcome === 'Failed' || httpStatus >= 400 ? 'security' : 'administrative';
-    p.securitySignificance = p.routine ? 'A configured StackCTRL token successfully read account audit logs. This matches platform polling; the full record remains retained.'
+    p.securitySignificance = p.routine ? 'A configured StackCTRL token successfully read a monitored Cloudflare feed. This matches platform polling.'
         : 'This audit record describes an administrative API operation. A successful request does not prove it was authorised. Token permissions cannot be inferred from its name.';
-    p.sections = [section('Actor and action', [['Actor', p.actor], ['Actor type', r.actor?.type], ['API token', r.actor?.token?.name], ['Action', p.action], ['Result', p.outcome]]),
+    p.sections = [section('Actor and action', [['Actor', p.actor], ['Actor type', r.actor?.type], ['API token', first(r.actor?.token_name, r.actor?.token?.name)], ['Action', p.action], ['Result', p.outcome]]),
         section('Resource and origin', [['Account', r.account?.name], ['Resource', p.asset], ['IP address', r.actor?.ip_address], ['Interface', r.actor?.context], ['HTTP result', httpStatus || null]])];
     return p;
 }
@@ -68,11 +70,13 @@ function notification(record) {
 }
 function finding(record) {
     const r = record.rawPayload, p = base(record, 'Cloudflare', record.recordType === 'casbFindings' ? 'CASB findings' : 'Security Center insights', 'Cloud Security', 'cloudflare.finding.v1');
-    p.title = first(r.title, r.name, r.description, r.issue_type) || 'Cloudflare security finding';
-    p.description = first(r.description, r.message) || `Cloudflare returned a ${first(r.issue_type, r.type) || 'security'} finding${r.status ? ' with status ' + r.status : ''}.`;
-    p.asset = first(r.resource?.name, r.domain, r.hostname); p.outcome = first(r.status); p.activityClass = 'security'; p.action = 'Provider finding reported';
+    p.title = first(r.title, r.name, readable(r.issue_class), r.description, r.issue_type) || 'Cloudflare security finding';
+    p.description = first(r.description, r.message, r.payload?.detection_method) || `Cloudflare returned a ${first(r.issue_type, r.type) || 'security'} finding${r.status ? ' with status ' + r.status : ''}.`;
+    p.asset = first(r.subject, r.resource?.name, r.domain, r.hostname);
+    p.outcome = r.dismissed === true ? 'Dismissed' : first(r.status);
+    p.activityClass = 'security'; p.action = 'Provider finding reported';
     p.securitySignificance = 'A provider finding describes the reported issue. It does not independently establish exploitation or a breach.';
-    p.sections = [section('Provider finding', [['Issue', first(r.issue_type, r.type)], ['Description', p.description], ['Resource', p.asset], ['State', p.outcome], ['Recommended action', r.recommendation]])];
+    p.sections = [section('Provider finding', [['Issue', first(r.issue_type, r.type)], ['Description', p.description], ['Resource', p.asset], ['State', p.outcome], ['Recommended action', first(r.resolve_text, r.recommendation)]])];
     return p;
 }
 function traffic(record) {

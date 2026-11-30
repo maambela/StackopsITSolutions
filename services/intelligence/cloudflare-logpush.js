@@ -192,6 +192,74 @@ function apiEvidence(sourceType, record, summary) {
     };
 }
 
+function buildCloudflareAuditFinding(record) {
+    const hasStructuredAction = record.action && typeof record.action === 'object';
+    const action = text(hasStructuredAction ? record.action.type : record.action || record.action_type || record.type || record.operation).toLowerCase();
+    const resource = text(record.resource?.display_name || record.resource?.name || record.resource?.product || record.resource?.type ||
+        record.resource_type || record.zone_name || record.zone?.name || record.name || (typeof record.resource === 'string' ? record.resource : null)).slice(0, 200);
+    const method = text(record.raw?.method).toUpperCase();
+    const path = text(record.raw?.uri).split('?')[0];
+    const target = `${resource} ${path} ${hasStructuredAction ? record.action.description || '' : action}`.toLowerCase().replace(/_/g, ' ');
+    const mutation = /\b(?:creat(?:e|ed)|updat(?:e|ed)|delet(?:e|ed)|modif(?:y|ied)|chang(?:e|ed))\b/.test(action);
+    if (!mutation || method === 'GET' || method === 'HEAD' ||
+        !/\b(?:security|firewall|waf|gateway|access|polic(?:y|ies)|dns|rules?|rulesets?|tunnels?|members?|roles?|tokens?|ssl|tls)\b/.test(target)) return null;
+
+    const result = hasStructuredAction ? record.action.result : record.result;
+    const statusCode = Number(record.raw?.status_code);
+    const failed = result === false || /^(?:failure|failed)$/i.test(text(result)) || statusCode >= 400;
+    const succeeded = !failed && (result === true || /^(?:success|successful)$/i.test(text(result)) || (statusCode >= 200 && statusCode < 300));
+    const outcome = failed ? 'failed' : succeeded ? 'successful' : 'unverified';
+    const occurredAt = record.action?.time || record.timestamp || record.created_at || null;
+    const actor = text(record.actor?.email || record.actor?.token_name || record.actor?.token?.name || record.actor?.name).slice(0, 200);
+    const zone = text(record.zone?.name).slice(0, 200);
+    const id = text(record.id) || (occurredAt && `${action}|${resource}|${actor}|${occurredAt}`);
+    if (!id) return null;
+    const detectionId = failed ? 'cloudflare_security_configuration_change_failed' : 'cloudflare_security_configuration_change';
+    return {
+        id: findingId(detectionId, id), detectionId,
+        title: failed ? 'Cloudflare security configuration change attempt failed' : 'Cloudflare security configuration change reported',
+        description: `Cloudflare reported a ${outcome} ${action} operation${resource ? ` affecting ${resource}` : ''}. Review the actor and change approval.`,
+        impact: 'Changes to security controls can affect protection or access. This finding records the provider outcome and requires a review of the intended configuration.',
+        severity: 'unassessed', confidence: succeeded || failed ? 'medium' : 'low',
+        confidenceReason: 'Cloudflare supplied the administrative action. Approval and downstream impact require independent verification.',
+        status: 'needs_investigation', source: 'Cloudflare',
+        affectedEntities: { users: record.actor?.email ? [actor] : [], devices: [], ipAddresses: [], resources: [resource, zone].filter(Boolean) },
+        evidence: [{ sourceType: 'cloudflare_audit_log', sourceId: record.id || null, eventTime: occurredAt,
+            summary: `Provider-reported ${action}: ${outcome}`, details: { provider: 'Cloudflare', action, actor: actor || null, outcome,
+                resource: resource || null, zone: zone || null, httpStatus: statusCode || null } }],
+        recommendedAction: 'Review the Cloudflare audit entry and resource history, compare with the approved change, and verify the affected control.',
+        assessmentBasis: 'Cloudflare account audit evidence.'
+    };
+}
+
+function buildCloudflareDdosFindings(records) {
+    const findings = new Map();
+    for (const { recordType, payload } of records) {
+        if (recordType !== 'notificationHistory' || !payload) continue;
+        const type = payload.alert_type;
+        if (type !== 'dos_attack_l7' && type !== 'dos_attack_l4') continue;
+        const eventTime = providerTimestamp(payload.sent || payload.ts);
+        const alertId = payload.alert_correlation_id || (payload.policy_id && eventTime ? `${payload.policy_id}|${eventTime}` : payload.id);
+        if (!alertId || !eventTime) continue;
+        const id = findingId(type, alertId);
+        const layer = type === 'dos_attack_l7' ? 'HTTP' : 'network';
+        const resource = text(payload.data?.zone_name || payload.data?.hostname || payload.zone_name).slice(0, 200);
+        findings.set(id, {
+            id, detectionId: 'cloudflare_ddos_notification', title: `Cloudflare reported a mitigated ${layer} DDoS attack`,
+            description: `Cloudflare issued a ${layer} DDoS attack notification${resource ? ` for ${resource}` : ''}. Check the reported event and affected service.`,
+            impact: 'Cloudflare detected and mitigated attack traffic. Availability and origin impact require separate verification.',
+            severity: 'unassessed', confidence: 'high', confidenceReason: 'Cloudflare issued a native DDoS attack notification.',
+            status: 'needs_investigation', source: 'Cloudflare',
+            affectedEntities: { users: [], devices: [], ipAddresses: [], resources: resource ? [resource] : [] },
+            evidence: [{ sourceType: 'cloudflare_notification', sourceId: payload.id || null, eventTime,
+                summary: 'Cloudflare DDoS notification', details: { provider: 'Cloudflare', type, resource: resource || null } }],
+            recommendedAction: 'Review the DDoS event and compare it with service availability and origin telemetry.',
+            assessmentBasis: 'Cloudflare notification history.'
+        });
+    }
+    return [...findings.values()];
+}
+
 function buildCloudflareApiFindings(summary = {}, { minimumRepeatedAccessDenials = 3 } = {}) {
     const findings = [];
     const deniedGroups = new Map();
@@ -233,28 +301,19 @@ function buildCloudflareApiFindings(summary = {}, { minimumRepeatedAccessDenials
         });
     });
 
-    (Array.isArray(summary.auditLogs) ? summary.auditLogs : []).forEach((record, index) => {
-        const action = text(record.action || record.action_type || record.type || record.operation).toLowerCase();
-        const resource = text(record.resource || record.resource_type || record.zone_name || record.zone || record.name);
-        if (!/create|update|delete|modify|change/.test(action) || !/security|firewall|waf|gateway|access|policy|dns|rule/.test(`${action} ${resource}`.toLowerCase())) return;
-        findings.push({
-            id: findingId('cloudflare_security_configuration_change', record.id || `${action}|${resource}|${record.created_at || record.timestamp || index}`),
-            detectionId: 'cloudflare_security_configuration_change',
-            title: 'Cloudflare security configuration change observed',
-            description: `Cloudflare returned an audit record for ${action || 'a change'}${resource ? ` affecting ${resource}` : ''}. The returned audit record does not by itself establish whether the change was authorised.`,
-            impact: 'A security configuration change can affect protection or access controls. Authorisation and downstream impact require review.',
-            severity: 'unassessed',
-            confidence: 'low',
-            confidenceReason: 'The current evidence is one Cloudflare audit record; change approval and before/after configuration are not available in the returned data.',
-            status: 'needs_investigation',
-            source: 'Cloudflare',
-            affectedEntities: { users: [], devices: [], ipAddresses: [], resources: resource ? [resource] : [] },
-            evidence: [apiEvidence('cloudflare_audit_log', record, `Audit ${action || 'change'}${resource ? ` — ${resource}` : ''}`)],
-            recommendedAction: 'Verify the change against an approved request, identify the actor and affected control, and confirm the intended protection remains in place.',
-            assessmentBasis: 'Cloudflare returned a security-relevant audit record. Stack CTRL does not infer intent or unauthorised activity from one record.'
-        });
-    });
-    return findings;
+    const auditIds = new Set();
+    for (const records of [summary.accountLogs, summary.auditLogs]) {
+        for (const record of Array.isArray(records) ? records : []) {
+            if (!record) continue;
+            const auditFinding = buildCloudflareAuditFinding(record);
+            if (!auditFinding) continue;
+            const id = record.id || auditFinding.id;
+            if (auditIds.has(id)) continue;
+            auditIds.add(id);
+            findings.push(auditFinding);
+        }
+    }
+    return [...findings, ...buildCloudflareDdosFindings(summary.rawSecurityRecords || [])];
 }
 
 module.exports = {

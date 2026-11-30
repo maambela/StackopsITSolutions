@@ -606,7 +606,9 @@ async function writeMicrosoftDashboardCache(connection, table, columnList, value
         const payload = JSON.parse(values[1]);
         const sourceTenantId = payload.sourceTenantId || getCollectionTenant(values[0]);
         if (!sourceTenantId) return; // A company-only cache entry cannot establish provenance.
-        values = [values[0], JSON.stringify(Array.isArray(payload) ? { sourceTenantId, assignments: payload } : { ...payload, sourceTenantId })];
+        values = [values[0], JSON.stringify(Array.isArray(payload) ? { sourceTenantId, assignments: payload } : {
+            ...payload, sourceTenantId, collectionStartedAt: payload.collectionStartedAt || collectionStartedAt.toISOString()
+        })];
     }
     const columns = columnList.split(', ');
     const placeholders = Array(columns.length + 1).fill('?').join(', ');
@@ -12438,7 +12440,7 @@ app.get('/api/db/identity-metrics', authenticateToken, async (req, res) => {
             ORDER BY CollectedAt DESC, ID DESC LIMIT 1`, [context.companyId, tenantId]);
         const metrics = parseReportJson(rows[0]?.DashboardMetricsJson, null);
         if (metrics) return res.json({ success: true, source: 'db', sourceTenantId: tenantId,
-            fetchedAt: rows[0].SourceFetchedAt || rows[0].CollectedAt,
+            fetchedAt: rows[0].SourceFetchedAt || rows[0].CollectedAt, collectionStartedAt: rows[0].CollectedAt,
             metrics: { ...metrics, adminRoles: metrics.privilegedUsers } });
 
         if (req.query?.cacheOnly === '1') return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
@@ -12491,7 +12493,7 @@ app.get('/api/db/identity-details', authenticateToken, async (req, res) => {
                     totalUsers: usersWithRoles.length,
                     users: usersWithRoles,
                     roleAssignments,
-                    fetchedAt: saved.sourceLineage.sourceFetchedAt || saved.sourceLineage.collectedAt
+                    fetchedAt: saved.sourceLineage.sourceFetchedAt || saved.sourceLineage.collectedAt, collectionStartedAt: saved.sourceLineage.collectedAt
                 });
             }
         }
@@ -12789,7 +12791,7 @@ async function readSavedDeviceDashboard(companyId, sourceTenantId, { metricsOnly
             ORDER BY CollectedAt DESC, ID DESC LIMIT 1`, [companyId, sourceTenantId]);
         const metrics = parseReportJson(rows[0]?.DashboardMetricsJson, null);
         return metrics ? { success: true, source: 'db', sourceTenantId,
-            fetchedAt: rows[0].SourceFetchedAt || rows[0].CollectedAt, metrics } : null;
+            fetchedAt: rows[0].SourceFetchedAt || rows[0].CollectedAt, collectionStartedAt: rows[0].CollectedAt, metrics } : null;
     }
     const devices = await devicesAdapter({
         pool,
@@ -12806,6 +12808,7 @@ async function readSavedDeviceDashboard(companyId, sourceTenantId, { metricsOnly
             source: 'db',
             sourceTenantId,
             fetchedAt: devices.sourceLineage.sourceFetchedAt || devices.sourceLineage.collectedAt,
+            collectionStartedAt: devices.sourceLineage.collectedAt,
             summary: devices.metrics,
             metrics: devices.metrics,
             devices: deviceRows,
@@ -12855,7 +12858,7 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
             snapshots.identity = {
                 success: true,
                 source: 'db',
-                companyId, sourceTenantId, fetchedAt, signInCollection,
+                companyId, sourceTenantId, fetchedAt, collectionStartedAt: identity.sourceLineage.collectedAt, signInCollection,
                 backfillUpdatedAt: history?.state?.updatedAt,
                 summary: { ...dashboard.metrics, totalUsers: identityUsers.length },
                 metrics: dashboard.metrics,
@@ -12905,7 +12908,13 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
                 complete: key !== 'email' || (hasCompleteEmailThreatCoverage(snapshot) && snapshot.sourceAudit.mailActivityOk === true)
             }])
         );
-        return res.json({ success: true, companyId, sourceTenantId, snapshots: completeSnapshots });
+        return res.json({ success: true, companyId, sourceTenantId, snapshots: completeSnapshots,
+            collectionIntervals: Object.fromEntries(Object.entries({
+                identity: ['IDENTITY_EVIDENCE_COLLECTION_INTERVAL_MS', 30], devices: ['DEVICE_EVIDENCE_COLLECTION_INTERVAL_MS', 30],
+                email: ['EMAIL_EVIDENCE_COLLECTION_INTERVAL_MS', 60], applications: ['APPLICATIONS_EVIDENCE_COLLECTION_INTERVAL_MS', 60],
+                backup: ['BACKUP_EVIDENCE_COLLECTION_INTERVAL_MS', 360]
+            }).map(([key, [setting, minutes]]) => [key, Math.max(60000, Number(process.env[setting]) || minutes * 60000)]))
+        });
     } catch (error) {
         console.warn('[Dashboard Snapshots] Read-only refresh failed:', error.message);
         return res.status(error.statusCode || 503).json({
@@ -14491,6 +14500,7 @@ async function serveSavedSunbirdIdentity(req, res) {
             tenant: tenant.clientId,
             fetchedAt,
             cachedFallback: true,
+            collectionStartedAt: snapshot.sourceLineage.collectedAt,
             backfillUpdatedAt: backfill?.state?.updatedAt,
             source: 'identity_evidence_snapshot',
             companyId: Number(tenant.companyId),
@@ -14814,7 +14824,7 @@ function normalizeSecurityStatus(value) {
 }
 
 function getSecurityEventTime(item) {
-    return item?.created || item?.createdDateTime || item?.eventTime || item?.timestamp || item?.updated || new Date().toISOString();
+    return item?.created || item?.createdDateTime || item?.eventTime || item?.timestamp || item?.updated || null;
 }
 
 function getSecuritySeverityRank(value) {
@@ -15428,13 +15438,17 @@ async function handleRealtimeSecurityAlert({ companyId, alert, provider, sourceT
 
 function buildCloudflarePollingSecurityAlerts(summary = {}) {
     // Only provider findings belong in the alert input to correlation. Access/audit events stay raw.
-    return (summary.rawSecurityRecords || []).filter(row => ['securityInsights', 'casbFindings'].includes(row.recordType)).map(({ payload, endpoint, recordType }) => ({
+    return (summary.rawSecurityRecords || []).filter(({ recordType, payload }) => payload && (
+        recordType === 'casbFindings' || (recordType === 'securityInsights' && payload.dismissed !== true &&
+            payload.user_classification !== 'false_positive' && !/^(resolved|closed|inactive)$/i.test(payload.status || ''))
+    )).map(({ payload, endpoint, recordType }) => ({
         id: payload.id || payload.uuid || crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex'),
-        title: payload.title || payload.name || payload.description || 'Not provided',
-        description: payload.description || null,
+        title: payload.title || payload.name || String(payload.issue_class || '').replace(/_/g, ' ') || payload.description || 'Cloudflare security finding',
+        description: payload.description || payload.payload?.detection_method || null,
         severity: payload.severity ?? null, sourceSeverity: payload.severity ?? null,
-        status: payload.status ?? null, created: payload.timestamp || payload.created_at || payload.created_on || null,
-        category: payload.category || null, source: 'Cloudflare', reportingSecuritySystem: 'Cloudflare', vendor: 'Cloudflare',
+        status: payload.status ?? null, created: payload.since || payload.timestamp || payload.created_at || payload.created_on || null,
+        category: payload.category || payload.issue_type || null, domain: typeof payload.subject === 'string' ? payload.subject : null,
+        source: 'Cloudflare', reportingSecuritySystem: 'Cloudflare', vendor: 'Cloudflare',
         cloudflareApiSignal: true, endpoint, recordType, rawPayload: payload
     }));
 }
@@ -16181,10 +16195,12 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
         const audit = securityCollectionSourceAudit(null, result);
         return audit.completed ? 'complete' : audit.partial ? 'partial' : 'unavailable';
     };
+    const hasVerifiedSource = Object.values(dashboardCoverage).some(Boolean) || sourceStatus(directoryAuditResult) === 'complete' ||
+        Object.values(identityRiskResult.sources || {}).some(source => source.status === 'complete') || cloudflareSourceStatus === 'available';
     const payload = {
         success: options.rawPreviewOnly || hasPrimaryEvidence || rawRecords.length > 0 || [alertsResult, incidentsResult, signInsResult, cloudflareResult].some(result => result.ok),
         sourceTenantId,
-        fetchedAt: new Date().toISOString(),
+        fetchedAt: hasVerifiedSource ? new Date().toISOString() : null,
         collectionStartedAt: collectionStartedAt.toISOString(),
         dashboardCoverage,
         coreCoverageComplete: Object.values(dashboardCoverage).every(Boolean),

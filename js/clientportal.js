@@ -1010,7 +1010,7 @@ const mockProjects = [
             { label: "Gateway Rules", value: ": ...", icon: "fas fa-filter" },
             { label: "Identity", value: ": ...", icon: "fas fa-id-card" }
         ],
-        cardFooter: "Fetching Cloudflare Zero Trust...",
+        cardFooter: "Zones: Loading…",
         isNetworkSecurityCard: true,
         dashboardType: "Security"
     }
@@ -5856,7 +5856,7 @@ async function loadSunbirdSecurityDashboardData() {
             } });
             clearTimeout(renderTimer);
             if (range !== sunbirdSecurityRange || session !== microsoftDashboardSession()) return;
-            if (isOlderMicrosoftDashboardData(data, sunbirdSecurityDashboardData)) {
+            if (!canReplaceSecurityDashboard(data, sunbirdSecurityDashboardData)) {
                 sunbirdSecurityDashboardData.findingLoadState = 'error';
                 renderSunbirdSecurityDashboard();
                 return;
@@ -10825,6 +10825,7 @@ let microsoftDashboardRefreshRequest = null;
 let microsoftDashboardRefreshController = null;
 let microsoftDashboardRefreshScope = null;
 let microsoftDashboardRefreshCompanyId = null;
+let microsoftDashboardCollectionIntervals = {};
 let microsoftDashboardEvidenceScope = null;
 let microsoftDashboardRefreshHandlersInstalled = false;
 let microsoftDashboardBatchUpdate = false;
@@ -10996,6 +10997,7 @@ async function refreshMicrosoftDashboardSnapshots() {
             microsoftDashboardRefreshCompanyId = Number(data.companyId);
             if (data.sourceTenantId) setMicrosoftDashboardEvidenceScope(`${Number(data.companyId)}:${String(data.sourceTenantId).toLowerCase()}`);
             microsoftDashboardRefreshFailureCount = 0;
+            if (data.collectionIntervals) microsoftDashboardCollectionIntervals = data.collectionIntervals;
             applyMicrosoftDashboardSnapshots(data.snapshots || {});
 
         } catch (error) {
@@ -11105,23 +11107,31 @@ function writeMicrosoftDashboardCache(key, data) {
 }
 
 function microsoftDashboardUpdateText(data, maxAgeMs = SUNBIRD_CARD_CACHE_TTL_MS) {
-    const time = Date.parse(data?.fetchedAt || data?.metrics?.LastUpdated || data?.collectionStartedAt || '');
+    const time = Date.parse(data?.fetchedAt || data?.metrics?.LastUpdated || '');
     if (!Number.isFinite(time)) return data?.refreshing ? 'Updating…' : 'Temporarily unavailable';
     const timestamp = new Date(time).toLocaleString(undefined, {
         month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
     });
-    return (Date.now() - time > maxAgeMs ? 'Outdated · ' : '') + 'Last updated ' + timestamp;
+    const state = data?.findingLoadState === 'error' ? 'Refresh incomplete · ' : Date.now() - time > maxAgeMs ? 'Outdated · ' : '';
+    return state + 'Last updated ' + timestamp;
 }
 
 function setMicrosoftDashboardUpdate(id, data, refreshing = false, maxAgeMs) {
     const subtitle = document.querySelector('#' + id + ' .sunbird-id-header h2 + p');
     if (!subtitle) return;
-    subtitle.textContent = microsoftDashboardUpdateText(data || { refreshing }, maxAgeMs);
+    const domain = id.replace(/^sunbird-|-dashboard$/g, '');
+    subtitle.textContent = microsoftDashboardUpdateText(data || { refreshing }, maxAgeMs ?? microsoftDashboardFreshnessLimit(domain));
+}
+
+function microsoftDashboardFreshnessLimit(domain) {
+    const defaultMinutes = { identity: 30, devices: 30, security: 0.5, email: 60, applications: 60, backup: 360 };
+    return microsoftDashboardCollectionIntervals[domain] || (defaultMinutes[domain] || 5) * 60000;
 }
 
 function updateMicrosoftDashboardCardTimestamp(project, data) {
-    project.dashboardFetchedAt = data?.fetchedAt || data?.metrics?.LastUpdated || data?.collectionStartedAt || null;
-    project.lastUpdate = microsoftDashboardUpdateText(data);
+    project.dashboardFetchedAt = data?.fetchedAt || data?.metrics?.LastUpdated || null;
+    const domain = { 2: 'identity', 3: 'devices', 4: 'security', 5: 'email', 7: 'backup', 8: 'applications' }[project.id];
+    project.lastUpdate = microsoftDashboardUpdateText(data, microsoftDashboardFreshnessLimit(domain));
 }
 
 function isNewerVerifiedMicrosoftDashboardSnapshot(incoming, current, isVerified) {
@@ -11146,7 +11156,7 @@ function updateMicrosoftDashboardFreshnessStatus() {
     });
     mockProjects.forEach(project => {
         if (project.dashboardFetchedAt) {
-            project.lastUpdate = microsoftDashboardUpdateText({ fetchedAt: project.dashboardFetchedAt });
+            updateMicrosoftDashboardCardTimestamp(project, { fetchedAt: project.dashboardFetchedAt });
         }
     });
 }
@@ -11404,7 +11414,9 @@ function applyCachedProjectCards() {
         project.securityScore = cached.securityScore ?? project.securityScore;
         project.risks = cached.risks || project.risks;
         project.cardMetrics = cached.cardMetrics;
-        project.cardFooter = cached.cardFooter || project.cardFooter;
+        if (!project.isNetworkSecurityCard || cached.cardFooter?.startsWith('Zones: ')) {
+            project.cardFooter = cached.cardFooter || project.cardFooter;
+        }
         project.dashboardFetchedAt = cached.dashboardFetchedAt;
         project.identityVerifiedCounts = cached.identityVerifiedCounts;
         project.lastUpdate = cached.dashboardFetchedAt
@@ -13522,6 +13534,16 @@ function getNetworkSecurityScore(data) {
     return Number.isFinite(score) ? Math.max(0, Math.min(100, score)) : null;
 }
 
+function getNetworkSecurityZoneInventory(data) {
+    const names = [...new Set((data.zones || []).map(zone => String(zone?.name || '').trim()).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b));
+    const state = data.sections?.zones?.status;
+    const primary = names.find(name => name.toLowerCase().split('.')[0] === 'sunbird') || names[0];
+    const status = state === 'empty' ? 'None returned' : state === 'permission_unavailable' ? 'Permission unavailable'
+        : !data.success || ['error', 'unavailable', 'partial'].includes(state) ? 'Unavailable' : 'Not checked';
+    return { names, primary, status, partial: ['error', 'partial'].includes(state) && names.length > 0 };
+}
+
 function updateNetworkSecurityProjectCard(data) {
     const project = mockProjects.find(p => p.id === 10);
     if (!project) return;
@@ -13533,11 +13555,7 @@ function updateNetworkSecurityProjectCard(data) {
     const permissionGaps = Object.values(normalized.sections || {}).filter(section => section.status === 'permission_unavailable').length;
     const cloudflareSignals = buildCloudflareSecuritySignals(normalized);
     const cloudflareHigh = cloudflareSignals.alerts.filter(alert => ['critical', 'high'].includes(String(alert.severity || '').toLowerCase())).length;
-    const logCounts = ['accessLogs', 'auditLogs', 'accountLogs'].map(field =>
-        getNetworkSecurityObservedCollectionCount(normalized, field));
-    const logRecords = logCounts.every(Number.isFinite)
-        ? logCounts.reduce((total, value) => total + value, 0)
-        : null;
+    const zones = getNetworkSecurityZoneInventory(normalized);
     const displayCount = value => Number.isFinite(value) ? String(value) : 'Unavailable';
 
     latestNetworkSecurityData = normalized;
@@ -13555,9 +13573,7 @@ function updateNetworkSecurityProjectCard(data) {
         { label: "Gateway Rules", value: `: ${displayCount(getNetworkSecurityObservedCount(normalized, 'gatewayPolicies', 'policies'))}`, icon: "fas fa-filter" },
         { label: "Identity", value: `: ${compactNetworkIdentityProvider(overview.identityProvider)}`, icon: "fas fa-id-card" }
     ];
-    project.cardFooter = normalized.success
-        ? `${cloudflareSignals.notificationCount ? `${cloudflareSignals.notificationCount} Cloudflare item(s)` : overview.securityStatus} | ${displayCount(logRecords)} log record${logRecords === 1 ? '' : 's'}`
-        : (normalized.message || 'Cloudflare data unavailable');
+    project.cardFooter = `Zones: ${zones.primary || zones.status}`;
     project.lastUpdate = new Date().toLocaleTimeString();
     saveProjectCardToCache(project);
 }
@@ -15181,17 +15197,10 @@ function renderNetworkSecurityOverview(data) {
     const endpointFamiliesAvailable = getNetworkSecurityObservedCount(data, 'endpointFamiliesAvailable');
     const tunnels = getNetworkSecurityObservedCount(data, 'tunnels', 'tunnels');
     const loadBalancerPools = getNetworkSecurityObservedCount(data, 'loadBalancerPools', 'loadBalancerPools');
-    const zoneStatus = String(data.sections?.zones?.status || '').toLowerCase();
-    const zonesAvailable = getNetworkSecurityObservedCount(data, 'zonesAvailable', 'zones');
-    const zoneSummary = Number.isFinite(zonesAvailable) && zonesAvailable > 0
-        ? `${zonesAvailable} configured`
-        : zoneStatus === 'permission_unavailable'
-            ? 'Permission unavailable'
-            : ['error', 'unavailable'].includes(zoneStatus)
-                ? 'Unavailable'
-                : zonesAvailable === 0 || zoneStatus === 'empty'
-                    ? 'None returned'
-                    : 'Not checked';
+    const zones = getNetworkSecurityZoneInventory(data);
+    const zoneSummary = zones.names.length
+        ? zones.names.map(escapeIdentityText).join('<br>') + (zones.partial ? '<br>Partial list' : '')
+        : escapeIdentityText(zones.status);
     const metrics = [
         { key: 'protectedApps', label: 'Protected Apps', value: formatCount(protectedApps), icon: 'fas fa-lock', evidenceLabel: 'Access applications' },
         { key: 'enrolledDevices', label: 'Enrolled Devices', value: formatCount(enrolledDevices), icon: 'fas fa-laptop', evidenceLabel: 'Device posture' },
@@ -15222,7 +15231,7 @@ function renderNetworkSecurityOverview(data) {
                 <div class="network-dashboard-list">
                     <div><span>Status</span><strong>${escapeIdentityText(overview.securityStatus)}</strong></div>
                     <div><span>Identity Provider</span><strong>${escapeIdentityText(overview.identityProvider)}</strong></div>
-                    <div><span>Cloudflare Zones</span><strong>${escapeIdentityText(zoneSummary)}</strong></div>
+                    <div><span>Cloudflare Zones</span><strong>${zoneSummary}</strong></div>
                     <div><span>Last Access Event</span><strong>${escapeIdentityText(formatNetworkSecurityDate(overview.lastAccessEvent))}</strong></div>
                     <div><span>Data Coverage</span><strong>${escapeIdentityText(Number.isFinite(endpointFamilies) && Number.isFinite(endpointFamiliesAvailable) ? `${endpointFamiliesAvailable}/${endpointFamilies} ready` : 'Unavailable')}</strong></div>
                 </div>
@@ -15509,7 +15518,7 @@ function createProjectCard(project) {
     const microsoftFooter = microsoftCard ? escapeIdentityText(microsoftProjectCardFooter(project, cardFooter)) : '';
     const projectRisksHTML = project.id === 9 ? '' : `
         <div class="project-risks${showMicrosoftProjectLogo ? ' has-provider-logo' : ''}">
-            ${microsoftCard ? `<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${microsoftFooter}">${microsoftFooter}</span>` : `<span>${cardFooter}</span>`}
+            ${microsoftCard ? `<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${microsoftFooter}">${microsoftFooter}</span>` : `<span>${project.isNetworkSecurityCard ? escapeIdentityText(cardFooter) : cardFooter}</span>`}
             ${microsoftProjectLogoHTML}
         </div>
     `;
