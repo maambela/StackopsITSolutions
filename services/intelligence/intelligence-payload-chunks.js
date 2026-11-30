@@ -68,21 +68,21 @@ function isOmitted(value) {
     return type === 'undefined' || type === 'function' || type === 'symbol';
 }
 
-function* utf8Chunks(tokens) {
-    let chunk = Buffer.allocUnsafe(16 * 1024);
+function* utf8Chunks(tokens, maxChunkBytes = chunkBytes) {
+    let chunk = Buffer.allocUnsafe(Math.min(16 * 1024, maxChunkBytes));
     let filled = 0;
     for (const token of tokens) {
         const encoded = Buffer.from(token, 'utf8');
         for (let offset = 0; offset < encoded.length;) {
-            if (chunk.length < chunkBytes && filled + encoded.length - offset > chunk.length) {
-                const larger = Buffer.allocUnsafe(Math.min(chunkBytes, Math.max(chunk.length * 2, filled + encoded.length - offset)));
+            if (chunk.length < maxChunkBytes && filled + encoded.length - offset > chunk.length) {
+                const larger = Buffer.allocUnsafe(Math.min(maxChunkBytes, Math.max(chunk.length * 2, filled + encoded.length - offset)));
                 chunk.copy(larger, 0, 0, filled);
                 chunk = larger;
             }
             const count = encoded.copy(chunk, filled, offset);
             offset += count;
             filled += count;
-            if (filled === chunkBytes) {
+            if (filled === maxChunkBytes) {
                 yield chunk;
                 filled = 0;
             }
@@ -106,8 +106,8 @@ function serializedJsonBytes(value, limit = Infinity) {
     return size;
 }
 
-function* serializeJsonChunks(value) {
-    yield* utf8Chunks(jsonTokens(jsonField({ '': value }, '')));
+function* serializeJsonChunks(value, maxChunkBytes = chunkBytes) {
+    yield* utf8Chunks(jsonTokens(jsonField({ '': value }, '')), maxChunkBytes);
 }
 
 function createIntelligencePayloadWriter(diagnostics, companyId, ownerType) {

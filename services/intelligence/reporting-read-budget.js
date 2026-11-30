@@ -2,7 +2,11 @@ const { serializeJsonChunks, serializedJsonBytes } = require('./intelligence-pay
 
 const powerBiBudget = 8 * 1024 ** 2;
 const schedulerBudget = 48 * 1024 ** 2;
-let active = false;
+const reportingChunkBytes = 128 * 1024;
+const reportingYieldBytes = 512 * 1024;
+const maxConcurrentReads = 2;
+const maxQueuedReads = 12;
+let active = 0;
 const waiting = [];
 
 function reportingSizeError(message = 'Reporting data exceeds the response limit. Use a smaller page or a narrower filter.') {
@@ -10,9 +14,9 @@ function reportingSizeError(message = 'Reporting data exceeds the response limit
 }
 
 async function withReportingRead(response, work) {
-    if (active) {
+    if (active >= maxConcurrentReads) {
         const busy = () => Object.assign(new Error('A reporting read is in progress. Retry shortly.'), { statusCode: 503, code: 'REPORTING_READ_BUSY' });
-        if (waiting.length >= 4) throw busy();
+        if (waiting.length >= maxQueuedReads) throw busy();
         await new Promise((resolve, reject) => {
             const remove = () => {
                 clearTimeout(timer);
@@ -21,19 +25,22 @@ async function withReportingRead(response, work) {
                 if (index !== -1) waiting.splice(index, 1);
             };
             const abandon = () => { remove(); reject(busy()); };
-            const admit = () => { remove(); resolve(); };
+            const admit = () => { remove(); active++; resolve(); };
             const timer = setTimeout(abandon, 2000);
             timer.unref();
             response.once('close', abandon);
             waiting.push(admit);
         });
-    } else active = true;
+    } else active++;
     let completed = false;
+    let released = false;
     const release = () => {
+        if (released) return;
+        released = true;
         response.off('finish', release);
         response.off('close', release);
+        active--;
         if (waiting.length) waiting.shift()();
-        else active = false;
     };
     try {
         const result = response.destroyed ? undefined : await work();
@@ -49,12 +56,23 @@ async function withReportingRead(response, work) {
 }
 
 async function sendBoundedReport(response, value, limit = powerBiBudget) {
-    const bytes = serializedJsonBytes(value, limit);
+    let bytes = 0;
+    let bytesSinceYield = 0;
+    for (const chunk of serializeJsonChunks(value, reportingChunkBytes)) {
+        bytes += chunk.length;
+        if (bytes > limit) break;
+        bytesSinceYield += chunk.length;
+        if (bytesSinceYield >= reportingYieldBytes) {
+            bytesSinceYield = 0;
+            await new Promise(resolve => setImmediate(resolve));
+        }
+    }
     if (bytes > limit) throw reportingSizeError();
     if (bytes <= 1024 ** 2) return response.json(value);
     response.type('application/json');
     try {
-        for (const chunk of serializeJsonChunks(value)) {
+        let chunksSinceYield = 0;
+        for (const chunk of serializeJsonChunks(value, reportingChunkBytes)) {
             if (response.destroyed) return;
             // The encoder reuses its chunk buffer, so wait until the socket
             // has consumed this chunk before advancing the iterator.
@@ -67,6 +85,11 @@ async function sendBoundedReport(response, value, limit = powerBiBudget) {
                     else resolve();
                 });
             });
+            chunksSinceYield++;
+            if (chunksSinceYield === reportingYieldBytes / reportingChunkBytes) {
+                chunksSinceYield = 0;
+                await new Promise(resolve => setImmediate(resolve));
+            }
         }
         if (!response.destroyed) response.end();
     } catch (error) {
