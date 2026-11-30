@@ -115,6 +115,18 @@ test('dashboard collections join identical work, cache complete pages and isolat
     await assert.rejects(list('credential-c'), /invalid next link/);
     assert.equal(requests.length, 6);
     assert.equal(events.filter(event => event.event === 'graph_collection_result' && !event.complete).length, 2);
+
+    continuation = 'https://graph.microsoft.com/v1.0/auditLogs/signIns?page=2';
+    const signInUrl = 'https://graph.microsoft.com/v1.0/auditLogs/signIns';
+    const signIns = companyId => load(signInUrl, 'shared-fixture', 'Microsoft Graph sign-ins', { paginate: true, companyId });
+    const startCount = requests.length;
+    const [one, duplicate, two] = await Promise.all([signIns(1), signIns(1), signIns(2)]);
+    assert.equal(one, duplicate);
+    assert.notEqual(one, two);
+    assert.equal(requests.length - startCount, 4);
+    assert.equal(await signIns(1), one);
+    assert.equal(requests.length - startCount, 4);
+    assert.equal(events.find(event => event.event === 'graph_request_joined' && event.label.endsWith('sign-ins')).companyId, 1);
 });
 
 test('the periodic cache worker skips overlap and runs again after failure', async () => {

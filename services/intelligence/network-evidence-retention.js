@@ -49,7 +49,8 @@ async function dependencyIds(database, ids) {
 async function listLargeSamples(database, before) {
     const samples = {};
     for (const [name, dateColumn, payloadColumns] of largeTableSamples) {
-        const keep = name === 'StackCTRLIntelligenceScheduleRuns' ? " AND RunType <> 'graph_collection_claim'" : '';
+        const keep = name === 'StackCTRLIntelligenceScheduleRuns'
+            ? " AND RunType NOT IN ('graph_collection_claim', 'manual_execution_claim')" : '';
         const lengths = payloadColumns.map(column => "COALESCE(OCTET_LENGTH(rowdata." + column + "), 0) AS " + column + "Bytes");
         const [rows] = await database.query(
             "SELECT " + timeLimit + " rowdata.ID, rowdata." + dateColumn + " AS ObservedAt, " + lengths.join(', ') +

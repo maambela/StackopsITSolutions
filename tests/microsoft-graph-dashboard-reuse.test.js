@@ -184,6 +184,104 @@ test('concurrent authentication-method cache misses still share one Graph reques
     assert.equal(calls, 1);
 });
 
+test('workforce MFA reuses current company evidence and keeps failed and remapped observations unknown', async t => {
+    const now = Date.parse('2026-11-25T12:00:00Z');
+    const users = Array.from({ length: 132 }, (_, index) => ({ id: 'user-' + index }));
+    const saved = users.map(({ id }) => ({ id, mfaSourceTenantId: 'tenant-a', mfaStatus: 'complete',
+        mfaEnabled: true, authMethodCount: 2, mfaObservedAt: '2026-11-25T11:40:00Z' }));
+    saved[130].mfaObservedAt = '2026-11-25T11:30:00Z'; // The freshness boundary requires a fresh lookup.
+    saved[131].mfaSourceTenantId = 'tenant-b';
+    const requests = [];
+    const events = [];
+    let peakWorkers = 0;
+    const collect = vm.runInNewContext(section('function readVerifiedIdentityMfa', '// APPLICATIONS & SERVICE PRINCIPALS') +
+        '\ncollectWorkforceMfa;', {
+        Date: class extends Date { static now() { return now; } },
+        async loadStoredIdentityUsers(companyId, tenantId, options) {
+            assert.equal(companyId, 25);
+            assert.equal(tenantId, 'tenant-a');
+            assert.equal(options.requireTenant, true);
+            assert.equal(options.includeBackfill, false);
+            return saved;
+        },
+        async mapWithConcurrency(items, limit, work) {
+            assert.equal(limit, 4);
+            let next = 0;
+            let active = 0;
+            const results = [];
+            await Promise.all(Array.from({ length: limit }, async () => {
+                while (next < items.length) {
+                    const index = next++;
+                    peakWorkers = Math.max(peakWorkers, ++active);
+                    results[index] = await work(items[index]);
+                    active--;
+                }
+            }));
+            return results;
+        },
+        logRuntimeOperation: (event, fields) => events.push({ event, ...fields }),
+        async fetchUserAuthMethods(token, userId, _retries, options) {
+            assert.equal(token, 'tenant-a-bearer');
+            assert.equal(options.companyId, 25);
+            assert.equal(options.requireComplete, true);
+            requests.push(userId);
+            await new Promise(setImmediate);
+            throw Object.assign(new Error('Graph 429'), { status: 429 });
+        }
+    });
+    const result = await collect('tenant-a-bearer', users, 25, 'tenant-a');
+    assert.deepEqual(requests, ['user-130', 'user-131']);
+    assert.equal(result[0].observedAt, saved[0].mfaObservedAt);
+    assert.equal(result[0].enabled, true);
+    assert.equal(result[130], null);
+    assert.equal(result[131], null);
+    assert.deepEqual(events, [{ event: 'graph_workforce_mfa_coverage', companyId: 25, users: 132,
+        reusedVerified: 130, unresolved: 2, lookups: 2 }]);
+    t.diagnostic(JSON.stringify({ freshSavedEvidence: 130, requestsWithoutReuse: 132, requestsWithReuse: 2, peakWorkers }));
+});
+
+test('Governance marks incomplete MFA and throttled sign-ins unavailable without publishing zero totals', async () => {
+    const empty = async () => [];
+    const load = vm.runInNewContext(section('async function fetchGovernancePayloadFromApi', "app.get('/api/sunbird/governance'") +
+        '\nfetchGovernancePayloadFromApi;', {
+        console: { warn() {} },
+        async assertSharedGraphTenantForCompany(companyId) { assert.equal(companyId, 25); return 'tenant-a'; },
+        getMicrosoftGraphToken: async () => 'fixture',
+        fetchMicrosoftUsers: async () => [{ id: 'verified' }, { id: 'unknown' }],
+        fetchMicrosoftRoleAssignments: empty,
+        fetchMicrosoftDevices: empty,
+        fetchMicrosoftServicePrincipals: empty,
+        fetchCompliancePolicies: empty,
+        fetchSecurityAlerts: empty,
+        fetchBackupRecoveryPayloadFromApi: async () => ({ success: false }),
+        isWorkforceMicrosoftUser: () => true,
+        isGuestMicrosoftUser: () => false,
+        async fetchMicrosoftSignIns(_token, days, options) {
+            assert.equal(days, 30);
+            assert.equal(options.companyId, 25);
+            assert.equal(options.withStatus, true);
+            return { status: 'partial', records: [{ status: { errorCode: 50074 } }] };
+        },
+        async collectWorkforceMfa(_token, _users, companyId, tenantId) {
+            assert.equal(companyId, 25);
+            assert.equal(tenantId, 'tenant-a');
+            return [{ enabled: true }, null];
+        }
+    });
+    const { rows } = await load(25);
+    const mfa = rows.find(row => row.activity === 'Identity check');
+    assert.equal(mfa.status, 'Unavailable');
+    assert.equal(mfa.evidenceData.mfa_coverage, null);
+    assert.equal(mfa.evidenceData.mfa_missing, null);
+    assert.equal(mfa.evidenceData.mfa_unknown, 1);
+    for (const label of ['Threat landscape', 'Sign-in logs']) {
+        const row = rows.find(row => row.activity === label);
+        assert.equal(row.status, 'Unavailable');
+        assert.equal(row.evidenceData.sign_in_status, 'partial');
+        assert.equal(row.evidenceData.failed_sign_ins_30_days, null);
+    }
+});
+
 test('Security history passes the exact requested sign-in instants through to Graph', async () => {
     const since = '2026-11-01T07:30:12.345Z';
     const until = '2026-11-23T07:30:54.321Z';

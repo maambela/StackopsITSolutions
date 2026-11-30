@@ -5,6 +5,8 @@ const path = require('node:path');
 
 const sqlPath = path.join(__dirname, '..', 'sql', 'stackctrl-enterprise-intelligence.sql');
 const sql = fs.readFileSync(sqlPath, 'utf8');
+const snapshotContextSqlPath = path.join(__dirname, '..', 'sql', 'vw-powerbi-snapshot-context.sql');
+const snapshotContextSql = fs.readFileSync(snapshotContextSqlPath, 'utf8');
 
 const expectedViews = [
     'vw_PowerBI_EnterpriseRuns',
@@ -60,5 +62,28 @@ test('row-based views use normalized enterprise items', () => {
     for (const type of ['finding', 'risk', 'recommendation', 'trend', 'management_action']) {
         assert.match(sql, new RegExp(`ItemType[^;]+${type}`, 'i'));
     }
+});
+
+test('Snapshot Context compatibility view preserves its invoker projection and joins', () => {
+    assert.match(snapshotContextSql, /SQL SECURITY INVOKER\s+VIEW `consultation_db`\.`vw_PowerBI_SnapshotContext` AS/i);
+    const projection = snapshotContextSql.slice(
+        snapshotContextSql.indexOf('\nSELECT') + '\nSELECT'.length,
+        snapshotContextSql.indexOf('\nFROM ')
+    );
+    const columns = projection.split(/\r?\n/).flatMap(line => {
+        if (!line.startsWith('    ') || line.startsWith('        ')) return [];
+        return [line.match(/\bAS\s+([A-Za-z][A-Za-z0-9_]*)[,]?$/)?.[1]].filter(Boolean);
+    });
+    assert.deepEqual(columns, [
+        'CompanyID', 'CompanyName', 'TenantID', 'SnapshotID', 'SnapshotType',
+        'FullSnapshotSizeBytes', 'CompactContextID', 'CompactContextSizeBytes', 'ReductionPercent',
+        'EvidenceIncludedCount', 'EvidenceOmittedCount', 'HistoricalCoverageSummary', 'CreatedAt'
+    ]);
+    assert.match(snapshotContextSql, /JSON_EXTRACT\(snapshot\.ContextJson, '\$\."\$stackctrlSnapshotStorage"\.logicalBytes'\)/);
+    assert.match(snapshotContextSql, /ELSE LENGTH\(snapshot\.ContextJson\)/);
+    assert.match(snapshotContextSql, /ELSE NULL/);
+    assert.match(snapshotContextSql, /ORDER BY comparison\.TargetOffsetMinutes ASC\s+SEPARATOR ', '/);
+    assert.match(snapshotContextSql, /LEFT JOIN `consultation_db`\.`StackCTRLCompactIntelligenceContexts` compact/);
+    assert.doesNotMatch(snapshotContextSql, /\b(?:UNCOMPRESS|INFLATE|DECOMPRESS)\s*\(/i);
 });
 

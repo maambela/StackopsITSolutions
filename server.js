@@ -49,8 +49,16 @@ const {
 const { getCloudflareNetworkSecuritySummary } = require('./services/cloudflare');
 const { createAzureOpenAIService } = require('./services/azure-openai');
 const { createStackCTRLIntelligenceService } = require('./services/stackctrl-intelligence');
-const { reportingEnabled, reportingAllowed, requireReporting, assertReportingAllowed, runReporting, drainReporting } =
-    require('./services/intelligence/reporting-policy');
+const {
+    reportingEnabled,
+    reportingAllowed,
+    requireReporting,
+    assertReportingAllowed,
+    configureManualExecutionPool,
+    runManualIntelligence,
+    runReporting,
+    drainReporting
+} = require('./services/intelligence/reporting-policy');
 const { createSqlPayloadDiagnostics, onSqlPayloadConnection, sqlPayloadErrorMessage } = require('./services/intelligence/sql-payload-diagnostics');
 const { isChunkedSunbirdReport, loadSunbirdReportPayload, persistSunbirdReport } = require('./services/intelligence/sunbird-report-storage');
 const { withReportingRead } = require('./services/intelligence/reporting-read-budget');
@@ -615,7 +623,7 @@ async function readBoundedResponseText(response, maxBytes, label) {
     return Buffer.concat(chunks, totalBytes).toString('utf8');
 }
 
-async function fetchMicrosoftGraphJsonAttempt(url, token, label) {
+async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
     const startedAt = process.hrtime.bigint();
     const cpuStart = process.cpuUsage();
     const controller = new AbortController();
@@ -640,11 +648,13 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label) {
             });
             if (!response.ok) {
                 const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
-                if (response.status === 429) graphCoordinator.recordThrottle?.(throttleKey, retryAfterMs);
+                const throttleDelayMs = response.status === 429 ? retryAfterMs ?? Math.ceil(1000 * (2 ** attempt) + Math.random() * 250) : null;
+                if (throttleDelayMs !== null) graphCoordinator.recordThrottle?.(throttleKey, throttleDelayMs);
                 const body = await readBoundedResponseText(response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, label).catch(() => '');
                 const error = new Error(`${label} failed (${response.status}): ${body.slice(0, 300) || response.statusText}`);
                 error.status = response.status;
                 error.retryAfterMs = retryAfterMs;
+                if (throttleDelayMs !== null) error.throttleDelayMs = throttleDelayMs;
                 throw error;
             }
             const body = await readBoundedResponseText(response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, label);
@@ -676,6 +686,7 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label) {
         if (errorCode) requestError.code = errorCode;
         if (error.status !== undefined) requestError.status = error.status;
         if (error.retryAfterMs !== undefined) requestError.retryAfterMs = error.retryAfterMs;
+        if (error.throttleDelayMs !== undefined) requestError.throttleDelayMs = error.throttleDelayMs;
         throw requestError;
     } finally {
         clearTimeout(timeout);
@@ -688,8 +699,9 @@ function isRetryableGraphError(error, retryTimeouts) {
     return /\((?:408|429|5\d\d)\)|timed out|network|fetch failed/i.test(String(error?.message || ''));
 }
 
-async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retries = 1, paginate = false, retryTimeouts = true, retryCollectionTimeouts = false, allowPartial = false, preferDispatch = false } = {}) {
-    const key = shared ? `${crypto.createHash('sha256').update(token).digest('hex')}:${url}:${paginate}` : null;
+async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retries = 1, paginate = false, retryTimeouts = true, retryCollectionTimeouts = false, allowPartial = false, preferDispatch = false, companyId = null } = {}) {
+    const key = shared ? `${Number(companyId) || ''}:${crypto.createHash('sha256').update(token).digest('hex')}:${url}:${paginate}` : null;
+    const company = companyId == null ? {} : { companyId };
     const unwrapPayload = payload => {
         const collection = payload?._collection;
         if (collection?.status !== 'complete' && collection?.status && !allowPartial) {
@@ -717,11 +729,11 @@ async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retri
     };
     const cached = microsoftGraphJsonCache.get(key);
     if (shared && cached && cached.expiresAt > Date.now()) {
-        logRuntimeOperation('graph_request_cache_hit', { label, responseBytes: cached.responseBytes });
+        logRuntimeOperation('graph_request_cache_hit', { label, ...company, responseBytes: cached.responseBytes });
         return getPayloadView(cached.result);
     }
     if (shared && microsoftGraphJsonPromises.has(key)) {
-        logRuntimeOperation('graph_request_joined', { label });
+        logRuntimeOperation('graph_request_joined', { label, ...company });
         return getPayloadView(await microsoftGraphJsonPromises.get(key));
     }
 
@@ -745,9 +757,10 @@ async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retri
                 }
             });
             logRuntimeOperation('graph_collection_result', {
-                label, status: result.httpStatus, pages: result.pageCount, records: result.recordsFetched,
+                label, ...company, status: result.httpStatus, pages: result.pageCount, records: result.recordsFetched,
                 complete: Boolean(result.ok && !result.hasMore && !result.warnings?.length),
-                errorCode: result.errorCode, rateLimits: result.rateLimits
+                errorCode: result.errorCode, rateLimits: result.rateLimits, retryAfterMs: result.retryAfterMs,
+                requestsDispatched: result.requestsDispatched
             });
             const complete = Boolean(result.ok && !result.hasMore && !result.warnings?.length);
             return {
@@ -765,11 +778,11 @@ async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retri
         let lastError;
         for (let attempt = 0; attempt <= retries; attempt += 1) {
             try {
-                return await fetchMicrosoftGraphJsonAttempt(url, token, label);
+                return await fetchMicrosoftGraphJsonAttempt(url, token, label, attempt);
             } catch (error) {
                 lastError = error;
                 if (attempt >= retries || !isRetryableGraphError(error, retryTimeouts)) break;
-                const retryDelayMs = error.retryAfterMs ?? (1000 + Math.random() * 250) * (2 ** attempt);
+                const retryDelayMs = error.throttleDelayMs ?? error.retryAfterMs ?? (1000 + Math.random() * 250) * (2 ** attempt);
                 if (retryDelayMs > 30000) break;
                 logRuntimeOperation('graph_request_retry', { label, attempt: attempt + 1, retryDelayMs, error: error.message });
                 await sleep(retryDelayMs);
@@ -872,7 +885,7 @@ async function fetchMicrosoftRoleAssignments(token) {
 }
 
 // Fetch sign-in logs from Microsoft Graph
-async function fetchMicrosoftSignIns(token, daysBack = 30, { requireComplete = false, withStatus = false } = {}) {
+async function fetchMicrosoftSignIns(token, daysBack = 30, { requireComplete = false, withStatus = false, companyId = null } = {}) {
   try {
     const since = new Date(Math.floor(Date.now() / 60000) * 60000);
     since.setDate(since.getDate() - daysBack);
@@ -881,7 +894,7 @@ async function fetchMicrosoftSignIns(token, daysBack = 30, { requireComplete = f
         const data = await fetchMicrosoftGraphJson(
             `https://graph.microsoft.com/v1.0/auditLogs/signIns?$filter=createdDateTime ge ${filterDate}&$orderby=createdDateTime desc&$top=250&$select=createdDateTime,userPrincipalName,userId,appDisplayName,clientAppUsed,ipAddress,location,deviceDetail,status`,
             token,
-            'Microsoft Graph sign-ins',             { paginate: true, allowPartial: withStatus }
+            'Microsoft Graph sign-ins', { paginate: true, allowPartial: withStatus, companyId }
     );
     if (withStatus) {
         return {
@@ -909,24 +922,23 @@ async function fetchMicrosoftSignIns(token, daysBack = 30, { requireComplete = f
 }
 
 // Fetch authentication methods for a specific user
-async function fetchUserAuthMethods(token, userId, retries = 2, { requireComplete = false } = {}) {
+async function fetchUserAuthMethods(token, userId, retries = 2, { requireComplete = false, companyId = null } = {}) {
   let cacheKey;
   try {
     // The opaque bearer binds cached data to its tenant and authorization context.
-    cacheKey = `${crypto.createHash('sha256').update(token).digest('hex')}:${userId}`;
+    cacheKey = `${Number(companyId) || ''}:${crypto.createHash('sha256').update(token).digest('hex')}:${userId}`;
     const cached = getCachedAuthMethods(cacheKey);
     if (cached) return cached;
         const data = await fetchMicrosoftGraphJson(
       `https://graph.microsoft.com/v1.0/users/${userId}/authentication/methods`,
             token,
-            `Microsoft Graph authentication methods for ${userId}`,
-            { retries: Math.min(retries, 1), retryTimeouts: false, paginate: true }
+            'Microsoft Graph authentication methods',
+            { retries: Math.min(retries, 1), retryTimeouts: false, paginate: true, companyId }
     );
     const methods = data.value || [];
     setCachedAuthMethods(cacheKey, methods);
     return methods;
   } catch (error) {
-    console.error(`[Microsoft Graph] Failed to fetch auth methods for ${userId}:`, error.message);
     const cached = getCachedAuthMethods(cacheKey);
     if (!cached && requireComplete) throw error;
     return cached || [];
@@ -945,16 +957,42 @@ function readVerifiedIdentityMfa(user, savedUser, tenantId, now) {
     return verified ? saved : null;
 }
 
-async function resolveIdentityDashboardMfa(token, user, savedUser, tenantId, now = Date.now()) {
+async function resolveIdentityDashboardMfa(token, user, savedUser, tenantId, now = Date.now(), companyId = null) {
     const saved = readVerifiedIdentityMfa(user, savedUser, tenantId, now);
     if (saved && now - Date.parse(saved.observedAt) < 30 * 60000) return saved;
     try {
-        const methods = await fetchUserAuthMethods(token, user.id, 2, { requireComplete: true });
+        const methods = await fetchUserAuthMethods(token, user.id, 2, { requireComplete: true, companyId });
         return { enabled: hasRealMfaMethod(methods), count: methods.length, observedAt: new Date(now).toISOString() };
     } catch (error) {
         if (!saved) throw error;
         return { enabled: null, count: null, observedAt: null, lastVerifiedMfa: saved };
     }
+}
+
+async function collectWorkforceMfa(token, users, companyId, tenantId) {
+    if (!users.length) return [];
+    const saved = await loadStoredIdentityUsers(companyId, tenantId, { requireTenant: true, includeBackfill: false })
+        .catch(() => []);
+    const savedById = new Map(saved.filter(user => user.id).map(user => [user.id, user]));
+    const now = Date.now();
+    let reused = 0;
+    let unavailable = 0;
+    const observations = await mapWithConcurrency(users, 4, async user => {
+        const previous = savedById.get(user.id);
+        const verified = readVerifiedIdentityMfa(user, previous, tenantId, now);
+        if (verified && now - Date.parse(verified.observedAt) < 30 * 60000) {
+            reused++;
+            return verified;
+        }
+        const outcome = await resolveIdentityDashboardMfa(token, user, previous, tenantId, now, companyId).catch(() => null);
+        if (typeof outcome?.enabled === 'boolean') return outcome;
+        unavailable++;
+        return null;
+    });
+    logRuntimeOperation('graph_workforce_mfa_coverage', {
+        companyId, users: users.length, reusedVerified: reused, unresolved: unavailable, lookups: users.length - reused
+    });
+    return observations;
 }
 
 // ===============================
@@ -1117,6 +1155,7 @@ if (!useSupabase) {
     try {
         // Use mysql.createPool (promise-based) for modern Node.js
         pool = mysql.createPool(dbConfig);
+        configureManualExecutionPool(pool);
         
         // Add pool error handlers
         pool.on('error', (err) => {
@@ -7185,7 +7224,7 @@ function buildSunbirdReportIdentityDomain(domain) {
     };
 }
 
-async function getReportContext(req, res) {
+async function getReportContext(req, res, { deferSettings = false } = {}) {
     if (!pool) {
         res.status(503).json({ success: false, message: 'Report database is temporarily unavailable' });
         return null;
@@ -7203,6 +7242,7 @@ async function getReportContext(req, res) {
         res.status(403).json({ success: false, message: 'Sunbird reports are not available for this account' });
         return null;
     }
+    if (deferSettings) return { context, settings: null };
     const settings = req.method !== 'GET' || reportingAllowed()
         ? await ensureSunbirdReportSettings(context.companyId, null)
         : (await readSunbirdReportRows('Saved report settings',
@@ -7519,36 +7559,43 @@ app.get('/api/sunbird/reports/live-evidence', authenticateToken, async (req, res
         res.status(500).json({ success: false, message: 'Live evidence could not be loaded.' });
     }
 });
-app.post('/api/sunbird/reports/generate', authenticateToken, requireReporting, (req, res) => runReporting(async () => {
+app.post('/api/sunbird/reports/generate', authenticateToken, requireReporting, async (req, res) => {
     const operation = beginSunbirdOperation(req, 'report_generate');
     try {
-        const reportContext = await getReportContext(req, res);
+        const reportContext = await getReportContext(req, res, { deferSettings: true });
         if (!reportContext) {
             operation.finish(res.statusCode, { reason: 'report_context_unavailable' });
             return;
         }
-        const { context, settings } = reportContext;
-        const includeAi = !(
-            req.body?.includeAi === false ||
-            String(req.body?.includeAi).toLowerCase() === 'false'
-        );
-        const range = getReportRange(req.body || {}, settings.ActiveSince);
-        await writeSunbirdReportLog({
-            companyId: context.companyId,
-            eventType: 'manual_report_requested',
-            status: 'started',
-            message: 'On-demand ' + (req.body?.range || '30d') + ' report requested.' + (includeAi ? ' AI-enabled' : ''),
-            metadata: { rangeStart: range.start, rangeEnd: range.end, includeAi },
-            actorUserId: req.user.id || null
+        const { context } = reportContext;
+        const result = await runManualIntelligence(context.companyId, async () => {
+            const settings = await ensureSunbirdReportSettings(context.companyId, null);
+            const includeAi = !(
+                req.body?.includeAi === false ||
+                String(req.body?.includeAi).toLowerCase() === 'false'
+            );
+            const range = getReportRange(req.body || {}, settings.ActiveSince);
+            await writeSunbirdReportLog({
+                companyId: context.companyId,
+                eventType: 'manual_report_requested',
+                status: 'started',
+                message: 'On-demand ' + (req.body?.range || '30d') + ' report requested.' + (includeAi ? ' AI-enabled' : ''),
+                metadata: { rangeStart: range.start, rangeEnd: range.end, includeAi },
+                actorUserId: req.user.id || null
+            });
+            operation.step('report_build_started', { companyId: context.companyId, includeAi });
+            const report = await saveSunbirdReport(context.companyId, 'manual', range.start, range.end, req.user.id || null, includeAi);
+            const domainCount = Array.isArray(report.payload?.domainInsights?.domains) ? report.payload.domainInsights.domains.length : 0;
+            operation.step('report_persisted', {
+                reportId: report.id,
+                payloadBytes: Buffer.byteLength(JSON.stringify(report.payload)),
+                domainCount,
+                enterpriseRunId: report.payload?.enterpriseRunId || null
+            });
+            return { report, includeAi, domainCount };
         });
-        operation.step('report_build_started', { companyId: context.companyId, includeAi });
-        const report = await saveSunbirdReport(context.companyId, 'manual', range.start, range.end, req.user.id || null, includeAi);
-        operation.step('report_persisted', {
-            reportId: report.id,
-            payloadBytes: Buffer.byteLength(JSON.stringify(report.payload)),
-            domainCount: Array.isArray(report.payload?.domainInsights?.domains) ? report.payload.domainInsights.domains.length : 0,
-            enterpriseRunId: report.payload?.enterpriseRunId || null
-        });
+        if (!result) return;
+        const { report, includeAi, domainCount } = result;
         res.status(201).json({
             success: true,
             report: {
@@ -7556,17 +7603,18 @@ app.post('/api/sunbird/reports/generate', authenticateToken, requireReporting, (
                 generatedWithAi: includeAi,
                 summary: report.payload.summary,
                 enterpriseRunId: report.payload.enterpriseRunId || null,
-                domainCount: Array.isArray(report.payload?.domainInsights?.domains) ? report.payload.domainInsights.domains.length : 0
+                domainCount
             }
         });
         operation.finish(201, { reportId: report.id });
     } catch (error) {
         operation.step('report_generation_failed', { error: error.message, code: error.code || null, stack: String(error.stack || '').slice(0, 1800) });
-        operation.finish(500, { error: error.message });
-        console.error('[Reports] Generate error:', error);
-        res.status(500).json({ success: false, message: error.message });
+        const statusCode = Number(error.statusCode) || 500;
+        operation.finish(statusCode, { error: error.message, code: error.code || null });
+        if (statusCode >= 500) console.error('[Reports] Generate error:', error);
+        res.status(statusCode).json({ success: false, code: error.code, message: error.message });
     }
-}));
+});
 
 app.get('/api/sunbird/reports/:id/pdf', authenticateToken, async (req, res) => {
     const startTime = Date.now();
@@ -10951,12 +10999,12 @@ setInterval(syncDuoData, 60 * 60 * 1000);
 //                             MICROSOFT GRAPH -  Identity Protection                                  //
 // ====================================================================================================//
 
-async function fetchIdentityMetricsFromApi(tokenOverride = null, inventory = null) {
+async function fetchIdentityMetricsFromApi(tokenOverride = null, inventory = null, companyId = null) {
     const token = tokenOverride || await getMicrosoftGraphToken();
     const [users, roleAssignments, signInCollection] = await Promise.all([
         inventory?.users ?? fetchMicrosoftUsers(token),
         inventory?.roles ?? fetchMicrosoftRoleAssignments(token),
-        fetchMicrosoftSignIns(token, 1, { withStatus: true })
+        fetchMicrosoftSignIns(token, 1, { withStatus: true, companyId })
     ]);
 
     const totalUsers = users.length;
@@ -12057,7 +12105,7 @@ async function upsertDashboardMetricCaches() {
                 const token = await getMicrosoftGraphToken();
                 const inventory = { users: fetchMicrosoftUsers(token), roles: fetchMicrosoftRoleAssignments(token) };
                 const [identity, identityDetails] = await Promise.all([
-                    fetchIdentityMetricsFromApi(token, inventory),
+                    fetchIdentityMetricsFromApi(token, inventory, companyId),
                     fetchIdentityDetailsFromApi(token, inventory)
                 ]);
                 const sourceFetchedAt = new Date();
@@ -12185,7 +12233,7 @@ app.get('/api/db/identity-metrics', authenticateToken, async (req, res) => {
 
         if (req.query?.cacheOnly === '1') return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         return await runOwnedDashboardCacheMiss(res, context.companyId, 'identity', tenantId, async () => {
-            const api = await fetchIdentityMetricsFromApi();
+            const api = await fetchIdentityMetricsFromApi(null, null, context.companyId);
             const fetchedAt = new Date();
             if (api.activeUsers !== null) {
                 await writeMicrosoftDashboardCache(pool,
@@ -12970,7 +13018,8 @@ function compactSunbirdCompliancePayload(payload = {}, overrides = {}) {
 }
 
 // ============================================================================
-async function fetchGovernancePayloadFromApi() {
+async function fetchGovernancePayloadFromApi(companyId) {
+        const tenantId = await assertSharedGraphTenantForCompany(companyId);
         const token = await getMicrosoftGraphToken();
         const fetchedAt = new Date().toISOString();
         const lastReviewed = fetchedAt.split('T')[0];
@@ -13010,15 +13059,17 @@ async function fetchGovernancePayloadFromApi() {
 
         let users = [];
         let roleAssignments = [];
-        let signIns = [];
         let devices = [];
         let apps = [];
         let policies = [];
         let alerts = [];
 
-        try { users = await fetchMicrosoftUsers(token); } catch (e) { console.warn('[Governance] Users unavailable:', e.message); }
+        let usersAvailable = false;
+        try { users = await fetchMicrosoftUsers(token); usersAvailable = true; } catch (e) { console.warn('[Governance] Users unavailable:', e.message); }
         try { roleAssignments = await fetchMicrosoftRoleAssignments(token); } catch (e) { console.warn('[Governance] Roles unavailable:', e.message); }
-        try { signIns = await fetchMicrosoftSignIns(token, 30); } catch (e) { console.warn('[Governance] Sign-ins unavailable:', e.message); }
+        const signInCollection = await fetchMicrosoftSignIns(token, 30, { withStatus: true, companyId });
+        const signInsComplete = signInCollection.status === 'complete';
+        const signIns = signInsComplete ? signInCollection.records : [];
         try { devices = await fetchMicrosoftDevices(token); } catch (e) { console.warn('[Governance] Devices unavailable:', e.message); }
         try { apps = await fetchMicrosoftServicePrincipals(token); } catch (e) { console.warn('[Governance] Applications unavailable:', e.message); }
         try { policies = await fetchCompliancePolicies(token); } catch (e) { console.warn('[Governance] Compliance policies unavailable:', e.message); }
@@ -13062,21 +13113,14 @@ async function fetchGovernancePayloadFromApi() {
         });
 
         const workforceUsers = users.filter(user => isWorkforceMicrosoftUser(user));
-        let mfaRegistered = 0;
-        const usersWithoutMfa = [];
-        if (workforceUsers.length) {
-            await mapWithConcurrency(workforceUsers, 8, async (user) => {
-                const authMethods = await fetchUserAuthMethods(token, user.id);
-                if (hasRealMfaMethod(authMethods)) {
-                    mfaRegistered++;
-                } else {
-                    usersWithoutMfa.push(userBrief(user));
-                }
-            });
-        }
+        const mfa = await collectWorkforceMfa(token, workforceUsers, companyId, tenantId);
+        const mfaRegistered = mfa.filter(item => item?.enabled === true).length;
+        const usersWithoutMfa = workforceUsers.filter((_, index) => mfa[index]?.enabled === false).map(userBrief);
+        const mfaUnknown = mfa.filter(item => item === null).length;
+        const mfaComplete = usersAvailable && mfaUnknown === 0;
 
         const externalUserRows = users.filter(user => isGuestMicrosoftUser(user)).map(userBrief);
-        const mfaCoverage = workforceUsers.length ? Math.round((mfaRegistered / workforceUsers.length) * 100) : 0;
+        const mfaCoverage = mfaComplete && workforceUsers.length ? Math.round((mfaRegistered / workforceUsers.length) * 100) : null;
         const adminUserRows = workforceUsers.filter(user => adminIds.has(user.id)).map(userBrief);
         const nonCompliantDeviceRows = devices.filter(device => String(device.complianceState || '').toLowerCase() !== 'compliant').map(deviceBrief);
         const staleDeviceRows = devices.filter(device => {
@@ -13138,11 +13182,14 @@ async function fetchGovernancePayloadFromApi() {
             activity: 'Threat landscape',
             dataSource: 'Microsoft Graph sign-in and security telemetry',
             frequency: 'Annual',
-            status: failedSignInRows.length > 0 || highAlertRows.length > 0 ? 'Attention Required' : 'Connected',
-            evidence: `${signIns.length} sign-in events were reviewed from the last 30 days. ${failedSignInRows.length} failed sign-ins and ${highAlertRows.length} high/critical alerts were found.`,
+            status: !signInsComplete ? 'Unavailable' : failedSignInRows.length > 0 || highAlertRows.length > 0 ? 'Attention Required' : 'Connected',
+            evidence: !signInsComplete ? 'Microsoft Graph sign-in evidence is unavailable or incomplete.' :
+                `${signIns.length} sign-in events were reviewed from the last 30 days. ${failedSignInRows.length} failed sign-ins and ${highAlertRows.length} high/critical alerts were found.`,
+            connected: signInsComplete,
             evidenceData: {
-                sign_in_events_30_days: signIns.length,
-                failed_sign_ins_30_days: failedSignInRows.length,
+                sign_in_events_30_days: signInsComplete ? signIns.length : null,
+                failed_sign_ins_30_days: signInsComplete ? failedSignInRows.length : null,
+                sign_in_status: signInCollection.status,
                 high_or_critical_alerts: highAlertRows.length,
                 failed_sign_ins: failedSignInRows.slice(0, 20),
                 alerts: highAlertRows.slice(0, 20)
@@ -13192,15 +13239,19 @@ async function fetchGovernancePayloadFromApi() {
             activity: 'Identity check',
             dataSource: 'Microsoft Graph authentication methods',
             frequency: 'Quarterly',
-            status: mfaCoverage >= 90 ? 'Connected' : 'Attention Required',
-            evidence: `${mfaRegistered} of ${workforceUsers.length} Sunbird internal users have a registered MFA method. Guest users remain visible but are excluded from the Sunbird internal-user MFA scope. Current MFA coverage is ${mfaCoverage}%.`,
+            status: mfaCoverage === null ? 'Unavailable' : mfaCoverage >= 90 ? 'Connected' : 'Attention Required',
+            connected: mfaComplete,
+            evidence: !usersAvailable ? 'Microsoft Graph workforce inventory is unavailable.' : mfaUnknown > 0
+                ? `MFA evidence is unavailable for ${mfaUnknown} internal user(s). Overall coverage is unavailable.`
+                : `${mfaRegistered} of ${workforceUsers.length} Sunbird internal users have a registered MFA method. Guests are excluded.`,
             evidenceData: {
                 scope: 'sunbird_internal_users',
-                total_internal_users: workforceUsers.length,
-                total_guest_users: externalUserRows.length,
-                mfa_registered: mfaRegistered,
-                mfa_missing: Math.max(0, workforceUsers.length - mfaRegistered),
-                mfa_coverage: `${mfaCoverage}%`,
+                total_internal_users: usersAvailable ? workforceUsers.length : null,
+                total_guest_users: usersAvailable ? externalUserRows.length : null,
+                mfa_registered: mfaComplete ? mfaRegistered : null,
+                mfa_missing: mfaComplete ? usersWithoutMfa.length : null,
+                mfa_unknown: usersAvailable ? mfaUnknown : null,
+                mfa_coverage: mfaCoverage === null ? null : `${mfaCoverage}%`,
                 users_without_mfa: usersWithoutMfa.slice(0, 50),
                 guest_users_sample: externalUserRows.slice(0, 20)
             }
@@ -13227,11 +13278,14 @@ async function fetchGovernancePayloadFromApi() {
             activity: 'Sign-in logs',
             dataSource: 'Microsoft Graph sign-in logs',
             frequency: 'Monthly',
-            status: signIns.length ? 'Connected' : 'No Graph Evidence',
-            evidence: `${signIns.length} sign-in records were available for the last 30 days, including ${failedSignInRows.length} failed sign-in attempts.`,
+            status: !signInsComplete ? 'Unavailable' : signIns.length ? 'Connected' : 'No Graph Evidence',
+            connected: signInsComplete,
+            evidence: !signInsComplete ? 'Microsoft Graph sign-in evidence is unavailable or incomplete.' :
+                `${signIns.length} sign-in records were available for the last 30 days, including ${failedSignInRows.length} failed sign-in attempts.`,
             evidenceData: {
-                sign_in_events_30_days: signIns.length,
-                failed_sign_ins_30_days: failedSignInRows.length,
+                sign_in_events_30_days: signInsComplete ? signIns.length : null,
+                failed_sign_ins_30_days: signInsComplete ? failedSignInRows.length : null,
+                sign_in_status: signInCollection.status,
                 failed_sign_ins: failedSignInRows.slice(0, 50),
                 legacy_sign_ins: legacySignInRows.slice(0, 50)
             }
@@ -13350,7 +13404,7 @@ app.get('/api/sunbird/governance', authenticateToken, async (req, res) => {
         }
 
         operation.step('live_collection_start');
-        const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi());
+        const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi(companyId));
         operation.step('live_collection_complete', { rows: payload.rows.length });
         await upsertSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId, payload);
         operation.step('cache_write_complete');
@@ -13380,7 +13434,8 @@ app.get('/api/sunbird/governance', authenticateToken, async (req, res) => {
 });
 
 // ============================================================================
-async function fetchComplianceControlsFromApi() {
+async function fetchComplianceControlsFromApi(companyId) {
+        const tenantId = await assertSharedGraphTenantForCompany(companyId);
         const token = await getMicrosoftGraphToken();
         const controls = [];
 
@@ -13445,28 +13500,27 @@ async function fetchComplianceControlsFromApi() {
         try {
             const users = await fetchMicrosoftUsers(token);
             const workforceUsers = users.filter(user => isWorkforceMicrosoftUser(user));
-            let mfaRegistered = 0;
             const totalUsers = workforceUsers.length;
-            const usersWithoutMfa = [];
-
-            await mapWithConcurrency(workforceUsers, 8, async (user) => {
-                const authMethods = await fetchUserAuthMethods(token, user.id);
-                if (hasRealMfaMethod(authMethods)) {
-                    mfaRegistered++;
-                } else {
-                    usersWithoutMfa.push(userBrief(user));
-                }
-            });
-
-            const coverage = totalUsers > 0 ? Math.round((mfaRegistered / totalUsers) * 100) : 0;
-            let insight = coverage === 100 ? "🟢 Sunbird internal-user MFA fully enforced" : 
+            const mfa = await collectWorkforceMfa(token, workforceUsers, companyId, tenantId);
+            const mfaRegistered = mfa.filter(item => item?.enabled === true).length;
+            const usersWithoutMfa = workforceUsers.filter((_, index) => mfa[index]?.enabled === false).map(userBrief);
+            const mfaUnknown = mfa.filter(item => item === null).length;
+            const coverage = totalUsers > 0 && mfaUnknown === 0 ? Math.round((mfaRegistered / totalUsers) * 100) : null;
+            const insight = coverage === null ? 'Microsoft Graph MFA coverage is unavailable.' : coverage === 100 ? "🟢 Sunbird internal-user MFA fully enforced" :
                          (coverage >= 80 ? "🟡 Sunbird internal-user MFA partially enforced" : "🔴 Sunbird internal users exposed to credential theft");
 
             controls.push({
                 name: "MFA on all accounts", area: "Identity", insight: `${insight} (scope: Sunbird internal users only; Guests excluded)`,
-                evidenceData: { scope: 'sunbird_internal_users', total_users: totalUsers, mfa_registered: mfaRegistered, mfa_missing: totalUsers - mfaRegistered, coverage: `${coverage}%`, users_without_mfa: usersWithoutMfa.slice(0, 50) }
+                evidenceData: { scope: 'sunbird_internal_users', total_users: totalUsers,
+                    status: coverage === null ? 'Unavailable' : 'Complete', mfa_unknown: mfaUnknown,
+                    mfa_registered: coverage === null ? null : mfaRegistered, mfa_missing: coverage === null ? null : usersWithoutMfa.length,
+                    coverage: coverage === null ? null : `${coverage}%`, users_without_mfa: usersWithoutMfa.slice(0, 50) }
             });
-        } catch (e) { console.error('MFA Control Error', e); }
+        } catch (e) {
+            console.error('MFA Control Error', e);
+            controls.push({ name: 'MFA on all accounts', area: 'Identity', insight: 'Microsoft Graph MFA coverage is unavailable.',
+                evidenceData: { status: 'Unavailable', coverage: null } });
+        }
 
         // 2. ADMIN COUNT (API)
         try {
@@ -13490,14 +13544,20 @@ async function fetchComplianceControlsFromApi() {
 
         // 3. LEGACY AUTHENTICATION (API)
         try {
-            const signIns = await fetchMicrosoftSignIns(token);
+            const collection = await fetchMicrosoftSignIns(token, 30, { withStatus: true, companyId });
+            if (collection.status !== 'complete') throw new Error('Microsoft Graph sign-in evidence is unavailable or incomplete.');
+            const signIns = collection.records;
             const legacySignIns = signIns.filter(s => s.clientAppUsed && s.clientAppUsed !== 'Browser' && s.clientAppUsed !== 'Mobile Apps and Desktop clients');
             controls.push({
                 name: "Legacy authentication blocked", area: "Identity",
                 insight: legacySignIns.length > 0 ? "🔴 Legacy auth risk" : "🟢 Legacy auth blocked",
                 evidenceData: { events_analyzed: signIns.length, legacy_auth_events: legacySignIns.length, legacy_sign_ins: legacySignIns.slice(0, 50).map(signInBrief) }
             });
-        } catch (e) { console.error('Legacy Auth Error', e); }
+        } catch (e) {
+            console.error('Legacy Auth Error', e);
+            controls.push({ name: 'Legacy authentication blocked', area: 'Identity', insight: 'Microsoft Graph sign-in evidence is unavailable or incomplete.',
+                evidenceData: { status: 'Unavailable', events_analyzed: null, legacy_auth_events: null } });
+        }
 
         // 4. IDENTITY MANUAL/HYBRID CONTROLS
         addManualControl("Phishing-resistant MFA (admins)", "Identity", "🔴 Admins vulnerable to phishing");
@@ -13652,7 +13712,7 @@ app.get('/api/sunbird/compliance-controls', authenticateToken, async (req, res) 
         }
 
         operation.step('live_collection_start');
-        const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi());
+        const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi(companyId));
         operation.step('live_collection_complete', { controls: payload.controls.length });
         await upsertSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId, payload);
         operation.step('cache_write_complete');
@@ -13684,8 +13744,11 @@ app.get('/api/sunbird/compliance-controls', authenticateToken, async (req, res) 
 
 // ============================================================================
 async function fetchOperationsPayloadFromApi({ signal = null, collectorContext = {} } = {}) {
+        const { companyId } = collectorContext;
+        const tenantId = await assertSharedGraphTenantForCompany(companyId);
         const token = await getMicrosoftGraphToken();
         const tasks = [];
+        const warnings = [];
 
         // Helper function for Graph API calls
         const fetchGraph = async (endpoint) => {
@@ -13748,18 +13811,20 @@ async function fetchOperationsPayloadFromApi({ signal = null, collectorContext =
                 }
             });
 
-            await mapWithConcurrency(workforceUsers, 8, async (user) => {
-                const authMethods = await fetchUserAuthMethods(token, user.id);
-                const hasMfa = hasRealMfaMethod(authMethods);
+            const mfa = await collectWorkforceMfa(token, workforceUsers, companyId, tenantId);
+            const mfaUnknown = mfa.filter(item => item === null).length;
+            if (mfaUnknown) warnings.push(`Microsoft Graph MFA evidence is unavailable for ${mfaUnknown} internal user(s).`);
+            for (const [index, user] of workforceUsers.entries()) {
+                const observation = mfa[index];
                 const isAdmin = adminIds.has(user.id);
 
-                if (!hasMfa) {
+                if (observation?.enabled === false) {
                     mfaMissingCount++;
                     usersWithoutMfa.push(userBrief(user));
                 }
 
                 if (isAdmin) {
-                    if (!hasMfa || authMethods.length < 2) {
+                    if (observation && (!observation.enabled || observation.count < 2)) {
                         weakAdminCount++;
                         weakAdminUsers.push(userBrief(user));
                     }
@@ -13770,7 +13835,7 @@ async function fetchOperationsPayloadFromApi({ signal = null, collectorContext =
                         mixedAdminUsers.push(userBrief(user));
                     }
                 }
-            });
+            }
 
             if (mfaMissingCount > 0) {
                 addTask("Complete MFA rollout", "Identity", "High", "🔴 Sunbird internal users vulnerable",
@@ -13805,7 +13870,9 @@ async function fetchOperationsPayloadFromApi({ signal = null, collectorContext =
             }
 
             // Task 4: Block legacy authentication
-            const signIns = await fetchMicrosoftSignIns(token);
+            const collection = await fetchMicrosoftSignIns(token, 30, { withStatus: true, companyId });
+            if (collection.status !== 'complete') throw new Error('Microsoft Graph sign-in evidence is unavailable or incomplete.');
+            const signIns = collection.records;
             const legacySignIns = signIns.filter(s => s.clientAppUsed && s.clientAppUsed !== 'Browser' && s.clientAppUsed !== 'Mobile Apps and Desktop clients');
             if (legacySignIns.length > 0) {
                 addTask("Block legacy authentication", "Identity", "High", "🔴 Legacy auth risk",
@@ -13816,7 +13883,10 @@ async function fetchOperationsPayloadFromApi({ signal = null, collectorContext =
                     legacySignIns.slice(0, 50).map(signInBrief)
                 );
             }
-        } catch (e) { console.error('Operations: Identity Error', e); }
+        } catch (e) {
+            warnings.push('Microsoft Graph Identity evidence is unavailable or incomplete.');
+            console.error('Operations: Identity Error', e);
+        }
 
         // ---------------------------------------------------------
         // 2. DEVICE & ENDPOINT TASKS
@@ -13888,6 +13958,7 @@ async function fetchOperationsPayloadFromApi({ signal = null, collectorContext =
         return {
             success: true,
             tasks,
+            warnings,
             source: 'api',
             fetchedAt: new Date().toISOString()
         };
@@ -13920,7 +13991,7 @@ app.get('/api/sunbird/operations', authenticateToken, async (req, res) => {
             });
         }
 
-        const payload = await fetchOperationsPayloadFromApi();
+        const payload = await fetchOperationsPayloadFromApi({ collectorContext: { companyId } });
         await upsertSunbirdPayloadCache('SunbirdOperationsPayloadCache', companyId, payload);
         if (operationsEvidenceService && companyId) {
             persistOperationsDashboardEvidence(companyId, payload, 'dashboard_request', '/api/sunbird/operations')
@@ -16976,7 +17047,7 @@ async function readIdentityBackfill(connection, companyId, tenantId, allowNew = 
     return rows[0] ? { id: rows[0].ID, state: parseReportJson(rows[0].Backfill, null) } : null;
 }
 
-async function loadStoredIdentityUsers(companyId, tenantId, { requireTenant = false, visitSnapshot = null } = {}) {
+async function loadStoredIdentityUsers(companyId, tenantId, { requireTenant = false, visitSnapshot = null, includeBackfill = true } = {}) {
     const [snapshots] = await pool.query(
         `SELECT ID, TenantKey, EvidenceRecordCount, SourceAuditJson, DashboardMetricsJson, SourceFetchedAt
          FROM StackCTRLIdentityEvidenceSnapshots
@@ -17005,6 +17076,7 @@ async function loadStoredIdentityUsers(companyId, tenantId, { requireTenant = fa
                 sourceAudit.dashboardFetchedAt || snapshot.SourceFetchedAt)) break;
             continue;
         }
+        if (!includeBackfill) return users;
         const history = await readIdentityBackfill(pool, companyId, tenantId).catch(() => null);
         return mergeBackfillUsers(users, history?.state);
     }
@@ -17084,7 +17156,7 @@ async function collectIdentityDashboardPayload(companyId, signal = null, publish
     }
     const [roleResult, signInCollection, previousUsers] = await Promise.all([
         rolesRequest,
-        fetchMicrosoftSignIns(token, 1, { withStatus: true }),
+        fetchMicrosoftSignIns(token, 1, { withStatus: true, companyId }),
         loadStoredIdentityUsers(companyId, tenantId).catch(error => {
             console.warn('[Identity Evidence] Previous verified sign-in data could not be loaded:', error.message);
             warnings.push('Previous verified sign-in details could not be loaded.');
@@ -17140,7 +17212,7 @@ async function collectIdentityDashboardPayload(companyId, signal = null, publish
     }
     const payload = await buildPayload(user => {
         signal?.throwIfAborted();
-        return resolveIdentityDashboardMfa(token, user, savedMfaUsers.get(String(user.id)), tenantId);
+        return resolveIdentityDashboardMfa(token, user, savedMfaUsers.get(String(user.id)), tenantId, Date.now(), companyId);
     });
     logTrace('identity_source_received', {
         source: 'mfa', records: payload.users.length - payload.mfaCollection.failedUserCount,
@@ -17785,7 +17857,7 @@ async function performGovernanceEvidenceCollection(companyId, collectionTrigger)
     if (!governanceEvidenceService) throw new Error('Governance evidence storage is not initialized');
     const sourceEndpoint = 'Microsoft Graph processed by StackCTRL Governance';
     try {
-        const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi());
+        const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi(companyId));
         await upsertSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId, payload);
         return persistGovernanceDashboardEvidence(companyId, payload, collectionTrigger, sourceEndpoint);
     } catch (error) {
@@ -17813,7 +17885,7 @@ async function performComplianceEvidenceCollection(companyId, collectionTrigger)
     if (!complianceEvidenceService) throw new Error('Compliance evidence storage is not initialized');
     const sourceEndpoint = 'Microsoft Graph processed by StackCTRL Compliance Validation';
     try {
-        const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi());
+        const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi(companyId));
         await upsertSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId, payload);
         return persistComplianceDashboardEvidence(companyId, payload, collectionTrigger, sourceEndpoint);
     } catch (error) {
@@ -17841,7 +17913,7 @@ async function performOperationsEvidenceCollection(companyId, collectionTrigger)
     if (!operationsEvidenceService) throw new Error('Operations evidence storage is not initialized');
     const sourceEndpoint = 'Microsoft Graph processed by StackCTRL Operations';
     try {
-        const rawPayload = await fetchOperationsPayloadFromApi();
+        const rawPayload = await fetchOperationsPayloadFromApi({ collectorContext: { companyId } });
         await upsertSunbirdPayloadCache('SunbirdOperationsPayloadCache', companyId, rawPayload);
         return persistOperationsDashboardEvidence(companyId, rawPayload, collectionTrigger, sourceEndpoint);
     } catch (error) {
@@ -17890,7 +17962,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                 // This ensures Enterprise refresh uses the same validated credentials as the dashboard
                 const token = await getMicrosoftGraphToken();
                 const [metrics, details] = await Promise.all([
-                    fetchIdentityMetricsFromApi(token),
+                    fetchIdentityMetricsFromApi(token, null, companyId),
                     fetchIdentityDetailsFromApi(token)
                 ]);
                 
@@ -18141,7 +18213,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                     throw refreshError;
                 }
             }
-            const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi());
+            const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi(companyId));
             await upsertSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId, payload);
             return null;
         }
@@ -18158,7 +18230,7 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
                     throw refreshError;
                 }
             }
-            const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi());
+            const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi(companyId));
             await upsertSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId, payload);
             return null;
         }

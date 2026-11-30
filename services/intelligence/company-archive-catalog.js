@@ -43,7 +43,8 @@ function validKey(key, value) {
 }
 
 function scope(name) {
-    return 'CompanyID = 1' + (name === leaseTable ? " AND RunType <> 'graph_collection_claim'" : '');
+    return 'CompanyID = 1' + (name === leaseTable
+        ? " AND RunType NOT IN ('graph_collection_claim', 'manual_execution_claim')" : '');
 }
 
 async function describe(connection, name, policy) {

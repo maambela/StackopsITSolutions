@@ -62,7 +62,7 @@ test('varied local Intelligence writes, Power BI, dashboard projection and froze
     const admin = await mysql.createConnection(options);
     const schema = 'stackctrl_test_' + randomUUID().replaceAll('-', '');
     const releaseSettings = require('../services/intelligence/release-settings');
-    t.mock.method(releaseSettings, 'reportingEnabled', () => true);
+    t.mock.method(releaseSettings, 'reportingMode', () => 'enabled');
     t.mock.method(releaseSettings, 'chunkedSnapshotsEnabled', () => true);    let created = false, pool, server, interval;
     try {
         const [[settings]] = await admin.query(`SELECT VERSION() AS version, @@datadir AS dir,

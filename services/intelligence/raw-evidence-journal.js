@@ -247,15 +247,18 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             } catch (error) { head = { ok: false, value: [], warnings: [error.message], errorCode: 'GRAPH_COLLECTION_FAILED' }; }
             // Hydration ran concurrently with the first API page; it never gates the first evidence.
             const prior = priorAtStart || restored.get(sourceKey);
-            const resume = prior?.continuation && (range.explicit ? JSON.stringify(prior.requestedRange) === JSON.stringify(range) : !prior.requestedRange?.explicit) ? prior.continuation : null;
-            if (resume && (typeof resume !== 'string' || new URL(resume).origin !== new URL(options.url).origin)) throw new Error('Invalid saved Graph continuation');
+            const savedNextLink = prior?.continuation && (range.explicit ? JSON.stringify(prior.requestedRange) === JSON.stringify(range) : !prior.requestedRange?.explicit) ? prior.continuation : null;
+            const parsedResume = typeof savedNextLink === 'string' ? URL.parse(savedNextLink) : null;
+            const headUrl = new URL(options.url);
+            if (savedNextLink && parsedResume?.origin !== headUrl.origin) throw new Error('Invalid saved Graph continuation');
+            const resume = parsedResume && parsedResume.href !== headUrl.href ? savedNextLink : null;
             // Resume an older backlog only after the newest page overlaps the last
             // observed head. Otherwise a burst larger than one page could be skipped.
             const headOverlaps = head.value?.some(row => prior?.headIds?.includes(row.id));
             const next = (resume && (!head.ok || (head.nextLink && (headOverlaps || resume === head.nextLink)))) ? resume : head.nextLink;
             let result = head;
             // A continuation cannot fix denied access or bypass Retry-After.
-            const headBlocked = [401, 403, 429].includes(head.httpStatus);
+            const headBlocked = [401, 403, 429].includes(head.httpStatus) || head.errorCode === 'GRAPH_INVALID_NEXT_LINK';
             if (!headBlocked && next && (head.ok || resume) && monotonicNow() >= collectionDeadline) {
                 result = { ...head, ok: false, hasMore: true, nextLink: next,
                     errorCode: 'GRAPH_COLLECTION_PAGINATION_TIMEOUT',
@@ -268,6 +271,9 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
                         failedRequests: page.failedRequests || 0, rateLimits: page.rateLimits || 0 });
                 } });
                 result.pageCount = (result.pageCount || 0) + (head.pageCount || 0);
+                for (const metric of ['attempts', 'failedRequests', 'rateLimits', 'requestsDispatched']) {
+                    result[metric] = (result[metric] || 0) + (head[metric] || 0);
+                }
             }
             const latest = head.value || [];
             if (!head.ok && result !== head) result.warnings = [...(result.warnings || []), ...(head.warnings || [])];
@@ -277,7 +283,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             publish('Microsoft Graph', endpoint, recordType, [], { complete, status: complete ? 'complete' : 'partial',
                 ...(complete && range.until && !range.explicit ? { completeThrough: range.until, ...(reconcile ? { lastReconciledAt: now().toISOString() } : {}) } : {}),
                 pages: result.pageCount || 0, recordsRetrieved: result.recordsFetched || 0,
-                continuation: headBlocked ? resume : result.nextLink || null,
+                continuation: result.errorCode === 'GRAPH_INVALID_NEXT_LINK' ? null : headBlocked ? resume : result.nextLink || null,
                 permissionErrors: [401, 403].includes(result.httpStatus) ? 1 : 0,
                 failedRequests: result.failedRequests || (result.ok ? 0 : 1), rateLimits: result.rateLimits || 0,
                 error: result.warnings?.join(' ') || null });

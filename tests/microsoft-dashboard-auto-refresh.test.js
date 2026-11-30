@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
+const { mergeVerifiedEmailSources, selectScopedEmailDashboard } = require('../services/intelligence/email-dashboard-processor');
 
 const server = fs.readFileSync(require.resolve('../server'), 'utf8');
 const client = fs.readFileSync(require.resolve('../js/clientportal'), 'utf8');
@@ -148,13 +149,81 @@ test('polling checks saved snapshots and applies newer verified data only', asyn
     assert.equal(identityCard.updatedAt, incoming.fetchedAt);
 });
 
-test('saved snapshot route is authenticated, company-scoped, and never invokes Graph collection', () => {
-    const route = section(server, "app.get('/api/db/microsoft-dashboard-snapshots'", '/**\n * Route: GET /api/microsoft-users');
-    assert.match(route, /authenticateToken/);
-    assert.match(route, /CompanyID = \?/);
-    assert.match(route, /refreshMode: 'stored_only'/);
-    assert.match(route, /complete: key !== 'email' \|\| \(hasCompleteEmailThreatCoverage\(snapshot\)/);
-    assert.match(route, /selectScopedEmailDashboard\(payload, sourceTenantId\)/);
+test('saved snapshot route is authenticated, company-scoped, and never invokes Graph collection', async () => {
+    const route = section(server, "app.get('/api/db/microsoft-dashboard-snapshots'", "app.get('/api/microsoft-users',");
+    const readCoverage = section(server, 'function hasCompleteEmailThreatCoverage', 'async function writeVerifiedEmailDashboard');
+    const middleware = () => {};
+    const collectedAt = new Date('2026-11-23T12:00:00Z');
+    const email = mergeVerifiedEmailSources(null, {
+        success: true,
+        sourceAudit: { sourceTenantId: 'tenant-a', alertsComplete: true, incidentsComplete: true, mailActivityOk: true },
+        summary: { activeThreats: 7, activeIncidents: 0, activeMailboxes: 12 }
+    }, collectedAt);
+    const checkedTables = [];
+    let handler;
+    let mapping = { companyId: 25 };
+    let tenant = 'tenant-a';
+    vm.runInNewContext(readCoverage + '\n' + route, {
+        app: { get(path, auth, callback) {
+            assert.equal(path, '/api/db/microsoft-dashboard-snapshots');
+            assert.equal(auth, middleware);
+            handler = callback;
+        } },
+        authenticateToken: middleware,
+        getAccessContextByUser: async () => mapping,
+        assertSharedGraphTenantForCompany: async companyId => {
+            assert.equal(companyId, 25);
+            return tenant;
+        },
+        identityAdapter: async ({ companyId, capability }) => {
+            assert.equal(companyId, 25);
+            assert.equal(capability.refreshMode, 'stored_only');
+            return {};
+        },
+        readSavedDeviceDashboard: async companyId => {
+            assert.equal(companyId, 25);
+            return null;
+        },
+        pool: { async query(sql, params) {
+            assert.match(sql, /WHERE CompanyID = \?/);
+            assert.deepEqual(Array.from(params), [25]);
+            const table = /FROM (\w+)/.exec(sql)[1];
+            checkedTables.push(table);
+            return [table === 'EmailSecurityPayloadCache' ? [{ Payload: JSON.stringify(email), LastUpdated: collectedAt }] : []];
+        } },
+        parseReportJson: (value, fallback) => value == null ? fallback : JSON.parse(value),
+        selectScopedEmailDashboard,
+        logEmailDashboardCache() {},
+        console: { warn() {} }
+    });
+    async function request() {
+        const res = {
+            statusCode: 200,
+            status(code) { this.statusCode = code; return this; },
+            set(name, value) { this[name] = value; },
+            json(body) { this.body = body; return this; }
+        };
+        await handler({ user: { id: 4 }, query: { companyId: 99 } }, res);
+        return res;
+    }
+    const saved = await request();
+    assert.equal(saved.statusCode, 200);
+    assert.equal(saved['Cache-Control'], 'no-store');
+    assert.equal(saved.body.companyId, 25);
+    assert.deepEqual(checkedTables, ['SecurityEventsPayloadCache', 'EmailSecurityPayloadCache', 'ApplicationPayloadCache', 'BackupRecoveryPayloadCache']);
+    assert.equal(saved.body.snapshots.email.complete, true);
+    assert.equal(saved.body.snapshots.email.summary.activeThreats, 7);
+
+    tenant = 'tenant-b';
+    const remapped = await request();
+    assert.equal(remapped.statusCode, 200);
+    assert.equal(remapped.body.snapshots.email.complete, false);
+    assert.equal(remapped.body.snapshots.email.fetchedAt, null);
+    assert.equal(remapped.body.snapshots.email.summary, undefined);
+    mapping = null;
+    const reads = checkedTables.length;
+    assert.equal((await request()).statusCode, 403);
+    assert.equal(checkedTables.length, reads);
     assert.doesNotMatch(route, /fetch[A-Za-z]*FromApi|fetchGraph/);
 });
 

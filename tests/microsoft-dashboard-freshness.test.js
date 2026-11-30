@@ -91,12 +91,18 @@ test('a Security refresh retains verified source counts and never treats a faile
 
 test('Microsoft 365 accepts a header-only report and rejects an unexpected successful response body', () => {
     const parse = vm.runInNewContext(
-        section(server, 'function parseGraphCSVLine', '/**\n * Route: GET /api/backup-recovery') +
+        section(server, 'function parseGraphCSVLine', "app.get('/api/backup-recovery',") +
         '\nparseGraphReportCSV;', { console: { log() {}, error() {} } }
     );
     const columns = ['Site URL', 'Storage Used (Byte)'];
     assert.equal(parse(columns.join(','), 'SharePoint', columns).length, 0);
-    assert.throws(() => parse('{"value":[]}', 'SharePoint', columns), /unexpected header/);
+    const rows = parse('\uFEFFSite URL,Storage Used (Byte)\r\n"https://example.test/site,a",1048576\r\n', 'SharePoint', columns);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]['Site URL'], 'https://example.test/site,a');
+    assert.equal(rows[0]['Storage Used (Byte)'], '1048576');
+    for (const otherBody of ['{"value":[]}', '<html>Sign in</html>']) {
+        assert.throws(() => parse(otherBody, 'SharePoint', columns), { code: 'GRAPH_REPORT_SCHEMA_INVALID', message: /unexpected header/ });
+    }
 });
 
 test('Intune card accepts a verified zero from dashboard details and rejects an older metrics response', () => {

@@ -12,7 +12,7 @@ const { measureQuery } = require('../services/intelligence/sql-payload-diagnosti
 test('real MySQL 8.4.7 packet preflight, rollback, pool recovery and schedule update', {
     skip: process.env.STACKCTRL_ISOLATED_MYSQL_TEST !== '1'
 }, async t => {
-    t.mock.method(require('../services/intelligence/release-settings'), 'reportingEnabled', () => true);
+    t.mock.method(require('../services/intelligence/release-settings'), 'reportingMode', () => 'enabled');
     const options = { host: '127.0.0.1', port: 13387, user: 'root', password: '', timezone: 'Z' };
     const admin = await mysql.createConnection(options);
     const database = 'stackctrl_test_' + randomUUID().replaceAll('-', '');

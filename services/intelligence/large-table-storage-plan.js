@@ -54,6 +54,7 @@ const policies = {
         text: ['ErrorMessage'],
         parent: tenantSnapshots,
         retention: "CASE WHEN r.RunType = 'graph_collection_claim' THEN 'preserve_collector_lease' " +
+            "WHEN r.RunType = 'manual_execution_claim' THEN 'preserve_manual_execution_claim' " +
             "WHEN r.CompletedAt IS NULL OR r.Status IN ('started', 'running', 'queued') THEN 'preserve_open_run' " +
             "WHEN r.SnapshotID IS NOT NULL OR r.IntelligenceRunID IS NOT NULL OR r.ParentRunID IS NOT NULL THEN 'preserve_linked_run' " +
             "ELSE 'hold_schedule_dependencies' END",

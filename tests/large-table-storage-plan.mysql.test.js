@@ -51,7 +51,8 @@ test('Company 1 storage inventory and lossless table compression round trip on M
             await db.query('INSERT INTO SunbirdReports VALUES (?, ?, ?, ?, ?, NULL, ?, ?)',
                 [id, companyId, date, id === 39 ? 1 : 0, id === 39 ? date : null, id === 38 ? id : null, JSON.stringify({ context, evidence: payload })]);
             await db.query('INSERT INTO StackCTRLIntelligenceScheduleRuns VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, JSON_OBJECT(), JSON_ARRAY(), NULL)',
-                [id, companyId, date, date, id === 39 ? 'graph_collection_claim' : 'manual_snapshot', 'complete', id, JSON.stringify({ context })]);
+                [id, companyId, date, date, id === 39 ? 'graph_collection_claim' :
+                    id === 38 ? 'manual_execution_claim' : 'manual_snapshot', 'complete', id, JSON.stringify({ context })]);
         }
         const groups = [
             ['StackCTRLNetworkEvidence', 'EvidenceKind,Name,ProcessedEvidenceJson', ['access_app', 'App', '?']],
@@ -98,6 +99,7 @@ test('Company 1 storage inventory and lossless table compression round trip on M
         assert.ok(plan.tables.StackCTRLTenantEvidenceSnapshots.rows.every(row => row.ID < 40 &&
             row.EvidenceJsonDuplicateBytes > 200000 && row.MetricsJsonDuplicateBytes > 0));
         assert.equal(plan.tables.StackCTRLIntelligenceScheduleRuns.rows[0].Retention, 'preserve_collector_lease');
+        assert.equal(plan.tables.StackCTRLIntelligenceScheduleRuns.rows[1].Retention, 'preserve_manual_execution_claim');
         assert.ok(plan.tables.StackCTRLIntelligenceScheduleRuns.rows[1].ContextJsonDuplicateBytes > 200000);
         assert.equal(plan.tables.SunbirdReports.rows[0].Retention, 'preserve_published_or_current');
         assert.equal(plan.tables.SunbirdReports.rows[1].Retention, 'preserve_linked_report');

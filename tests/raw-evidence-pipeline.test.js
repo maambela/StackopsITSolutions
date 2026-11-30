@@ -406,6 +406,27 @@ test('a burst beyond the newest page is drained before resuming an old backlog',
     await journal.flush(11);
 });
 
+test('a self-referencing sign-in head cannot dispatch the saved continuation or claim complete coverage', async () => {
+    const journal = createRawEvidenceJournal({ persistenceEnabled: false });
+    const url = 'https://graph.microsoft.com/v1.0/auditLogs/signIns';
+    const collector = journal.collection(11);
+    collector.publish('Microsoft Graph', '/v1.0/auditLogs/signIns', 'signin', [], {
+        continuation: url + '?older=1'
+    });
+    const calls = [];
+    const result = await collector.graph({
+        url, token: 'fixture', fetchImpl: async requested => {
+            calls.push(requested);
+            return graphResponse([{ id: 'sign-in-head' }], url);
+        }
+    });
+    assert.deepEqual(calls, [url]);
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, 'GRAPH_INVALID_NEXT_LINK');
+    assert.equal(collector.health()[0].complete, false);
+    assert.equal(collector.health()[0].resumable, false);
+});
+
 test('failed storage cannot advance the saved cursor beyond a missing page; recovery replays it', async () => {
     const pool = fakePool(), getConnection = pool.getConnection;
     let fail = true;

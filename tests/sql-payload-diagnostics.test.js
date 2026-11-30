@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-test.mock.method(require('../services/intelligence/release-settings'), 'reportingEnabled', () => true);
+test.mock.method(require('../services/intelligence/release-settings'), 'reportingMode', () => 'enabled');
 const mysql = require('mysql2');
 const { createStackCTRLIntelligenceService } = require('../services/stackctrl-intelligence');
 const {

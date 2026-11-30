@@ -1,5 +1,5 @@
 const test = require('node:test');
-test.mock.method(require('../services/intelligence/release-settings'), 'reportingEnabled', () => true);
+test.mock.method(require('../services/intelligence/release-settings'), 'reportingMode', () => 'enabled');
 const assert = require('node:assert/strict');
 
 const { createStackCTRLIntelligenceService, PERIOD_OUTPUT_TYPES } = require('../services/stackctrl-intelligence');

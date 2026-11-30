@@ -1,7 +1,15 @@
 const express = require('express');
 const { powerBiBudget, sendBoundedReport, withReportingRead } = require('../services/intelligence/reporting-read-budget');
 const { snapshotFailureCode, withSnapshotSqlRequest } = require('../services/intelligence/sql-payload-diagnostics');
-const { requireReporting } = require('../services/intelligence/reporting-policy');
+const { requireReporting, runManualIntelligence } = require('../services/intelligence/reporting-policy');
+
+const executionPolicyErrors = new Set([
+    'INTELLIGENCE_REPORTING_SUSPENDED',
+    'INTELLIGENCE_MANUAL_COMPANY_FORBIDDEN',
+    'INTELLIGENCE_EXECUTION_BUSY',
+    'INTELLIGENCE_EXECUTION_DRAINING',
+    'INTELLIGENCE_EXECUTION_LOCK_UNAVAILABLE'
+]);
 
 const snapshotFailureMessages = {
     SNAPSHOT_SQL_PAYLOAD_TOO_LARGE: 'Snapshot data exceeds the database packet limit. The previous snapshot remains available.',
@@ -26,11 +34,11 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
     router.use((req, res, next) => req.method === 'POST' ? requireReporting(req, res, next) : next());
 
     function sendError(res, error, label) {
-        if (error.code === 'INTELLIGENCE_REPORTING_SUSPENDED') {
-            return res.status(409).json({ success: false, code: error.code, message: error.message });
+        if (executionPolicyErrors.has(error.code)) {
+            return res.status(error.statusCode || 409).json({ success: false, code: error.code, message: error.message });
         }
-        console.error(`[StackCTRL Admin Intelligence] ${label}:`, error.message);
         const rateLimited = error?.enterpriseStatus === 'failed_rate_limited' || error?.azureMetadata?.rateLimited;
+        if (!rateLimited) console.error(`[StackCTRL Admin Intelligence] ${label}:`, error.message);
         const retryAfterMs = Number(error?.azureMetadata?.retryAfterMs || error?.azureMetadata?.lastRetryDelayMs || 0) || null;
         if (rateLimited) {
             return res.status(429).json({
@@ -89,10 +97,15 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
         try {
             const companyId = companyIdFrom(req, res);
             if (!companyId) return;
-            const result = await adminIntelligenceService.createSnapshot(companyId, req.user);
+            const result = await runManualIntelligence(
+                companyId,
+                () => adminIntelligenceService.createSnapshot(companyId, req.user)
+            );
             res.status(201).json({ success: true, ...result });
         } catch (error) {
-            if (error.code === 'INTELLIGENCE_REPORTING_SUSPENDED') return sendError(res, error, 'Snapshot creation');
+            if (executionPolicyErrors.has(error.code)) {
+                return sendError(res, error, 'Snapshot creation');
+            }
             const code = snapshotFailureCode(error);
             res.status(500).json({ success: false, code, message: snapshotFailureMessages[code], requestId });
         }
@@ -102,7 +115,10 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
         try {
             const companyId = companyIdFrom(req, res);
             if (!companyId) return;
-            const result = await adminIntelligenceService.runAnalysis(companyId, req.body || {}, req.user);
+            const result = await runManualIntelligence(
+                companyId,
+                () => adminIntelligenceService.runAnalysis(companyId, req.body || {}, req.user)
+            );
             res.status(201).json({ success: true, ...result });
         } catch (error) {
             sendError(res, error, 'Azure analysis failed');
@@ -113,7 +129,10 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
         try {
             const companyId = companyIdFrom(req, res);
             if (!companyId) return;
-            const result = await adminIntelligenceService.buildCompactContext(companyId, req.body || {}, req.user);
+            const result = await runManualIntelligence(
+                companyId,
+                () => adminIntelligenceService.buildCompactContext(companyId, req.body || {}, req.user)
+            );
             res.status(201).json({ success: true, ...result });
         } catch (error) {
             sendError(res, error, 'Compact context creation failed');
@@ -128,7 +147,10 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
             if (!['daily', 'weekly', 'monthly', 'yearly'].includes(periodType)) {
                 return res.status(400).json({ success: false, message: 'Period type must be daily, weekly, monthly, or yearly' });
             }
-            const result = await adminIntelligenceService.runPeriod(companyId, periodType, req.body || {}, req.user);
+            const result = await runManualIntelligence(
+                companyId,
+                () => adminIntelligenceService.runPeriod(companyId, periodType, req.body || {}, req.user)
+            );
             res.status(201).json({ success: true, ...result });
         } catch (error) {
             sendError(res, error, 'Period intelligence run failed');
@@ -139,7 +161,10 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
         try {
             const companyId = companyIdFrom(req, res);
             if (!companyId) return;
-            const result = await adminIntelligenceService.runFullTest(companyId, req.body || {}, req.user);
+            const result = await runManualIntelligence(
+                companyId,
+                () => adminIntelligenceService.runFullTest(companyId, req.body || {}, req.user)
+            );
             res.status(201).json({ success: true, ...result });
         } catch (error) {
             sendError(res, error, 'Full intelligence test failed');
@@ -273,15 +298,15 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
             if (!requireEnterprise(res)) return;
             const companyId = companyIdFrom(req, res);
             if (!companyId) return;
-            const result = await enterpriseIntelligenceService.runEnterpriseReport({
-                companyId,
-                snapshotId: req.body?.snapshotId || null,
-                periodType: req.body?.periodType || 'daily',
-                domainKeys: req.body?.domainKeys || null,
-                includeSynthesis: req.body?.includeSynthesis !== false,
-                refreshSnapshot: req.body?.refreshSnapshot,
-                user: req.user || {}
-            });
+            const result = await runManualIntelligence(companyId, () => enterpriseIntelligenceService.runEnterpriseReport({
+                    companyId,
+                    snapshotId: req.body?.snapshotId || null,
+                    periodType: req.body?.periodType || 'daily',
+                    domainKeys: req.body?.domainKeys || null,
+                    includeSynthesis: req.body?.includeSynthesis !== false,
+                    refreshSnapshot: req.body?.refreshSnapshot,
+                    user: req.user || {}
+                }));
             res.status(201).json({ success: true, ...result });
         } catch (error) {
             sendError(res, error, 'Enterprise Deep Reporting run failed');
@@ -296,15 +321,15 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
             const domainKeys = Array.isArray(req.body?.domainKeys)
                 ? req.body.domainKeys
                 : req.body?.domainKey ? [String(req.body.domainKey)] : enterpriseIntelligenceService.domains.filter(domain => domain.includedInCurrentPhase).map(domain => domain.key);
-            const result = await enterpriseIntelligenceService.runEnterpriseReport({
-                companyId,
-                snapshotId: req.body?.snapshotId || null,
-                periodType: req.body?.periodType || 'daily',
-                domainKeys,
-                includeSynthesis: false,
-                refreshSnapshot: domainKeys.length > 1 ? req.body?.refreshSnapshot : false,
-                user: req.user || {}
-            });
+            const result = await runManualIntelligence(companyId, () => enterpriseIntelligenceService.runEnterpriseReport({
+                    companyId,
+                    snapshotId: req.body?.snapshotId || null,
+                    periodType: req.body?.periodType || 'daily',
+                    domainKeys,
+                    includeSynthesis: false,
+                    refreshSnapshot: domainKeys.length > 1 ? req.body?.refreshSnapshot : false,
+                    user: req.user || {}
+                }));
             res.status(201).json({ success: true, ...result });
         } catch (error) {
             sendError(res, error, 'Enterprise domain analysis failed');
@@ -319,7 +344,10 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
             if (!companyId) return;
             const runId = Number(req.params.runId);
             if (!Number.isInteger(runId) || runId <= 0) return res.status(400).json({ success: false, message: 'A valid completed enterprise run ID is required' });
-            const result = await enterpriseIntelligenceService.publishCompletedRun({ companyId, runId });
+            const result = await runManualIntelligence(
+                companyId,
+                () => enterpriseIntelligenceService.publishCompletedRun({ companyId, runId })
+            );
             res.status(201).json({ success: true, ...result });
         } catch (error) {
             sendError(res, error, 'Completed enterprise report publication failed');
@@ -335,7 +363,10 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
             if (!Number.isInteger(runId) || runId <= 0) {
                 return res.status(400).json({ success: false, message: 'A completed enterprise runId is required' });
             }
-            const result = await enterpriseIntelligenceService.runEnterpriseSynthesis({ companyId, runId });
+            const result = await runManualIntelligence(
+                companyId,
+                () => enterpriseIntelligenceService.runEnterpriseSynthesis({ companyId, runId })
+            );
             res.status(201).json({ success: true, runId, ...result });
         } catch (error) {
             sendError(res, error, 'Enterprise synthesis failed');
@@ -351,7 +382,10 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
             if (!['weekly', 'monthly', 'yearly'].includes(periodType)) {
                 return res.status(400).json({ success: false, message: 'Enterprise rollup must be weekly, monthly, or yearly' });
             }
-            const result = await enterpriseIntelligenceService.runRollupReport({ companyId, periodType });
+            const result = await runManualIntelligence(
+                companyId,
+                () => enterpriseIntelligenceService.runRollupReport({ companyId, periodType })
+            );
             res.status(201).json({ success: true, ...result });
         } catch (error) {
             sendError(res, error, 'Enterprise rollup failed');

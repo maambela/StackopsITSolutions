@@ -20,7 +20,7 @@ test('oversized schedule payloads publish, replace and hydrate atomically on con
     const schema = 'stackctrl_test_' + randomUUID().replaceAll('-', '');
     const releaseSettings = require('../services/intelligence/release-settings');
     let chunkedWrites = true;
-    t.mock.method(releaseSettings, 'reportingEnabled', () => true);
+    t.mock.method(releaseSettings, 'reportingMode', () => 'enabled');
     t.mock.method(releaseSettings, 'chunkedSnapshotsEnabled', () => chunkedWrites);
     let pool, created = false;
     try {

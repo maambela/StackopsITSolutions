@@ -130,6 +130,49 @@ test('does not retry a 429 when Retry-After cannot fit in the deadline', async (
     assert.equal(result.retryAfterMs, 90000);
 });
 
+test('headerless throttling shares one backoff delay with the retry and suppresses other work', async () => {
+    const url = 'https://graph.microsoft.com/v1.0/auditLogs/signIns';
+    let now = 0;
+    let upstream = 0;
+    const coordinator = createGraphCoordinator({ now: () => now });
+    const result = await fetchGraphCollectionWithRetry({
+        url, token: 'headerless-test', now: () => now, coordinator, maxAttempts: 2,
+        fetchImpl: async () => ++upstream === 1 ? response({ status: 429 }) : response({ body: { value: [] } }),
+        waitImpl: async delay => {
+            assert.ok(delay >= 1000 && delay <= 1250);
+            const suppressed = await fetchGraphCollectionWithRetry({
+                url: url + '?$top=10', token: 'headerless-test', coordinator, now: () => now,
+                fetchImpl: () => assert.fail('cooldown request reached the provider')
+            });
+            assert.equal(suppressed.errorCode, 'GRAPH_THROTTLE_ACTIVE');
+            assert.equal(suppressed.requestsDispatched, 0);
+            assert.equal(suppressed.retryAfterMs, delay);
+            now += delay;
+        }
+    });
+    assert.equal(result.ok, true);
+    assert.equal(upstream, 2);
+    assert.equal(result.requestsDispatched, 2);
+    assert.equal(result.rateLimits, 1);
+});
+
+test('validates next links before handing off a page-capped sign-in head', async () => {
+    const url = 'https://graph.microsoft.com/v1.0/auditLogs/signIns?$top=250';
+    const work = [];
+    const result = await fetchGraphCollectionPagesWithRetry({
+        url, token: 'self-link-fixture', maxPages: 1,
+        onPage: page => work.push(page.nextLink),
+        fetchImpl: async () => response({ body: { value: [{ id: 'saved-head' }], '@odata.nextLink': url } })
+    });
+    assert.deepEqual(work, [null]);
+    assert.equal(result.ok, false);
+    assert.equal(result.partial, true);
+    assert.equal(result.nextLink, null);
+    assert.equal(result.errorCode, 'GRAPH_INVALID_NEXT_LINK');
+    assert.equal(result.requestsDispatched, 1);
+    assert.deepEqual(result.value, [{ id: 'saved-head' }]);
+});
+
 test('rejects an invalid or off-origin next link without sending a bearer there', async () => {
     for (const nextLink of ['not a URL', 'https://example.invalid/users']) {
         let calls = 0;

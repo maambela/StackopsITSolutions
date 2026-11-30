@@ -14,7 +14,7 @@ test('MySQL 8.4.7 native JSON through production tenant snapshot readers and leg
     skip: process.env.STACKCTRL_ISOLATED_MYSQL_TEST !== '1'
 }, async t => {
     const releaseSettings = require('../services/intelligence/release-settings');
-    t.mock.method(releaseSettings, 'reportingEnabled', () => true);
+    t.mock.method(releaseSettings, 'reportingMode', () => 'enabled');
     const options = { host: '127.0.0.1', port: 13387, user: 'root', password: '', timezone: 'Z' };
     const admin = await mysql.createConnection(options);
     const database = 'stackctrl_test_' + randomUUID().replaceAll('-', '');

@@ -76,7 +76,7 @@ async function fetchGraphCollectionWithRetry({
     const attemptsAllowed = numberInRange(maxAttempts, 1, 5, 3);
     let lastMetadata = { httpStatus: null, graphRequestId: null, clientRequestId: null, retryAfterMs: null };
     let lastErrorDetail = null;
-    let failedRequests = 0, rateLimits = 0;
+    let failedRequests = 0, rateLimits = 0, requestsDispatched = 0;
 
     for (let attempt = 1; attempt <= attemptsAllowed; attempt += 1) {
         const remainingMs = deadline - now();
@@ -89,12 +89,14 @@ async function fetchGraphCollectionWithRetry({
         let dispatched = false;
         let attemptMetadata = null;
         const throttleKey = coordinator.throttleKey(url, token);
+        let throttleDelay = null;
         try {
             const { response, payload } = await coordinator.run(controller.signal, async () => {
                 if (now() >= attemptDeadline) controller.abort();
                 controller.signal.throwIfAborted();
                 coordinator.assertAvailable(throttleKey);
                 dispatched = true;
+                requestsDispatched++;
                 const response = await fetchImpl(url, {
                     method: 'GET',
                     headers: {
@@ -107,7 +109,12 @@ async function fetchGraphCollectionWithRetry({
                 attemptMetadata = lastMetadata;
                 if (!response.ok) failedRequests++;
                 if (response.status === 429) rateLimits++;
-                if (response.status === 429) coordinator.recordThrottle(throttleKey, lastMetadata.retryAfterMs);
+                if (response.status === 429) {
+                    throttleDelay = lastMetadata.retryAfterMs ?? Math.ceil(
+                        retryDelayMs({ attempt, remainingMs: Infinity, baseDelayMs, maxRetryDelayMs }) + Math.random() * 250
+                    );
+                    coordinator.recordThrottle(throttleKey, throttleDelay);
+                }
                 const payload = response.ok ? await readJson(response) : await response.text().catch(() => '');
                 return { response, payload };
             }, { preferDispatch });
@@ -126,7 +133,7 @@ async function fetchGraphCollectionWithRetry({
                     warnings: response.status === 206 ? [`${label} returned HTTP 206: provider coverage is partial.`] : hasMore ? [`${label} returned the first ${value.length} records; Microsoft Graph has additional pages.`] : [],
                     recordsFetched: value.length,
                     attempts: attempt,
-                    ...lastMetadata, failedRequests, rateLimits,
+                    ...lastMetadata, failedRequests, rateLimits, requestsDispatched,
                     errorCode: null,
                     errorDetail: null
                 };
@@ -136,13 +143,13 @@ async function fetchGraphCollectionWithRetry({
             const unavailable = expectedUnavailableStatuses.includes(response.status);
             const retryable = RETRYABLE_GRAPH_STATUSES.has(response.status);
             if (!unavailable && retryable && attempt < attemptsAllowed) {
-                const delay = retryDelayMs({
+                const delay = throttleDelay ?? (retryDelayMs({
                     retryAfterMs: lastMetadata.retryAfterMs,
                     attempt,
                     remainingMs: deadline - now(),
                     baseDelayMs,
                     maxRetryDelayMs
-                }) + (lastMetadata.retryAfterMs === null ? Math.random() * 250 : 0);
+                }) + (lastMetadata.retryAfterMs === null ? Math.random() * 250 : 0));
                 if (deadline - now() > delay) {
                     clearTimeout(timeoutHandle);
                     await waitImpl(delay);
@@ -160,7 +167,7 @@ async function fetchGraphCollectionWithRetry({
                 warnings: [`${label} ${availability}: Microsoft Graph returned ${response.status}${detail}`],
                 recordsFetched: 0,
                 attempts: attempt,
-                ...lastMetadata, failedRequests, rateLimits,
+                ...lastMetadata, failedRequests, rateLimits, requestsDispatched,
                 errorCode: `GRAPH_HTTP_${response.status}`,
                 errorDetail: lastErrorDetail
             };
@@ -187,7 +194,7 @@ async function fetchGraphCollectionWithRetry({
                 attempts: attempt,
                 ...(attemptMetadata || { httpStatus: error?.status ?? null, graphRequestId: null, clientRequestId: null,
                     retryAfterMs: error?.retryAfterMs ?? null }),
-                failedRequests, rateLimits,
+                failedRequests, rateLimits, requestsDispatched,
                 errorCode: aborted ? (dispatched ? 'GRAPH_REQUEST_TIMEOUT' : 'GRAPH_QUEUE_TIMEOUT')
                     : ['GRAPH_QUEUE_FULL', 'GRAPH_THROTTLE_ACTIVE'].includes(error?.code) ? error.code : 'GRAPH_REQUEST_FAILED',
                 errorDetail: lastErrorDetail
@@ -205,7 +212,7 @@ async function fetchGraphCollectionWithRetry({
         warnings: [`${label} timed out after ${timeoutMs}ms`],
         recordsFetched: 0,
         attempts: attemptsAllowed,
-        ...lastMetadata, failedRequests, rateLimits,
+        ...lastMetadata, failedRequests, rateLimits, requestsDispatched,
         errorCode: 'GRAPH_REQUEST_TIMEOUT',
         errorDetail: lastErrorDetail || `${label} exceeded its collection deadline`
     };
@@ -229,7 +236,7 @@ async function fetchGraphCollectionPagesWithRetry({
     const rows = [];
     const requestIds = [];
     let attempts = 0;
-    let failedRequests = 0, rateLimits = 0;
+    let failedRequests = 0, rateLimits = 0, requestsDispatched = 0;
     let pageCount = 0;
     let nextUrl = options.url;
     let lastResult = null;
@@ -237,12 +244,9 @@ async function fetchGraphCollectionPagesWithRetry({
     const identifiers = new Set();
     const providerWarnings = [];
 
+    const origin = new URL(options.url).origin;
     while (nextUrl && pageCount < pageLimit) {
-        if (visited.has(nextUrl) || URL.parse(nextUrl)?.origin !== new URL(options.url).origin) {
-            return { ...lastResult, ok: false, partial: true, value: rows, recordsFetched: rows.length, pageCount, hasMore: true,
-                warnings: ['Graph pagination returned a repeated or invalid next link.'], errorCode: 'GRAPH_INVALID_NEXT_LINK' };
-        }
-        visited.add(nextUrl);
+        visited.add(new URL(nextUrl).href);
         const remainingMs = deadline - now();
         if (remainingMs <= 0) {
             return {
@@ -250,7 +254,7 @@ async function fetchGraphCollectionPagesWithRetry({
                 optional: Boolean(options.optional),
                 value: rows,
                 recordsFetched: rows.length,
-                attempts, failedRequests, rateLimits,
+                attempts, failedRequests, rateLimits, requestsDispatched,
                 pageCount,
                 pageLimitReached: true,
                 hasMore: true,
@@ -273,6 +277,7 @@ async function fetchGraphCollectionPagesWithRetry({
         pageCount += 1;
         attempts += page.attempts || 0;
         failedRequests += page.failedRequests || 0; rateLimits += page.rateLimits || 0;
+        requestsDispatched += page.requestsDispatched || 0;
         if (page.graphRequestId) requestIds.push(page.graphRequestId);
 
         if (!page.ok) {
@@ -280,7 +285,7 @@ async function fetchGraphCollectionPagesWithRetry({
                 ...page,
                 value: rows,
                 recordsFetched: rows.length,
-                attempts, failedRequests, rateLimits,
+                attempts, failedRequests, rateLimits, requestsDispatched,
                 pageCount,
                 hasMore: Boolean(nextUrl),
                 nextLink: nextUrl,
@@ -299,13 +304,21 @@ async function fetchGraphCollectionPagesWithRetry({
             rows.push(row);
         }
         nextUrl = page.nextLink;
+        const parsedNext = nextUrl && URL.parse(nextUrl);
+        if (nextUrl && (!parsedNext || parsedNext.origin !== origin || visited.has(parsedNext.href))) {
+            const warnings = [...providerWarnings, 'Graph pagination returned a repeated or invalid next link.'];
+            options.onPage?.({ ...page, nextLink: null, value: page.value, pageCount, recordsFetched: rows.length, failedRequests, rateLimits });
+            return { ...page, ok: false, partial: true, value: rows, recordsFetched: rows.length, attempts, pageCount,
+                failedRequests, rateLimits, requestsDispatched, graphRequestIds: requestIds, hasMore: true, nextLink: null,
+                warnings, errorCode: 'GRAPH_INVALID_NEXT_LINK' };
+        }
         options.onPage?.({ ...page, value: page.value, pageCount, recordsFetched: rows.length, failedRequests, rateLimits });
         if (!nextUrl) {
             return {
                 ...page,
                 value: rows,
                 recordsFetched: rows.length,
-                attempts, failedRequests, rateLimits,
+                attempts, failedRequests, rateLimits, requestsDispatched,
                 pageCount,
                 pageLimitReached: false,
                 hasMore: false,
@@ -324,7 +337,7 @@ async function fetchGraphCollectionPagesWithRetry({
                     ok: false,
                     value: rows,
                     recordsFetched: rows.length,
-                    attempts, failedRequests, rateLimits,
+                    attempts, failedRequests, rateLimits, requestsDispatched,
                     pageCount,
                     pageLimitReached: false,
                     hasMore: true,
@@ -347,7 +360,7 @@ async function fetchGraphCollectionPagesWithRetry({
         attempts,
         pageCount,
         failedRequests,
-        rateLimits,
+        rateLimits, requestsDispatched,
         pageLimitReached: true,
         hasMore: true,
         nextLink: nextUrl,

@@ -1,5 +1,9 @@
-// Changing either release switch requires rebuilding and deploying the application.
+// Changing a release setting requires rebuilding and deploying the application.
+const reportingMode = 'disabled';
+
 module.exports = {
-    reportingEnabled: () => false,
+    reportingMode: () => reportingMode,
+    manualCompanyId: () => 1,
+    reportingEnabled: () => reportingMode === 'enabled',
     chunkedSnapshotsEnabled: () => false
 };

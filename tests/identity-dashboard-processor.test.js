@@ -220,7 +220,7 @@ test('Identity dashboard and legacy history route read saved evidence, while sch
     assert.match(route, /serveSavedSunbirdIdentity|loadStoredIdentityUsers/);
     assert.doesNotMatch(route, /fetchMicrosoftSignIns|getMicrosoftGraphToken/);
     const scheduled = source.slice(source.indexOf('async function collectIdentityDashboardPayload'), source.indexOf('async function performIdentityEvidenceCollection'));
-    assert.ok(scheduled.includes('fetchMicrosoftSignIns(token, 1, { withStatus: true })'));
+    assert.ok(scheduled.includes('fetchMicrosoftSignIns(token, 1, { withStatus: true, companyId })'));
 });
 
 test('saved history fallback retains verified failures and excludes out-of-window events', () => {

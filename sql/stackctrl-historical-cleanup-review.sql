@@ -259,7 +259,7 @@ WITH key_page AS (
     ORDER BY ID LIMIT 128
 ), facts AS (
     SELECT k.ID, r.CompanyID, r.StartedAt AS AgeAt,
-           CASE WHEN r.RunType IS NULL OR r.RunType = 'graph_collection_claim' OR r.CompletedAt IS NULL OR r.Status IN ('started','running','queued') OR r.SnapshotID IS NOT NULL OR r.IntelligenceRunID IS NOT NULL OR r.ParentRunID IS NOT NULL THEN 1 ELSE 0 END AS ExplicitHold,
+           CASE WHEN r.RunType IS NULL OR r.RunType IN ('graph_collection_claim','manual_execution_claim') OR r.CompletedAt IS NULL OR r.Status IN ('started','running','queued') OR r.SnapshotID IS NOT NULL OR r.IntelligenceRunID IS NOT NULL OR r.ParentRunID IS NOT NULL THEN 1 ELSE 0 END AS ExplicitHold,
            ROW_NUMBER() OVER (ORDER BY k.ID) AS n
     FROM key_page k JOIN consultation_db.StackCTRLIntelligenceScheduleRuns r
       ON r.ID = k.ID

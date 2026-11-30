@@ -32,7 +32,7 @@ test('Company 1 cleanup preserves dependencies and removes only a reviewed, boun
         await pool.query("INSERT INTO StackCTRLTenantEvidenceSnapshots VALUES (1, 1, '2020-01-01', JSON_OBJECT('kept', 1), NULL, NULL, NULL)");
         await pool.query("INSERT INTO SunbirdReports VALUES (1, 1, '2020-01-01', 'saved report')");
         const summary = JSON.stringify({ context: 'x'.repeat(1_000_000) });
-        await pool.query("INSERT INTO StackCTRLIntelligenceScheduleRuns (ID, CompanyID, RunType, Status, StartedAt, CollectionSummaryJson) VALUES (1, 1, 'collection', 'failed', '2020-01-01', ?), (2, 1, 'graph_collection_claim', 'claimed', '2020-01-01', NULL)", [summary]);
+        await pool.query("INSERT INTO StackCTRLIntelligenceScheduleRuns (ID, CompanyID, RunType, Status, StartedAt, CollectionSummaryJson) VALUES (1, 1, 'collection', 'failed', '2020-01-01', ?), (2, 1, 'graph_collection_claim', 'claimed', '2020-01-01', NULL), (3, 1, 'manual_execution_claim', 'started', '2020-01-01', NULL)", [summary]);
         const scheduler = createStackCTRLIntelligenceScheduler({ pool, intelligenceService: {} });
         const oldStatus = await scheduler.getSchedulerStatus(1);
         const leanStatus = await scheduler.getSchedulerStatus(1, { includePayloads: false });

@@ -104,7 +104,7 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         await source.query("UPDATE StackCTRLTenantEvidenceSnapshots SET Body=JSON_SET(Body,'$.comparison',JSON_OBJECT('previousSnapshotId','11')) WHERE ID=3");
         await source.query('INSERT INTO StackCTRLIntelligenceSourceStatus VALUES (19,1,10)');
         await source.query('INSERT INTO StackCTRLIntelligenceMetrics (ID,CompanyID,SnapshotID,SourceStatusID) VALUES (19,1,10,19)');
-        await source.query("INSERT INTO StackCTRLIntelligenceScheduleRuns (ID,CompanyID,RunType) VALUES (1,1,'graph_collection_claim'),(2,1,'manual_snapshot')");
+        await source.query("INSERT INTO StackCTRLIntelligenceScheduleRuns (ID,CompanyID,RunType) VALUES (1,1,'graph_collection_claim'),(2,1,'manual_snapshot'),(3,1,'manual_execution_claim')");
         await source.query('UPDATE StackCTRLIntelligenceScheduleRuns SET Body = ? WHERE ID = 2', [largeJson]);
         for (const table of ['SunbirdReports', 'StackCTRLIdentityUserEvidence', 'StackCTRLIntelligenceMetrics', 'StackCTRLSecurityEvidence']) {
             await source.query('INSERT INTO ?? (ID,CompanyID,Body) VALUES (8,1,?)', [table, largeJson]);

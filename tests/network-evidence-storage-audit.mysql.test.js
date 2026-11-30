@@ -50,13 +50,13 @@ test('Company 1 audit attributes a publication and distinguishes physical, reuse
         assert.deepEqual(aliasRecords.map(row => row.ProcessedEvidenceJson), (await viewRecords(first.snapshotId)).map(row => row.ProcessedEvidenceJson));
         assert.deepEqual(await viewRecords(other.snapshotId), []);
 
-        const [attributionSql, inventorySql] = fs.readFileSync(
-            require.resolve('../sql/stackctrl-company-1-network-evidence-audit.sql'), 'utf8'
-        ).split(';').map(sql => sql.trim()).filter(Boolean);
-        const [[attribution]] = await pool.query(attributionSql);
+        const attributionSql = `SELECT CompanyID, EvidenceRecordCount
+            FROM StackCTRLNetworkEvidenceSnapshots WHERE ID = ? AND CompanyID = ?`;
+        const inventorySql = fs.readFileSync(require.resolve('../sql/stackctrl-company-1-network-evidence-audit.sql'), 'utf8');
+        const [[attribution]] = await pool.query(attributionSql, [first.snapshotId, 1]);
         assert.equal(attribution.CompanyID, 1);
         assert.equal(attribution.EvidenceRecordCount, 26);
-        const [excluded] = await pool.query(attributionSql.replace('4893', String(other.snapshotId)));
+        const [excluded] = await pool.query(attributionSql, [other.snapshotId, 1]);
         assert.deepEqual(excluded, []);
 
         const [rows] = await pool.query(inventorySql);

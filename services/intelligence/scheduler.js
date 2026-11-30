@@ -943,7 +943,7 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
                  ${where || 'WHERE 1=1'} AND ${filter}${runFilter} ORDER BY StartedAt DESC, ID DESC LIMIT ${limit}
              ) selected
              JOIN StackCTRLIntelligenceScheduleRuns scheduleRun ON scheduleRun.ID = selected.ID`;
-        const recentFilter = "RunType <> 'graph_collection_claim'";
+        const recentFilter = "RunType NOT IN ('graph_collection_claim', 'manual_execution_claim')";
         const failedFilter = "Status = 'failed' AND " + recentFilter;
         const listRuns = async (database, filter, limit) => {
             const [rows] = await database.query(listSql(columns, filter, limit), runParams);

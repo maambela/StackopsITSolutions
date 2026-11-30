@@ -1,5 +1,5 @@
 const test = require('node:test');
-test.mock.method(require('../services/intelligence/release-settings'), 'reportingEnabled', () => true);
+test.mock.method(require('../services/intelligence/release-settings'), 'reportingMode', () => 'enabled');
 const assert = require('node:assert/strict');
 const express = require('express');
 
@@ -41,6 +41,7 @@ test('admin intelligence status returns safe Azure visibility and daily usage', 
     });
 
     const status = await service.getSystemStatus();
+    assert.equal(status.reportingMode, 'enabled');
     assert.equal(status.azure.endpointConfigured, true);
     assert.equal(status.azure.deployment, 'gpt-4.1-mini');
     assert.equal(status.latestErrorMessage, 'Rate limit exhausted');
