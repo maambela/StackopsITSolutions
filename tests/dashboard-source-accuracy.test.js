@@ -166,14 +166,33 @@ test('dashboard snapshots reject an older collection and a previous signed-in se
     assert.equal(api.read('identity'), null);
 });
 
-test('shared Graph tenant guard rejects a mismatched company before retrieval', async () => {
+test('shared Graph tenant guard deduplicates same-tenant integrations and rejects genuine conflicts', async () => {
+    let mappings = [{ TenantID: 'sunbird' }];
+    const queries = [];
     const guard = vm.runInNewContext(section(server, 'async function assertSharedGraphTenantForCompany', 'async function getSecurityAlertsGraphTokenForCompany') +
         '\nassertSharedGraphTenantForCompany;', {
-        pool: { async query(sql, [companyId]) { return [[{ TenantID: companyId === 25 ? 'sunbird' : 'other' }]]; } },
+        pool: {
+            async query(sql, [companyId]) {
+                assert.equal(companyId, 25);
+                queries.push(sql);
+                const unique = new Map(mappings.map(row => [
+                    String(row.TenantID || '').trim().toLowerCase(),
+                    String(row.TenantID || '').trim()
+                ]));
+                return [[...unique.values()].slice(0, 2).map(TenantID => ({ TenantID }))];
+            }
+        },
         getMicrosoftGraphCredentials: async () => ({ tenantId: 'SUNBIRD' })
     });
-    await guard(25);
-    await assert.rejects(guard(26), { statusCode: 403 });
+    assert.equal((await guard(25)).toLowerCase(), 'sunbird');
+    mappings = [{ TenantID: 'sunbird' }, { TenantID: ' SUNBIRD ' }];
+    assert.equal((await guard(25)).toLowerCase(), 'sunbird');
+    assert.match(queries.at(-1), /GROUP BY LOWER\(TRIM\(mt\.TenantID\)\)/);
+    mappings = [{ TenantID: 'sunbird' }, { TenantID: 'other-tenant' }];
+    await assert.rejects(guard(25), {
+        statusCode: 503,
+        code: 'GRAPH_TENANT_MAPPING_AMBIGUOUS'
+    });
 });
 
 test('application inventory counts direct users and rejects an incomplete assignment collection', async () => {

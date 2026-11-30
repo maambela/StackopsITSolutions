@@ -17,6 +17,7 @@ function section(source, start, end) {
 function createRefreshContext(overrides = {}) {
     const applied = [];
     const scheduled = [];
+    const warnings = [];
     const state = {
         sessionValid: true,
         visibility: 'visible',
@@ -28,7 +29,7 @@ function createRefreshContext(overrides = {}) {
     };
     const context = {
         AbortController,
-        console: { warn() {} },
+        console: { warn: (...args) => warnings.push(args) },
         setTimeout,
         clearTimeout,
         document: { visibilityState: state.visibility },
@@ -54,6 +55,8 @@ function createRefreshContext(overrides = {}) {
         applyMicrosoftDashboardSnapshots: snapshots => applied.push(snapshots),
         scheduled,
         applied,
+        warnings,
+        microsoftDashboardEvidenceScope: null,
         state,
         MICROSOFT_DASHBOARD_HIDDEN_REFRESH_INTERVAL_MS: 300000,
         MICROSOFT_DASHBOARD_REFRESH_INTERVAL_MS: 30000,
@@ -147,6 +150,22 @@ test('polling checks saved snapshots and applies newer verified data only', asyn
     assert.equal(applier({ identity: roles }), true);
     assert.equal(identityCard.roles[0].id, 'role');
     assert.equal(identityCard.updatedAt, incoming.fetchedAt);
+});
+
+test('persistent tenant configuration errors stop automatic snapshot retries', async () => {
+    const context = createRefreshContext({
+        fetchImpl: async () => ({
+            ok: false,
+            status: 503,
+            json: async () => ({ success: false, microsoftScopeUnavailable: true })
+        })
+    });
+    await context.refreshMicrosoftDashboardSnapshots();
+    assert.equal(context.state.fetchCalls, 1);
+    assert.deepEqual(context.scheduled, []);
+    assert.equal(context.applied.length, 0);
+    assert.deepEqual(context.warnings, []);
+    assert.deepEqual(context.warnings, []);
 });
 
 test('saved snapshot route is authenticated, company-scoped, and never invokes Graph collection', async () => {

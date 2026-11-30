@@ -3695,10 +3695,11 @@ async function assertSharedGraphTenantForCompany(companyId) {
   }
 
   const [rows] = await pool.query(
-    `SELECT mt.TenantID
+    `SELECT MIN(TRIM(mt.TenantID)) AS TenantID
      FROM CompanyMicrosoftMapping cm
      INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
      WHERE cm.CompanyID = ? AND cm.IsActive = 1
+     GROUP BY LOWER(TRIM(mt.TenantID))
      LIMIT 2`,
     [numericCompanyId]
   );

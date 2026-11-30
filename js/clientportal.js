@@ -10894,8 +10894,12 @@ async function refreshMicrosoftDashboardSnapshots() {
             });
             const data = await response.json();
             if (!response.ok || !data.success || !Number.isInteger(Number(data.companyId))) {
-                if (data.microsoftScopeUnavailable && token === localStorage.getItem('authToken') && scope === microsoftDashboardRefreshScopeKey()) {
+                const currentScope = token === localStorage.getItem('authToken') && scope === microsoftDashboardRefreshScopeKey();
+                if (data.microsoftScopeUnavailable && currentScope) {
                     setMicrosoftDashboardEvidenceScope(null);
+                    stopAfterRequest = true;
+                    stopMicrosoftDashboardAutoRefresh();
+                    return;
                 }
                 if (response.status === 401 || response.status === 403) {
                     if (data.emailScopeUnavailable && token === localStorage.getItem('authToken') &&
@@ -12766,65 +12770,100 @@ function saveSunbirdNetworkSecuritySnapshot(data) {
 function normalizeNetworkSecurityData(data = {}) {
     const overview = data.overview || {};
     const priorObservedFields = data.overviewObservedFields || {};
+    const priorObservedCollections = data.collectionObservedFields || {};
+    const observedOverviewFields = [
+        'protectedApps', 'identityProviders', 'dlpProfiles', 'gatewayProxyEnabled',
+        'udpProxyEnabled', 'tlsDecryptEnabled', 'enrolledDevices', 'gatewayPolicies',
+        'activeGatewayPolicies', 'identityProvider', 'warpProfiles', 'virtualNetworks',
+        'endpointFamilies', 'endpointFamiliesAvailable', 'endpointFamiliesWithGaps',
+        'auditLogs', 'accountLogs', 'loadBalancerPools', 'loadBalancerMonitors',
+        'magicWanSites', 'magicWanRoutes', 'registeredWarpDevices', 'recentAccessEvents',
+        'appCategories', 'zonesAvailable', 'securityInsights', 'applicationSecurityReports',
+        'apiGatewayOperations', 'casbFindings', 'tunnels', 'cloudforceRequests', 'intelFeeds',
+        'dnsFirewallRules', 'mtlsCertificates', 'accessGroups', 'accessOrganizations',
+        'accessCertificates', 'warpConnectors', 'teamnetRoutes', 'teamsDexTests'
+    ];
+    const observedCollections = [
+        'apps', 'identityProviders', 'policies', 'devices', 'deviceRegistrations', 'devicePosture', 'warpProfiles',
+        'accessGroups', 'accessCertificates', 'mtlsCertificates', 'gatewayRules', 'dlpProfiles',
+        'gatewayLists', 'gatewayAppTypes', 'accessOrganizations', 'zones', 'teamnetRoutes',
+        'apiGatewayOperations', 'cloudforceRequests',
+        'teamsDexTests', 'securityInsights',
+        'applicationSecurityReports', 'casbFindings', 'intelFeeds', 'dnsFirewallRules',
+        'accessLogs', 'tunnels', 'warpConnectors', 'virtualNetworks', 'loadBalancerPools',
+        'loadBalancerMonitors', 'magicWanSites', 'magicWanRoutes', 'auditLogs',
+        'accountLogs', 'permissionMatrix'
+    ];
     const booleanValue = value => typeof value === 'boolean' ? value : null;
+    const countValue = value => {
+        if (value === null || value === undefined || value === '') return null;
+        const count = Number(value);
+        return Number.isFinite(count) && count >= 0 ? count : null;
+    };
     return {
         success: data.success !== false,
         fetchedAt: data.fetchedAt || new Date().toISOString(),
         message: data.message || '',
         account: data.account || {},
-        overviewObservedFields: Object.fromEntries([
-            'protectedApps', 'identityProviders', 'dlpProfiles',
-            'gatewayProxyEnabled', 'udpProxyEnabled', 'tlsDecryptEnabled'
-        ].map(field => [
+        overviewObservedFields: Object.fromEntries(observedOverviewFields.map(field => [
             field,
             Object.prototype.hasOwnProperty.call(priorObservedFields, field)
                 ? priorObservedFields[field] === true
                 : Object.prototype.hasOwnProperty.call(overview, field)
         ])),
+        collectionObservedFields: Object.fromEntries(observedCollections.map(field => [
+            field,
+            Object.prototype.hasOwnProperty.call(priorObservedCollections, field)
+                ? priorObservedCollections[field] === true
+                : Array.isArray(data[field])
+        ])),
+        sectionsObserved: Object.prototype.hasOwnProperty.call(data, 'sectionsObserved')
+            ? data.sectionsObserved === true
+            : Object.prototype.hasOwnProperty.call(data, 'sections'),
         overview: {
             securityStatus: overview.securityStatus || 'No data configured',
-            protectedApps: Number(overview.protectedApps || 0),
-            enrolledDevices: Number(overview.enrolledDevices || 0),
-            registeredWarpDevices: Number(overview.registeredWarpDevices || 0),
-            gatewayPolicies: Number(overview.gatewayPolicies || 0),
-            activeGatewayPolicies: Number(overview.activeGatewayPolicies || overview.gatewayPolicies || 0),
-            identityProviders: Number(overview.identityProviders || 0),
+            protectedApps: countValue(overview.protectedApps),
+            enrolledDevices: countValue(overview.enrolledDevices),
+            registeredWarpDevices: countValue(overview.registeredWarpDevices),
+            gatewayPolicies: countValue(overview.gatewayPolicies),
+            activeGatewayPolicies: countValue(overview.activeGatewayPolicies),
+            identityProviders: countValue(overview.identityProviders),
             identityProvider: overview.identityProvider || 'Not configured',
-            recentAccessEvents: Number(overview.recentAccessEvents || 0),
+            recentAccessEvents: countValue(overview.recentAccessEvents),
             lastAccessEvent: overview.lastAccessEvent || null,
-            dlpProfiles: Number(overview.dlpProfiles || 0),
-            warpProfiles: Number(overview.warpProfiles || 0),
-            virtualNetworks: Number(overview.virtualNetworks || 0),
-            appCategories: Number(overview.appCategories || 0),
+            dlpProfiles: countValue(overview.dlpProfiles),
+            warpProfiles: countValue(overview.warpProfiles),
+            virtualNetworks: countValue(overview.virtualNetworks),
+            appCategories: countValue(overview.appCategories),
             gatewayProxyEnabled: booleanValue(overview.gatewayProxyEnabled),
             udpProxyEnabled: booleanValue(overview.udpProxyEnabled),
             certificateEnabled: Boolean(overview.certificateEnabled),
             tlsDecryptEnabled: booleanValue(overview.tlsDecryptEnabled),
-            zonesAvailable: Number(overview.zonesAvailable || 0),
-            endpointFamilies: Number(overview.endpointFamilies || 0),
-            endpointFamiliesAvailable: Number(overview.endpointFamiliesAvailable || 0),
-            endpointFamiliesWithGaps: Number(overview.endpointFamiliesWithGaps || 0),
-            auditLogs: Number(overview.auditLogs || 0),
-            accountLogs: Number(overview.accountLogs || 0),
-            securityInsights: Number(overview.securityInsights || 0),
-            applicationSecurityReports: Number(overview.applicationSecurityReports || 0),
-            apiGatewayOperations: Number(overview.apiGatewayOperations || 0),
-            casbFindings: Number(overview.casbFindings || 0),
-            tunnels: Number(overview.tunnels || 0),
-            cloudforceRequests: Number(overview.cloudforceRequests || 0),
-            intelFeeds: Number(overview.intelFeeds || 0),
-            dnsFirewallRules: Number(overview.dnsFirewallRules || 0),
-            loadBalancerPools: Number(overview.loadBalancerPools || 0),
-            loadBalancerMonitors: Number(overview.loadBalancerMonitors || 0),
-            magicWanSites: Number(overview.magicWanSites || 0),
-            magicWanRoutes: Number(overview.magicWanRoutes || 0),
-            mtlsCertificates: Number(overview.mtlsCertificates || 0),
-            accessGroups: Number(overview.accessGroups || 0),
-            accessOrganizations: Number(overview.accessOrganizations || 0),
-            accessCertificates: Number(overview.accessCertificates || 0),
-            warpConnectors: Number(overview.warpConnectors || 0),
-            teamnetRoutes: Number(overview.teamnetRoutes || 0),
-            teamsDexTests: Number(overview.teamsDexTests || 0)
+            zonesAvailable: countValue(overview.zonesAvailable),
+            endpointFamilies: countValue(overview.endpointFamilies),
+            endpointFamiliesAvailable: countValue(overview.endpointFamiliesAvailable),
+            endpointFamiliesWithGaps: countValue(overview.endpointFamiliesWithGaps),
+            auditLogs: countValue(overview.auditLogs),
+            accountLogs: countValue(overview.accountLogs),
+            securityInsights: countValue(overview.securityInsights),
+            applicationSecurityReports: countValue(overview.applicationSecurityReports),
+            apiGatewayOperations: countValue(overview.apiGatewayOperations),
+            casbFindings: countValue(overview.casbFindings),
+            tunnels: countValue(overview.tunnels),
+            cloudforceRequests: countValue(overview.cloudforceRequests),
+            intelFeeds: countValue(overview.intelFeeds),
+            dnsFirewallRules: countValue(overview.dnsFirewallRules),
+            loadBalancerPools: countValue(overview.loadBalancerPools),
+            loadBalancerMonitors: countValue(overview.loadBalancerMonitors),
+            magicWanSites: countValue(overview.magicWanSites),
+            magicWanRoutes: countValue(overview.magicWanRoutes),
+            mtlsCertificates: countValue(overview.mtlsCertificates),
+            accessGroups: countValue(overview.accessGroups),
+            accessOrganizations: countValue(overview.accessOrganizations),
+            accessCertificates: countValue(overview.accessCertificates),
+            warpConnectors: countValue(overview.warpConnectors),
+            teamnetRoutes: countValue(overview.teamnetRoutes),
+            teamsDexTests: countValue(overview.teamsDexTests)
         },
         apps: Array.isArray(data.apps) ? data.apps : [],
         identityProviders: Array.isArray(data.identityProviders) ? data.identityProviders : [],
@@ -13309,24 +13348,102 @@ function compactNetworkIdentityProvider(value) {
     return text.length > 10 ? text.slice(0, 9) + '...' : text;
 }
 
+function getNetworkSecurityObservedCount(data, field, collection) {
+    const normalized = data.collectionObservedFields ? data : normalizeNetworkSecurityData(data);
+    if (normalized.overviewObservedFields[field]) {
+        const value = normalized.overview[field];
+        if (Number.isFinite(value) && value >= 0) return value;
+        return null;
+    }
+    if (collection && normalized.collectionObservedFields[collection]) {
+        return normalized[collection].length;
+    }
+    return null;
+}
+
+function getNetworkSecurityObservedCollectionCount(data, field) {
+    const normalized = data.collectionObservedFields ? data : normalizeNetworkSecurityData(data);
+    return normalized.collectionObservedFields[field] ? normalized[field].length : null;
+}
+
 function getCloudflareSecurityHealthBreakdown(data) {
     const normalized = normalizeNetworkSecurityData(data);
     const overview = normalized.overview;
-    const permissionFamilies = normalized.permissionMatrix || [];
-    const readableFamilies = Number(overview.endpointFamiliesAvailable || 0);
-    const totalFamilies = Math.max(1, Number(overview.endpointFamilies || permissionFamilies.length || 1));
-    const policyCount = Math.max(1, overview.gatewayPolicies + normalized.policies.length);
-    const activePolicyRate = Math.min(1, (overview.activeGatewayPolicies + normalized.policies.length) / policyCount);
-    const identityReady = /not configured/i.test(overview.identityProvider) ? 0 : 1;
-    const zeroTrustCoverage = Math.min(30, (overview.protectedApps > 0 ? 10 : 0) + (overview.activeGatewayPolicies > 0 ? 8 : 0) + (identityReady ? 6 : 0) + (readableFamilies / totalFamilies) * 6);
-    const accessPolicyStrength = Math.min(20, (activePolicyRate * 10) + (normalized.policies.length > 0 ? 4 : 0) + (normalized.accessGroups.length > 0 ? 3 : 0) + (normalized.accessCertificates.length > 0 || normalized.mtlsCertificates.length > 0 ? 3 : 0));
-    const devicePostureCompliance = Math.min(15, (overview.enrolledDevices > 0 ? 6 : 0) + (normalized.devicePosture.length > 0 ? 5 : 0) + (overview.warpProfiles > 0 ? 4 : 0));
-    const threatFindings = normalized.securityInsights.length + normalized.applicationSecurityReports.length + normalized.casbFindings.length + normalized.intelFeeds.length + normalized.dnsFirewallRules.length;
-    const blockedOrDenied = normalized.accessLogs.filter(log => /block|deny|fail/i.test(String(log.action || log.status || ''))).length;
-    const threatActivityControl = Math.max(0, 15 - Math.min(10, threatFindings * 2) - Math.min(5, blockedOrDenied));
-    const tunnelConnectorHealth = Math.min(10, (normalized.tunnels.length > 0 ? 3 : 0) + (normalized.warpConnectors.length > 0 ? 2 : 0) + (overview.virtualNetworks > 0 ? 2 : 0) + (overview.loadBalancerPools > 0 || overview.loadBalancerMonitors > 0 ? 2 : 0) + (overview.magicWanSites > 0 || overview.magicWanRoutes > 0 ? 1 : 0));
+    const count = (field, collection) => getNetworkSecurityObservedCount(normalized, field, collection);
+    const collectionCount = field => getNetworkSecurityObservedCollectionCount(normalized, field);
+    const protectedApps = count('protectedApps', 'apps');
+    const activePolicies = count('activeGatewayPolicies');
+    const identityProviders = count('identityProviders', 'identityProviders');
+    const identityReady = identityProviders !== null
+        ? Number(identityProviders > 0)
+        : normalized.overviewObservedFields.identityProvider
+            ? Number(!/not configured/i.test(overview.identityProvider))
+            : null;
+    const readableFamilies = count('endpointFamiliesAvailable');
+    const totalFamilies = count('endpointFamilies', 'permissionMatrix');
+    const zeroTrustInputs = [protectedApps, activePolicies, identityReady, readableFamilies, totalFamilies];
+    const zeroTrustCoverage = zeroTrustInputs.every(Number.isFinite)
+        ? Math.min(30, (protectedApps > 0 ? 10 : 0) + (activePolicies > 0 ? 8 : 0) +
+            (identityReady ? 6 : 0) + (readableFamilies / Math.max(1, totalFamilies)) * 6)
+        : null;
+
+    const gatewayPolicies = count('gatewayPolicies', 'policies');
+    const policyRecords = collectionCount('policies');
+    const accessGroups = collectionCount('accessGroups');
+    const accessCertificates = collectionCount('accessCertificates');
+    const mtlsCertificates = collectionCount('mtlsCertificates');
+    const policyCount = [gatewayPolicies, policyRecords].every(Number.isFinite)
+        ? Math.max(1, gatewayPolicies + policyRecords)
+        : null;
+    const activePolicyRate = [activePolicies, policyRecords, policyCount].every(Number.isFinite)
+        ? Math.min(1, (activePolicies + policyRecords) / policyCount)
+        : null;
+    const accessPolicyInputs = [activePolicyRate, accessGroups, accessCertificates, mtlsCertificates];
+    const accessPolicyStrength = accessPolicyInputs.every(Number.isFinite)
+        ? Math.min(20, (activePolicyRate * 10) + (policyRecords > 0 ? 4 : 0) +
+            (accessGroups > 0 ? 3 : 0) + (accessCertificates > 0 || mtlsCertificates > 0 ? 3 : 0))
+        : null;
+
+    const enrolledDevices = count('enrolledDevices', 'devices');
+    const devicePosture = collectionCount('devicePosture');
+    const warpProfiles = count('warpProfiles', 'warpProfiles');
+    const devicePostureCompliance = [enrolledDevices, devicePosture, warpProfiles].every(Number.isFinite)
+        ? Math.min(15, (enrolledDevices > 0 ? 6 : 0) + (devicePosture > 0 ? 5 : 0) + (warpProfiles > 0 ? 4 : 0))
+        : null;
+
+    const threatCollections = ['securityInsights', 'applicationSecurityReports', 'casbFindings', 'intelFeeds', 'dnsFirewallRules'];
+    const threatCounts = threatCollections.map(collectionCount);
+    const accessLogs = normalized.collectionObservedFields.accessLogs ? normalized.accessLogs : null;
+    const threatActivityControl = threatCounts.every(Number.isFinite) && accessLogs
+        ? Math.max(0, 15 - Math.min(10, threatCounts.reduce((sum, value) => sum + value, 0) * 2) -
+            Math.min(5, accessLogs.filter(log => /block|deny|fail/i.test(String(log.action || log.status || ''))).length))
+        : null;
+
+    const tunnels = collectionCount('tunnels');
+    const warpConnectors = collectionCount('warpConnectors');
+    const virtualNetworks = count('virtualNetworks', 'virtualNetworks');
+    const loadBalancerPools = count('loadBalancerPools', 'loadBalancerPools');
+    const loadBalancerMonitors = count('loadBalancerMonitors', 'loadBalancerMonitors');
+    const magicWanSites = count('magicWanSites', 'magicWanSites');
+    const magicWanRoutes = count('magicWanRoutes', 'magicWanRoutes');
+    const tunnelInputs = [tunnels, warpConnectors, virtualNetworks, loadBalancerPools,
+        loadBalancerMonitors, magicWanSites, magicWanRoutes];
+    const tunnelConnectorHealth = tunnelInputs.every(Number.isFinite)
+        ? Math.min(10, (tunnels > 0 ? 3 : 0) + (warpConnectors > 0 ? 2 : 0) +
+            (virtualNetworks > 0 ? 2 : 0) + (loadBalancerPools > 0 || loadBalancerMonitors > 0 ? 2 : 0) +
+            (magicWanSites > 0 || magicWanRoutes > 0 ? 1 : 0))
+        : null;
+
+    const auditLogs = count('auditLogs', 'auditLogs');
+    const accountLogs = count('accountLogs', 'accountLogs');
+    const permissionFamilies = collectionCount('permissionMatrix');
     const endpointIssues = Object.values(normalized.sections || {}).filter(section => ['error', 'permission_unavailable'].includes(section?.status)).length;
-    const auditGovernanceHygiene = Math.max(0, Math.min(10, (normalized.auditLogs.length > 0 || normalized.accountLogs.length > 0 ? 5 : 0) + (normalized.permissionMatrix.length > 0 ? 3 : 0) + (endpointIssues === 0 ? 2 : 0) - Math.min(4, endpointIssues)));
+    const auditGovernanceHygiene = [auditLogs, accountLogs, permissionFamilies].every(Number.isFinite) && normalized.sectionsObserved
+        ? Math.max(0, Math.min(10, (auditLogs > 0 || accountLogs > 0 ? 5 : 0) +
+            (permissionFamilies > 0 ? 3 : 0) + (endpointIssues === 0 ? 2 : 0) - Math.min(4, endpointIssues)))
+        : null;
+    const components = [zeroTrustCoverage, accessPolicyStrength, devicePostureCompliance,
+        threatActivityControl, tunnelConnectorHealth, auditGovernanceHygiene];
 
     return {
         zeroTrustCoverage,
@@ -13335,12 +13452,13 @@ function getCloudflareSecurityHealthBreakdown(data) {
         threatActivityControl,
         tunnelConnectorHealth,
         auditGovernanceHygiene,
-        score: Math.round(zeroTrustCoverage + accessPolicyStrength + devicePostureCompliance + threatActivityControl + tunnelConnectorHealth + auditGovernanceHygiene)
+        score: components.every(Number.isFinite) ? Math.round(components.reduce((total, value) => total + value, 0)) : null
     };
 }
 
 function getNetworkSecurityScore(data) {
-    return Math.max(0, Math.min(100, getCloudflareSecurityHealthBreakdown(data).score));
+    const score = getCloudflareSecurityHealthBreakdown(data).score;
+    return Number.isFinite(score) ? Math.max(0, Math.min(100, score)) : null;
 }
 
 function updateNetworkSecurityProjectCard(data) {
@@ -13354,7 +13472,12 @@ function updateNetworkSecurityProjectCard(data) {
     const permissionGaps = Object.values(normalized.sections || {}).filter(section => section.status === 'permission_unavailable').length;
     const cloudflareSignals = buildCloudflareSecuritySignals(normalized);
     const cloudflareHigh = cloudflareSignals.alerts.filter(alert => ['critical', 'high'].includes(String(alert.severity || '').toLowerCase())).length;
-    const logRecords = normalized.accessLogs.length + normalized.auditLogs.length + normalized.accountLogs.length;
+    const logCounts = ['accessLogs', 'auditLogs', 'accountLogs'].map(field =>
+        getNetworkSecurityObservedCollectionCount(normalized, field));
+    const logRecords = logCounts.every(Number.isFinite)
+        ? logCounts.reduce((total, value) => total + value, 0)
+        : null;
+    const displayCount = value => Number.isFinite(value) ? String(value) : 'Unavailable';
 
     latestNetworkSecurityData = normalized;
     project.networkSecuritySnapshot = normalized;
@@ -13366,13 +13489,13 @@ function updateNetworkSecurityProjectCard(data) {
         medium: cloudflareSignals.alerts.filter(alert => String(alert.severity || '').toLowerCase() === 'medium').length
     };
     project.cardMetrics = [
-        { label: "Protected Apps", value: `: ${overview.protectedApps}`, icon: "fas fa-lock" },
-        { label: "Devices", value: `: ${overview.enrolledDevices}`, icon: "fas fa-laptop" },
-        { label: "Gateway Rules", value: `: ${overview.gatewayPolicies}`, icon: "fas fa-filter" },
+        { label: "Protected Apps", value: `: ${displayCount(getNetworkSecurityObservedCount(normalized, 'protectedApps', 'apps'))}`, icon: "fas fa-lock" },
+        { label: "Devices", value: `: ${displayCount(getNetworkSecurityObservedCount(normalized, 'enrolledDevices', 'devices'))}`, icon: "fas fa-laptop" },
+        { label: "Gateway Rules", value: `: ${displayCount(getNetworkSecurityObservedCount(normalized, 'gatewayPolicies', 'policies'))}`, icon: "fas fa-filter" },
         { label: "Identity", value: `: ${compactNetworkIdentityProvider(overview.identityProvider)}`, icon: "fas fa-id-card" }
     ];
     project.cardFooter = normalized.success
-        ? `${cloudflareSignals.notificationCount ? `${cloudflareSignals.notificationCount} Cloudflare item(s)` : overview.securityStatus} | ${logRecords} log record${logRecords === 1 ? '' : 's'}`
+        ? `${cloudflareSignals.notificationCount ? `${cloudflareSignals.notificationCount} Cloudflare item(s)` : overview.securityStatus} | ${displayCount(logRecords)} log record${logRecords === 1 ? '' : 's'}`
         : (normalized.message || 'Cloudflare data unavailable');
     project.lastUpdate = new Date().toLocaleTimeString();
     saveProjectCardToCache(project);
@@ -13451,7 +13574,12 @@ function renderNetworkSecurityCardPanel(project) {
     const udpTone = networkSecurityBoolTone(overview.udpProxyEnabled);
     const tlsTone = networkSecurityBoolTone(overview.tlsDecryptEnabled);
     const cloudflareSignals = buildCloudflareSecuritySignals(data);
-    const logRecords = data.accessLogs.length + data.auditLogs.length + data.accountLogs.length;
+    const logCounts = ['accessLogs', 'auditLogs', 'accountLogs'].map(field =>
+        getNetworkSecurityObservedCollectionCount(data, field));
+    const logRecords = logCounts.every(Number.isFinite)
+        ? logCounts.reduce((total, value) => total + value, 0)
+        : null;
+    const displayCount = value => Number.isFinite(value) ? String(value) : 'Unavailable';
     const notificationTone = cloudflareSignals.highCount ? 'bad' : cloudflareSignals.notificationCount ? 'warn' : 'good';
     const notificationLabel = cloudflareSignals.notificationCount
         ? `${cloudflareSignals.notificationCount} item${cloudflareSignals.notificationCount === 1 ? '' : 's'}`
@@ -13474,17 +13602,17 @@ function renderNetworkSecurityCardPanel(project) {
             <div class="network-security-status-line">
                 <span class="network-security-status-dot ${project.status === 'error' ? 'bad' : 'good'}"></span>
                 <span>${escapeIdentityText(`Health Score: ${overview.securityStatus}`)}</span>
-                <strong>${escapeIdentityText(String(getNetworkSecurityScore(data)))}%</strong>
+                <strong>${Number.isFinite(getNetworkSecurityScore(data)) ? `${escapeIdentityText(String(getNetworkSecurityScore(data)))}%` : 'Unavailable'}</strong>
             </div>
             <div class="network-security-notification-strip tone-${notificationTone}">
                 <span><i class="fas fa-bell"></i>${escapeIdentityText(cloudflareSignals.notificationCount ? 'Cloudflare review' : 'Cloudflare normal')}</span>
                 <strong>${escapeIdentityText(notificationLabel)}</strong>
             </div>
             <div class="network-security-mini-grid">
-                <div><span>WARP</span><strong>${escapeIdentityText(String(overview.registeredWarpDevices || overview.enrolledDevices))}</strong></div>
-                <div><span>Logs</span><strong>${escapeIdentityText(String(logRecords))}</strong></div>
-                <div><span>DLP</span><strong>${escapeIdentityText(String(overview.dlpProfiles))}</strong></div>
-                <div><span>Data</span><strong>${escapeIdentityText(overview.endpointFamilies ? `${overview.endpointFamiliesAvailable}/${overview.endpointFamilies}` : String(overview.appCategories))}</strong></div>
+                <div><span>WARP</span><strong>${escapeIdentityText(displayCount(getNetworkSecurityObservedCount(data, 'registeredWarpDevices', 'devices') ?? getNetworkSecurityObservedCount(data, 'enrolledDevices', 'devices')))}</strong></div>
+                <div><span>Logs</span><strong>${escapeIdentityText(displayCount(logRecords))}</strong></div>
+                <div><span>DLP</span><strong>${escapeIdentityText(displayCount(getNetworkSecurityObservedCount(data, 'dlpProfiles', 'dlpProfiles')))}</strong></div>
+                <div><span>Data</span><strong>${escapeIdentityText(Number.isFinite(getNetworkSecurityObservedCount(data, 'endpointFamilies')) && Number.isFinite(getNetworkSecurityObservedCount(data, 'endpointFamiliesAvailable')) ? `${getNetworkSecurityObservedCount(data, 'endpointFamiliesAvailable')}/${getNetworkSecurityObservedCount(data, 'endpointFamilies')}` : 'Unavailable')}</strong></div>
             </div>
             <div class="network-security-signal-list">
                 <div class="network-security-signal">
@@ -13501,15 +13629,15 @@ function renderNetworkSecurityCardPanel(project) {
                 </div>
                 <div class="network-security-signal">
                     <span><i class="fas fa-fingerprint"></i> DLP Readiness</span>
-                    <strong class="${dlpTone}">${overview.dlpProfiles ? `${overview.dlpProfiles} profiles` : 'No profiles'}</strong>
+                    <strong class="${dlpTone}">${Number.isFinite(getNetworkSecurityObservedCount(data, 'dlpProfiles', 'dlpProfiles')) ? (overview.dlpProfiles ? `${overview.dlpProfiles} profiles` : 'No profiles') : 'Unavailable'}</strong>
                 </div>
                 <div class="network-security-signal">
                     <span><i class="fas fa-shield-halved"></i> WARP Profiles</span>
-                    <strong class="${warpTone}">${overview.warpProfiles ? `${overview.warpProfiles} profiles` : 'No profiles'}</strong>
+                    <strong class="${warpTone}">${Number.isFinite(getNetworkSecurityObservedCount(data, 'warpProfiles', 'warpProfiles')) ? (overview.warpProfiles ? `${overview.warpProfiles} profiles` : 'No profiles') : 'Unavailable'}</strong>
                 </div>
                 <div class="network-security-signal">
                     <span><i class="fas fa-diagram-project"></i> Private Network</span>
-                    <strong class="${privateNetworkTone}">${overview.virtualNetworks ? `${overview.virtualNetworks} ready` : 'Not ready'}</strong>
+                    <strong class="${privateNetworkTone}">${Number.isFinite(getNetworkSecurityObservedCount(data, 'virtualNetworks', 'virtualNetworks')) ? (overview.virtualNetworks ? `${overview.virtualNetworks} ready` : 'Not ready') : 'Unavailable'}</strong>
                 </div>
                 <div class="network-security-signal">
                     <span><i class="fas fa-satellite-dish"></i> UDP Proxy</span>
@@ -14714,21 +14842,56 @@ function renderNetworkEvidenceGroup(data, groupKey) {
 }
 
 function renderNetworkMetricsGraph(data) {
-    const overview = data.overview;
-    const apiTotal = Math.max(1, Number(overview.endpointFamilies || data.permissionMatrix.length || 1));
-    const available = Number(overview.endpointFamiliesAvailable || 0);
-    const gaps = Number(overview.endpointFamiliesWithGaps || 0);
-    const empty = Math.max(0, apiTotal - available - gaps);
-    const clientEvidenceGroups = getNetworkEvidenceGroups(data).filter(group => group.group !== 'api');
-    const totalEvidenceRows = clientEvidenceGroups.reduce((sum, group) => sum + (Array.isArray(group.items) ? group.items.length : 0), 0);
-    const totalCloudflareRecords = Math.max(1, data.permissionMatrix.reduce((sum, family) => sum + Number(family.recordCount || 0), 0), totalEvidenceRows);
+    const count = (field, collection = field) => getNetworkSecurityObservedCount(data, field, collection);
+    const collectionCount = field => getNetworkSecurityObservedCollectionCount(data, field);
+    const sumCounts = fields => {
+        const values = fields.map(collectionCount);
+        return values.every(Number.isFinite) ? values.reduce((total, value) => total + value, 0) : null;
+    };
+    const apiTotal = count('endpointFamilies', 'permissionMatrix');
+    const available = count('endpointFamiliesAvailable');
+    const gaps = count('endpointFamiliesWithGaps');
+    const empty = [apiTotal, available, gaps].every(Number.isFinite)
+        ? Math.max(0, apiTotal - available - gaps)
+        : null;
+    const evidenceCollections = [
+        'apps', 'identityProviders', 'policies', 'devices', 'deviceRegistrations', 'devicePosture', 'gatewayRules',
+        'gatewayLists', 'warpProfiles', 'accessLogs', 'virtualNetworks', 'gatewayAppTypes',
+        'dlpProfiles', 'auditLogs', 'accountLogs', 'securityInsights', 'applicationSecurityReports',
+        'apiGatewayOperations', 'casbFindings', 'tunnels', 'cloudforceRequests', 'intelFeeds',
+        'dnsFirewallRules', 'loadBalancerPools', 'loadBalancerMonitors', 'magicWanSites',
+        'magicWanRoutes', 'mtlsCertificates', 'accessGroups', 'accessOrganizations',
+        'accessCertificates', 'warpConnectors', 'teamnetRoutes', 'teamsDexTests'
+    ];
+    const totalEvidenceRows = sumCounts(evidenceCollections);
+    const familyRecordCount = family => {
+        if (family.recordCount === null || family.recordCount === undefined || family.recordCount === '') return null;
+        const value = Number(family.recordCount);
+        return Number.isFinite(value) && value >= 0 ? value : null;
+    };
+    const familyRecordCounts = data.collectionObservedFields.permissionMatrix
+        && data.permissionMatrix.every(family => Number.isFinite(familyRecordCount(family)))
+        ? data.permissionMatrix.reduce((total, family) => total + familyRecordCount(family), 0)
+        : null;
+    const totalCloudflareRecords = Number.isFinite(totalEvidenceRows) && Number.isFinite(familyRecordCounts)
+        ? Math.max(1, totalEvidenceRows, familyRecordCounts)
+        : null;
+    const allLogRecords = sumCounts(['accessLogs', 'auditLogs', 'accountLogs']);
+    const infrastructureRecords = sumCounts([
+        'tunnels', 'warpConnectors', 'loadBalancerPools', 'loadBalancerMonitors',
+        'magicWanSites', 'magicWanRoutes', 'teamnetRoutes'
+    ]);
+    const securityIntelligenceRecords = sumCounts([
+        'securityInsights', 'applicationSecurityReports', 'apiGatewayOperations',
+        'casbFindings', 'cloudforceRequests', 'intelFeeds', 'dnsFirewallRules', 'teamsDexTests'
+    ]);
     const records = [
         { label: 'Readable Cloudflare areas', value: available, total: apiTotal, evidence: 'Cloudflare collection status' },
         { label: 'Areas needing review', value: gaps, total: apiTotal, evidence: 'Cloudflare collection status' },
         { label: 'Areas with no data', value: empty, total: apiTotal, evidence: 'Cloudflare collection status' },
-        { label: 'All log records', value: data.accessLogs.length + data.auditLogs.length + data.accountLogs.length, total: totalCloudflareRecords, evidence: 'accessLogs + auditLogs + accountLogs' },
-        { label: 'Infrastructure records', value: data.tunnels.length + data.warpConnectors.length + data.loadBalancerPools.length + data.loadBalancerMonitors.length + data.magicWanSites.length + data.magicWanRoutes.length + data.teamnetRoutes.length, total: totalCloudflareRecords, evidence: 'infrastructure tables' },
-        { label: 'Security intelligence records', value: data.securityInsights.length + data.applicationSecurityReports.length + data.apiGatewayOperations.length + data.casbFindings.length + data.cloudforceRequests.length + data.intelFeeds.length + data.dnsFirewallRules.length + data.teamsDexTests.length, total: totalCloudflareRecords, evidence: 'security intel tables' }
+        { label: 'All log records', value: allLogRecords, total: totalCloudflareRecords, evidence: 'accessLogs + auditLogs + accountLogs' },
+        { label: 'Infrastructure records', value: infrastructureRecords, total: totalCloudflareRecords, evidence: 'infrastructure tables' },
+        { label: 'Security intelligence records', value: securityIntelligenceRecords, total: totalCloudflareRecords, evidence: 'security intel tables' }
     ];
     const healthBreakdown = getCloudflareSecurityHealthBreakdown(data);
     const healthRecords = [
@@ -14739,40 +14902,64 @@ function renderNetworkMetricsGraph(data) {
         { label: 'Tunnel / Connector Health', value: healthBreakdown.tunnelConnectorHealth, total: 10, evidence: 'Tunnels, WARP connectors, virtual networks' },
         { label: 'Audit / Governance Hygiene', value: healthBreakdown.auditGovernanceHygiene, total: 10, evidence: 'Audit logs + endpoint gaps' }
     ];
-    const controlTotal = Math.max(1, data.apps.length + data.gatewayRules.length + data.devices.length + data.dlpProfiles.length);
-    const activityTotal = Math.max(1, data.auditLogs.length + data.accessLogs.length + data.gatewayAppTypes.length + data.securityInsights.length + data.applicationSecurityReports.length + data.casbFindings.length + data.intelFeeds.length);
+    const controlCounts = ['apps', 'gatewayRules', 'devices', 'dlpProfiles'].map(collectionCount);
+    const controlTotal = controlCounts.every(Number.isFinite)
+        ? Math.max(1, controlCounts.reduce((total, value) => total + value, 0))
+        : null;
+    const activityCounts = ['auditLogs', 'accessLogs', 'gatewayAppTypes', 'securityInsights',
+        'applicationSecurityReports', 'casbFindings', 'intelFeeds'].map(collectionCount);
+    const activityTotal = activityCounts.every(Number.isFinite)
+        ? Math.max(1, activityCounts.reduce((total, value) => total + value, 0))
+        : null;
+    const formatCount = value => Number.isFinite(value) ? String(value) : 'Unavailable';
+    const percentage = (value, total) => Number.isFinite(value) && Number.isFinite(total) && total > 0
+        ? Math.max(0, Math.min(100, Math.round((value / total) * 100)))
+        : null;
+    const renderMetric = record => {
+        const percent = percentage(record.value, record.total);
+        return `
+            <div class="network-metric-bar-row">
+                <div><span>${escapeIdentityText(record.label)}</span><strong>${escapeIdentityText(formatCount(record.value))}</strong></div>
+                <i${percent === null ? '' : ` style="--network-bar:${percent}%"`}></i>
+                <small>Evidence: ${escapeIdentityText(record.evidence)}</small>
+            </div>
+        `;
+    };
+    const controlRecords = [
+        { label: 'Protected Apps', value: controlCounts[0], evidence: 'Access applications' },
+        { label: 'Gateway Rules', value: controlCounts[1], evidence: 'Gateway policy rules' },
+        { label: 'Devices', value: controlCounts[2], evidence: 'Zero Trust devices' },
+        { label: 'DLP Profiles', value: controlCounts[3], evidence: 'DLP profiles' }
+    ];
+    const activityRecords = [
+        { label: 'Audit Events', value: activityCounts[0], evidence: 'Account audit logs' },
+        { label: 'Access Events', value: activityCounts[1], evidence: 'Access request logs' },
+        { label: 'Gateway Catalog', value: activityCounts[2], evidence: 'Gateway app catalog' },
+        { label: 'Threat Intel', value: sumCounts(['securityInsights', 'applicationSecurityReports', 'casbFindings', 'intelFeeds']), evidence: 'security intel tables' }
+    ];
 
     return `
         <div class="network-dashboard-panels network-metrics-graph-grid">
             <article class="network-dashboard-panel network-evidence-section">
                 <div class="network-evidence-section-title">
                     <h3>Cloudflare Metrics</h3>
-                    <span>${escapeIdentityText(String(data.permissionMatrix.length || overview.endpointFamilies || 0))} areas</span>
+                    <span>${escapeIdentityText(formatCount(apiTotal))} areas</span>
                 </div>
                 <div class="network-metric-bars">
-                    ${records.map(record => {
-                        const percent = Math.max(0, Math.min(100, Math.round((Number(record.value || 0) / Math.max(1, Number(record.total || 1))) * 100)));
-                        return `
-                            <div class="network-metric-bar-row">
-                                <div><span>${escapeIdentityText(record.label)}</span><strong>${escapeIdentityText(String(record.value))}</strong></div>
-                                <i style="--network-bar:${percent}%"></i>
-                                <small>Evidence: ${escapeIdentityText(record.evidence)}</small>
-                            </div>
-                        `;
-                    }).join('')}
+                    ${records.map(renderMetric).join('')}
                 </div>
             </article>
             <article class="network-dashboard-panel network-evidence-section">
                 <div class="network-evidence-section-title">
                     <h3>Security Health Score</h3>
-                    <span>${escapeIdentityText(String(healthBreakdown.score))}%</span>
+                    <span>${Number.isFinite(healthBreakdown.score) ? `${escapeIdentityText(String(healthBreakdown.score))}%` : 'Unavailable'}</span>
                 </div>
                 <div class="network-health-ring-grid">
                     ${healthRecords.slice(0, 4).map(record => {
-                        const percent = Math.max(0, Math.min(100, Math.round((Number(record.value || 0) / Math.max(1, Number(record.total || 1))) * 100)));
+                        const percent = percentage(record.value, record.total);
                         return `
                             <div class="network-health-ring-card">
-                                <span class="network-health-ring" style="--network-ring:${percent}%"><b>${escapeIdentityText(String(percent))}%</b></span>
+                                <span class="network-health-ring"${percent === null ? '' : ` style="--network-ring:${percent}%"`}><b>${percent === null ? 'Unavailable' : `${escapeIdentityText(String(percent))}%`}</b></span>
                                 <small>${escapeIdentityText(record.label)}</small>
                             </div>
                         `;
@@ -14780,11 +14967,11 @@ function renderNetworkMetricsGraph(data) {
                 </div>
                 <div class="network-metric-bars compact-health-bars">
                     ${healthRecords.map(record => {
-                        const percent = Math.max(0, Math.min(100, Math.round((Number(record.value || 0) / Math.max(1, Number(record.total || 1))) * 100)));
+                        const percent = percentage(record.value, record.total);
                         return `
                             <div class="network-metric-bar-row">
-                                <div><span>${escapeIdentityText(record.label)}</span><strong>${escapeIdentityText(`${Math.round(record.value)}/${record.total}`)}</strong></div>
-                                <i style="--network-bar:${percent}%"></i>
+                                <div><span>${escapeIdentityText(record.label)}</span><strong>${Number.isFinite(record.value) ? `${escapeIdentityText(String(Math.round(record.value)))}/${record.total}` : 'Unavailable'}</strong></div>
+                                <i${percent === null ? '' : ` style="--network-bar:${percent}%"`}></i>
                                 <small>Evidence: ${escapeIdentityText(record.evidence)}</small>
                             </div>
                         `;
@@ -14794,25 +14981,19 @@ function renderNetworkMetricsGraph(data) {
             <article class="network-dashboard-panel network-evidence-section">
                 <div class="network-evidence-section-title">
                     <h3>Control Inventory</h3>
-                    <span>${escapeIdentityText(String(controlTotal))} records</span>
+                    <span>${escapeIdentityText(formatCount(controlTotal))} records</span>
                 </div>
                 <div class="network-metric-bars">
-                    <div class="network-metric-bar-row"><div><span>Protected Apps</span><strong>${escapeIdentityText(String(data.apps.length))}</strong></div><i style="--network-bar:${Math.round((data.apps.length / controlTotal) * 100)}%"></i><small>Evidence: Access applications</small></div>
-                    <div class="network-metric-bar-row"><div><span>Gateway Rules</span><strong>${escapeIdentityText(String(data.gatewayRules.length))}</strong></div><i style="--network-bar:${Math.round((data.gatewayRules.length / controlTotal) * 100)}%"></i><small>Evidence: Gateway policy rules</small></div>
-                    <div class="network-metric-bar-row"><div><span>Devices</span><strong>${escapeIdentityText(String(data.devices.length))}</strong></div><i style="--network-bar:${Math.round((data.devices.length / controlTotal) * 100)}%"></i><small>Evidence: Zero Trust devices</small></div>
-                    <div class="network-metric-bar-row"><div><span>DLP Profiles</span><strong>${escapeIdentityText(String(data.dlpProfiles.length))}</strong></div><i style="--network-bar:${Math.round((data.dlpProfiles.length / controlTotal) * 100)}%"></i><small>Evidence: DLP profiles</small></div>
+                    ${controlRecords.map(record => renderMetric({ ...record, total: controlTotal })).join('')}
                 </div>
             </article>
             <article class="network-dashboard-panel network-evidence-section">
                 <div class="network-evidence-section-title">
                     <h3>Activity Volume</h3>
-                    <span>${escapeIdentityText(String(activityTotal))} records</span>
+                    <span>${escapeIdentityText(formatCount(activityTotal))} records</span>
                 </div>
                 <div class="network-metric-bars">
-                    <div class="network-metric-bar-row"><div><span>Audit Events</span><strong>${escapeIdentityText(String(data.auditLogs.length))}</strong></div><i style="--network-bar:${Math.round((data.auditLogs.length / activityTotal) * 100)}%"></i><small>Evidence: Account audit logs</small></div>
-                    <div class="network-metric-bar-row"><div><span>Access Events</span><strong>${escapeIdentityText(String(data.accessLogs.length))}</strong></div><i style="--network-bar:${Math.round((data.accessLogs.length / activityTotal) * 100)}%"></i><small>Evidence: Access request logs</small></div>
-                    <div class="network-metric-bar-row"><div><span>Gateway Catalog</span><strong>${escapeIdentityText(String(data.gatewayAppTypes.length))}</strong></div><i style="--network-bar:${Math.round((data.gatewayAppTypes.length / activityTotal) * 100)}%"></i><small>Evidence: Gateway app catalog</small></div>
-                    <div class="network-metric-bar-row"><div><span>Threat Intel</span><strong>${escapeIdentityText(String(data.securityInsights.length + data.applicationSecurityReports.length + data.casbFindings.length + data.intelFeeds.length))}</strong></div><i style="--network-bar:${Math.round(((data.securityInsights.length + data.applicationSecurityReports.length + data.casbFindings.length + data.intelFeeds.length) / activityTotal) * 100)}%"></i><small>Evidence: security intel tables</small></div>
+                    ${activityRecords.map(record => renderMetric({ ...record, total: activityTotal })).join('')}
                 </div>
             </article>
         </div>
@@ -14928,23 +15109,35 @@ function setupNetworkEvidenceInteractions(content) {
 
 function renderNetworkSecurityOverview(data) {
     const overview = data.overview;
+    const formatCount = value => Number.isFinite(value) ? String(value) : 'Unavailable';
+    const protectedApps = getNetworkSecurityObservedCount(data, 'protectedApps', 'apps');
+    const enrolledDevices = getNetworkSecurityObservedCount(data, 'enrolledDevices', 'devices');
+    const gatewayPolicies = getNetworkSecurityObservedCount(data, 'gatewayPolicies', 'policies');
+    const identityProviders = getNetworkSecurityObservedCount(data, 'identityProviders', 'identityProviders');
+    const recentAccessEvents = getNetworkSecurityObservedCount(data, 'recentAccessEvents', 'accessLogs');
+    const dlpProfiles = getNetworkSecurityObservedCount(data, 'dlpProfiles', 'dlpProfiles');
+    const endpointFamilies = getNetworkSecurityObservedCount(data, 'endpointFamilies', 'permissionMatrix');
+    const endpointFamiliesAvailable = getNetworkSecurityObservedCount(data, 'endpointFamiliesAvailable');
+    const tunnels = getNetworkSecurityObservedCount(data, 'tunnels', 'tunnels');
+    const loadBalancerPools = getNetworkSecurityObservedCount(data, 'loadBalancerPools', 'loadBalancerPools');
     const zoneStatus = String(data.sections?.zones?.status || '').toLowerCase();
-    const zoneSummary = overview.zonesAvailable > 0
-        ? `${overview.zonesAvailable} configured`
+    const zonesAvailable = getNetworkSecurityObservedCount(data, 'zonesAvailable', 'zones');
+    const zoneSummary = Number.isFinite(zonesAvailable) && zonesAvailable > 0
+        ? `${zonesAvailable} configured`
         : zoneStatus === 'permission_unavailable'
             ? 'Permission unavailable'
             : ['error', 'unavailable'].includes(zoneStatus)
                 ? 'Unavailable'
-                : zoneStatus === 'empty'
+                : zonesAvailable === 0 || zoneStatus === 'empty'
                     ? 'None returned'
                     : 'Not checked';
     const metrics = [
-        { key: 'protectedApps', label: 'Protected Apps', value: overview.protectedApps, icon: 'fas fa-lock', evidenceLabel: 'Access applications' },
-        { key: 'enrolledDevices', label: 'Enrolled Devices', value: overview.enrolledDevices, icon: 'fas fa-laptop', evidenceLabel: 'Device posture' },
-        { key: 'gatewayRules', label: 'Gateway Rules', value: overview.gatewayPolicies, icon: 'fas fa-filter', evidenceLabel: 'Gateway policy rules' },
-        { key: 'identityProviders', label: 'Identity Providers', value: overview.identityProviders, icon: 'fas fa-id-card', evidenceLabel: 'SSO providers' },
-        { key: 'accessEvents', label: 'Access Events', value: overview.recentAccessEvents, icon: 'fas fa-clock', evidenceLabel: 'Recent access logs' },
-        { key: 'dlpProfiles', label: 'DLP Profiles', value: overview.dlpProfiles, icon: 'fas fa-fingerprint', evidenceLabel: 'Data protection profiles' }
+        { key: 'protectedApps', label: 'Protected Apps', value: formatCount(protectedApps), icon: 'fas fa-lock', evidenceLabel: 'Access applications' },
+        { key: 'enrolledDevices', label: 'Enrolled Devices', value: formatCount(enrolledDevices), icon: 'fas fa-laptop', evidenceLabel: 'Device posture' },
+        { key: 'gatewayRules', label: 'Gateway Rules', value: formatCount(gatewayPolicies), icon: 'fas fa-filter', evidenceLabel: 'Gateway policy rules' },
+        { key: 'identityProviders', label: 'Identity Providers', value: formatCount(identityProviders), icon: 'fas fa-id-card', evidenceLabel: 'SSO providers' },
+        { key: 'accessEvents', label: 'Access Events', value: formatCount(recentAccessEvents), icon: 'fas fa-clock', evidenceLabel: 'Recent access logs' },
+        { key: 'dlpProfiles', label: 'DLP Profiles', value: formatCount(dlpProfiles), icon: 'fas fa-fingerprint', evidenceLabel: 'Data protection profiles' }
     ];
 
     return `
@@ -14970,7 +15163,7 @@ function renderNetworkSecurityOverview(data) {
                     <div><span>Identity Provider</span><strong>${escapeIdentityText(overview.identityProvider)}</strong></div>
                     <div><span>Cloudflare Zones</span><strong>${escapeIdentityText(zoneSummary)}</strong></div>
                     <div><span>Last Access Event</span><strong>${escapeIdentityText(formatNetworkSecurityDate(overview.lastAccessEvent))}</strong></div>
-                    <div><span>Data Coverage</span><strong>${escapeIdentityText(overview.endpointFamilies ? `${overview.endpointFamiliesAvailable}/${overview.endpointFamilies} ready` : 'Not measured')}</strong></div>
+                    <div><span>Data Coverage</span><strong>${escapeIdentityText(Number.isFinite(endpointFamilies) && Number.isFinite(endpointFamiliesAvailable) ? `${endpointFamiliesAvailable}/${endpointFamilies} ready` : 'Unavailable')}</strong></div>
                 </div>
             </article>
             <article class="network-dashboard-panel">
@@ -14979,7 +15172,7 @@ function renderNetworkSecurityOverview(data) {
                     <div><span>Gateway Proxy</span><strong>${networkSecurityBoolLabel(overview.gatewayProxyEnabled)}</strong></div>
                     <div><span>UDP Proxy</span><strong>${networkSecurityBoolLabel(overview.udpProxyEnabled)}</strong></div>
                     <div><span>TLS Decrypt</span><strong>${networkSecurityBoolLabel(overview.tlsDecryptEnabled)}</strong></div>
-                    <div><span>Infrastructure</span><strong>${escapeIdentityText(`${overview.tunnels || 0} tunnel(s), ${overview.loadBalancerPools || 0} pool(s)`)}</strong></div>
+                    <div><span>Infrastructure</span><strong>${escapeIdentityText(`${formatCount(tunnels)} tunnel(s), ${formatCount(loadBalancerPools)} pool(s)`)}</strong></div>
                 </div>
             </article>
         </div>
@@ -15330,13 +15523,15 @@ function buildProjectPreviewModel(project) {
     return {
         topMetrics: [
             { label: 'Critical Risks', value: project.risks.critical, icon: 'fas fa-exclamation-circle', tone: 'critical' },
-            { label: 'Security Score', value: `${project.securityScore}%`, icon: 'fas fa-shield-alt', tone: 'success' },
+            { label: 'Security Score', value: Number.isFinite(project.securityScore) ? `${project.securityScore}%` : 'Unavailable', icon: 'fas fa-shield-alt', tone: 'success' },
             { label: 'System Uptime', value: `${project.uptime}%`, icon: 'fas fa-server', tone: 'info' }
         ],
         riskBreakdown: [
             { label: 'High', value: project.risks.high, tone: 'critical' },
             { label: 'Medium', value: project.risks.medium, tone: 'high' },
-            { label: 'Safe', value: Math.max(0, (project.securityScore || 0) - project.risks.high - project.risks.medium), tone: 'medium' }
+            { label: 'Safe', value: Number.isFinite(project.securityScore)
+                ? Math.max(0, project.securityScore - project.risks.high - project.risks.medium)
+                : 'Unavailable', tone: 'medium' }
         ],
         keyInsight: 'Security summary synced just now',
         miniFeed: []
