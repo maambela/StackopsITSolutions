@@ -15,6 +15,7 @@ test('daily automation awaits a bounded backfill without a browser trigger', asy
     let calls = 0;
     const run = vm.runInNewContext(source.slice(start, end) + '\nrunScheduledIdentityBackfill;', {
         getIdentityEvidenceCompanies: async () => [{ CompanyID: 42 }],
+        filterCompaniesWithSharedGraphTenant: async companies => companies,
         runIdentityBackfillStep: async companyId => {
             assert.equal(companyId, 42);
             await new Promise(setImmediate);

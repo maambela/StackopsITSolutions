@@ -38,6 +38,36 @@ test('inventory can advance in the queue while ordinary work keeps every other c
     assert.deepEqual(dispatched, ['inventory one', 'ordinary one', 'inventory two', 'ordinary two']);
 });
 
+test('background Graph work is globally limited and yields queue slots to foreground requests', async () => {
+    const coordinator = createGraphCoordinator({ concurrency: 6, maxBackgroundActive: 2 });
+    const signal = new AbortController().signal;
+    const started = [];
+    const releases = new Map();
+    const background = Array.from({ length: 4 }, (_, index) => coordinator.run(signal, () =>
+        new Promise(resolve => {
+            const name = `background-${index}`;
+            started.push(name);
+            releases.set(name, resolve);
+        }), { background: true }));
+    await Promise.resolve();
+    assert.equal(started.length, 2);
+
+    const foreground = coordinator.run(signal, () => {
+        started.push('foreground');
+        return 'foreground';
+    });
+    releases.get('background-0')();
+    await new Promise(setImmediate);
+    assert.equal(started[2], 'foreground');
+    assert.equal(await foreground, 'foreground');
+
+    releases.get('background-1')();
+    releases.get('background-2')();
+    await new Promise(setImmediate);
+    releases.get('background-3')();
+    await Promise.all(background);
+});
+
 test('releases the permit after a failed operation', async () => {
     const coordinator = createGraphCoordinator({ concurrency: 1 });
     const signal = new AbortController().signal;
@@ -128,6 +158,35 @@ test('dashboard collections join identical work, cache complete pages and isolat
     assert.equal(await signIns(1), one);
     assert.equal(requests.length - startCount, 4);
     assert.equal(events.find(event => event.event === 'graph_request_joined' && event.label.endsWith('sign-ins')).companyId, 1);
+});
+
+test('paginated application assignment requests retain the background Graph queue class', async () => {
+    const source = fs.readFileSync(require.resolve('../server'), 'utf8');
+    const start = source.indexOf('async function fetchMicrosoftGraphJson(url');
+    const end = source.indexOf('function beginSunbirdOperation', start);
+    let collectionOptions;
+    const load = vm.runInNewContext(source.slice(start, end) + '\nfetchMicrosoftGraphJson;', {
+        crypto, Buffer,
+        graphCoordinator: createGraphCoordinator(),
+        microsoftGraphJsonCache: new Map(),
+        microsoftGraphJsonPromises: new Map(),
+        MICROSOFT_GRAPH_MAX_RESPONSE_BYTES: 4096,
+        MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS: 15000,
+        MICROSOFT_GRAPH_SHARED_CACHE_TTL_MS: 60000,
+        logRuntimeOperation() {},
+        fetchGraphCollectionPagesWithRetry: async options => {
+            collectionOptions = options;
+            return {
+                ok: true, value: [], warnings: [], pageCount: 1, recordsFetched: 0,
+                httpStatus: 200, errorCode: null, rateLimits: 0, retryAfterMs: null,
+                requestsDispatched: 1
+            };
+        }
+    });
+    await load('https://graph.microsoft.com/v1.0/servicePrincipals/app/appRoleAssignedTo', 'fixture', 'App assignments', {
+        shared: false, paginate: true, background: true
+    });
+    assert.equal(collectionOptions.background, true);
 });
 
 test('the periodic cache worker skips overlap and runs again after failure', async () => {

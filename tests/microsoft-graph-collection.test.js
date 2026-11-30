@@ -51,6 +51,38 @@ test('a Graph attempt that expires before dispatch records a queue timeout and n
     assert.equal(result.errorCode, 'GRAPH_QUEUE_TIMEOUT');
 });
 
+test('deadline expiry during a slow fetch or response parse is reported as a request timeout', async () => {
+    for (const slowStage of ['fetch', 'parse']) {
+        let now = 0;
+        const result = await fetchGraphCollectionWithRetry({
+            url: 'https://graph.microsoft.com/v1.0/users',
+            token: 'fixture',
+            timeoutMs: 1000,
+            attemptTimeoutMs: 1000,
+            now: () => now,
+            coordinator: {
+                throttleKey: () => null,
+                assertTokenUsable() {},
+                assertAvailable() {},
+                async run(_signal, operation) { return operation(); }
+            },
+            fetchImpl: async () => {
+                if (slowStage === 'fetch') {
+                    now = 1001;
+                    throw new TypeError('terminated after deadline');
+                }
+                return response({ body: { value: [] } });
+            },
+            readJson: async () => {
+                now = 1001;
+                return { value: [] };
+            }
+        });
+        assert.equal(result.errorCode, 'GRAPH_REQUEST_TIMEOUT', slowStage);
+        assert.equal(result.aborted, true, slowStage);
+    }
+});
+
 test('parses Graph Retry-After values and bounds retry delays to the source deadline', () => {
     assert.equal(parseRetryAfterMs('4'), 4000);
     assert.equal(retryDelayMs({ retryAfterMs: 4000, attempt: 1, remainingMs: 1500 }), 1500);

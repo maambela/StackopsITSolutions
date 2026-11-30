@@ -225,7 +225,7 @@ test('shared Graph tenant guard selects only the configured active tenant mappin
     ];
     let configuredTenantId = ' SUNBIRD ';
     const queries = [];
-    const guard = vm.runInNewContext(section(server, 'async function assertSharedGraphTenantForCompany', 'async function getSecurityAlertsGraphTokenForCompany') +
+    const guard = vm.runInNewContext(section(server, 'async function getSharedGraphTenantId', 'async function getSecurityAlertsGraphTokenForCompany') +
         '\nassertSharedGraphTenantForCompany;', {
         pool: {
             async query(sql, [companyId, tenantId]) {

@@ -677,7 +677,7 @@ async function readBoundedResponseText(response, maxBytes, label) {
     return Buffer.concat(chunks, totalBytes).toString('utf8');
 }
 
-async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
+async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0, { background = false } = {}) {
     const startedAt = process.hrtime.bigint();
     const cpuStart = process.cpuUsage();
     const controller = new AbortController();
@@ -685,10 +685,13 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
     const timeout = setTimeout(() => controller.abort(), MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS);
     let dispatched = false;
     const throttleKey = graphCoordinator.throttleKey?.(url, token);
+    const assertWithinDeadline = () => {
+        if (performance.now() >= deadline && !controller.signal.aborted) controller.abort();
+        controller.signal.throwIfAborted();
+    };
     try {
         return await graphCoordinator.run(controller.signal, async queueMs => {
-            if (performance.now() >= deadline) controller.abort();
-            controller.signal.throwIfAborted();
+            assertWithinDeadline();
             graphCoordinator.assertTokenUsable?.(token);
             graphCoordinator.assertAvailable?.(throttleKey);
             dispatched = true;
@@ -701,6 +704,7 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
                 },
                 signal: controller.signal
             });
+            assertWithinDeadline();
             if (!response.ok) {
                 if (response.status === 401) {
                     graphCoordinator.rejectToken?.(token);
@@ -711,6 +715,7 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
                 const throttleDelayMs = response.status === 429 ? retryAfterMs ?? Math.ceil(1000 * (2 ** attempt) + Math.random() * 250) : null;
                 if (throttleDelayMs !== null) graphCoordinator.recordThrottle?.(throttleKey, throttleDelayMs);
                 const body = await readBoundedResponseText(response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, label).catch(() => '');
+                assertWithinDeadline();
                 const error = new Error(`${label} failed (${response.status}): ${body.slice(0, 300) || response.statusText}`);
                 error.status = response.status;
                 error.retryAfterMs = retryAfterMs;
@@ -718,7 +723,9 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
                 throw error;
             }
             const body = await readBoundedResponseText(response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, label);
+            assertWithinDeadline();
             const payload = body ? JSON.parse(body) : {};
+            assertWithinDeadline();
             logRuntimeOperation('graph_request_complete', {
                 label,
                 responseBytes: Buffer.byteLength(body),
@@ -726,9 +733,10 @@ async function fetchMicrosoftGraphJsonAttempt(url, token, label, attempt = 0) {
                 cpuUserMicros: process.cpuUsage(cpuStart).user
             });
             return { payload, responseBytes: Buffer.byteLength(body) };
-        });
+        }, { background });
     } catch (error) {
-        const aborted = error.name === 'AbortError';
+        if (performance.now() >= deadline && !controller.signal.aborted) controller.abort();
+        const aborted = controller.signal.aborted || error?.name === 'AbortError';
         const errorCode = aborted ? (dispatched ? 'GRAPH_REQUEST_TIMEOUT' : 'GRAPH_QUEUE_TIMEOUT') : error.code;
         const message = aborted
             ? (dispatched
@@ -760,7 +768,7 @@ function isRetryableGraphError(error, retryTimeouts) {
     return /\((?:408|429|5\d\d)\)|timed out|network|fetch failed/i.test(String(error?.message || ''));
 }
 
-async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retries = 1, paginate = false, retryTimeouts = true, retryCollectionTimeouts = false, allowPartial = false, preferDispatch = false, companyId = null } = {}) {
+async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retries = 1, paginate = false, retryTimeouts = true, retryCollectionTimeouts = false, allowPartial = false, preferDispatch = false, background = false, companyId = null } = {}) {
     graphCoordinator.assertTokenUsable(token);
     const key = shared ? `${Number(companyId) || ''}:${crypto.createHash('sha256').update(token).digest('hex')}:${url}:${paginate}` : null;
     const company = companyId == null ? {} : { companyId };
@@ -807,6 +815,7 @@ async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retri
                 url, token, label, maxPages: 20, maxAttempts: retries + 1, timeoutMs: 60000,
                 attemptTimeoutMs: MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS,
                 preferDispatch,
+                background,
                 retryTimeouts: retryCollectionTimeouts,
                 readJson: async response => {
                     const body = await readBoundedResponseText(response, MICROSOFT_GRAPH_MAX_RESPONSE_BYTES, label);
@@ -842,7 +851,7 @@ async function fetchMicrosoftGraphJson(url, token, label, { shared = true, retri
         let lastError;
         for (let attempt = 0; attempt <= retries; attempt += 1) {
             try {
-                return await fetchMicrosoftGraphJsonAttempt(url, token, label, attempt);
+                return await fetchMicrosoftGraphJsonAttempt(url, token, label, attempt, { background });
             } catch (error) {
                 lastError = error;
                 if (attempt >= retries || !isRetryableGraphError(error, retryTimeouts)) break;
@@ -1110,6 +1119,7 @@ async function fetchAppRoleAssignments(token, servicePrincipalId, options = {}) 
         token,
         `Microsoft Graph app assignments for ${servicePrincipalId}`, {
           paginate: true,
+          background: true,
           shared: !Boolean(options.forceRefresh)
         }
       );
@@ -3670,14 +3680,7 @@ async function getMicrosoftGraphTokenForCompany(companyId) {
   return getMicrosoftGraphToken();
 }
 
-async function assertSharedGraphTenantForCompany(companyId) {
-  const numericCompanyId = Number(companyId);
-  if (!Number.isInteger(numericCompanyId) || numericCompanyId <= 0) {
-    const error = new Error('A valid companyId is required for Microsoft Graph.');
-    error.statusCode = 400;
-    throw error;
-  }
-
+async function getSharedGraphTenantId() {
   const sharedCredentials = await getMicrosoftGraphCredentials({ securityAlerts: true });
   const sharedTenantId = String(sharedCredentials.tenantId || '').trim();
   if (!sharedTenantId) {
@@ -3686,6 +3689,18 @@ async function assertSharedGraphTenantForCompany(companyId) {
     error.code = 'GRAPH_CREDENTIALS_UNAVAILABLE';
     throw error;
   }
+  return sharedTenantId;
+}
+
+async function assertSharedGraphTenantForCompany(companyId) {
+  const numericCompanyId = Number(companyId);
+  if (!Number.isInteger(numericCompanyId) || numericCompanyId <= 0) {
+    const error = new Error('A valid companyId is required for Microsoft Graph.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const sharedTenantId = await getSharedGraphTenantId();
 
   const [rows] = await pool.query(
     `SELECT 1 AS authorized
@@ -3704,6 +3719,74 @@ async function assertSharedGraphTenantForCompany(companyId) {
     throw error;
   }
   return sharedTenantId;
+}
+
+async function filterCompaniesWithSharedGraphTenant(companies, sourceKey, collectionTrigger) {
+  if (!Array.isArray(companies) || companies.length === 0) return [];
+  const companyIds = [...new Set(companies.map(company => Number(
+    typeof company === 'object' && company !== null ? company.CompanyID : company
+  )).filter(companyId => Number.isInteger(companyId) && companyId > 0))];
+  if (!companyIds.length) return [];
+
+  const sharedTenantId = await getSharedGraphTenantId();
+  const [rows] = await pool.query(
+    `SELECT DISTINCT cm.CompanyID
+     FROM CompanyMicrosoftMapping cm
+     INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
+     WHERE cm.CompanyID IN (?) AND cm.IsActive = 1
+       AND mt.TenantID IS NOT NULL AND TRIM(mt.TenantID) <> ''
+       AND LOWER(TRIM(mt.TenantID)) = LOWER(TRIM(?))`,
+    [companyIds, sharedTenantId]
+  );
+  const authorizedCompanyIds = new Set(rows.map(row => Number(row.CompanyID)));
+  for (const companyId of companyIds) {
+    if (!authorizedCompanyIds.has(companyId)) {
+      logRuntimeOperation('graph_collection_skipped_unmapped_company', {
+        companyId, sourceKey, collectionTrigger
+      });
+    }
+  }
+  return companies.filter(company => authorizedCompanyIds.has(Number(
+    typeof company === 'object' && company !== null ? company.CompanyID : company
+  )));
+}
+
+const graphTenantEligibilityCache = new Map();
+async function isCompanyMappedToSharedGraphTenant(companyId) {
+  const numericCompanyId = Number(companyId);
+  if (!Number.isInteger(numericCompanyId) || numericCompanyId <= 0) return false;
+  const sharedTenantId = await getSharedGraphTenantId();
+  const cacheKey = `${numericCompanyId}:${sharedTenantId.trim().toLowerCase()}`;
+  const cached = graphTenantEligibilityCache.get(cacheKey);
+  if (cached?.promise) return cached.promise;
+  if (cached && cached.expiresAt > Date.now()) return cached.authorized;
+  if (cached) graphTenantEligibilityCache.delete(cacheKey);
+
+  if (graphTenantEligibilityCache.size >= 512) {
+    graphTenantEligibilityCache.delete(graphTenantEligibilityCache.keys().next().value);
+  }
+  const pending = (async () => {
+    try {
+      const [rows] = await pool.query(
+        `SELECT 1 AS authorized
+         FROM CompanyMicrosoftMapping cm
+         INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
+         WHERE cm.CompanyID = ? AND cm.IsActive = 1
+           AND mt.TenantID IS NOT NULL AND TRIM(mt.TenantID) <> ''
+           AND LOWER(TRIM(mt.TenantID)) = LOWER(TRIM(?))
+         LIMIT 1`,
+        [numericCompanyId, sharedTenantId]
+      );
+      const authorized = rows.length > 0;
+      graphTenantEligibilityCache.set(cacheKey, { authorized, expiresAt: Date.now() + 30000 });
+      return authorized;
+    } catch (error) {
+      graphTenantEligibilityCache.delete(cacheKey);
+      throw error;
+    }
+  })();
+  graphTenantEligibilityCache.set(cacheKey, { promise: pending });
+  return pending;
 }
 
 async function getSecurityAlertsGraphTokenForCompany(companyId) {
@@ -11264,7 +11347,7 @@ async function fetchApplicationsPayloadFromApiUncached(tokenOverride = null, opt
         fetchMicrosoftGroups(token)
     ]);
 
-    const processedApps = await mapWithConcurrency(servicePrincipalsRaw, 5, async (sp) => {
+    const processedApps = await mapWithConcurrency(servicePrincipalsRaw, 2, async (sp) => {
         const publisherName = sp.publisherName ? sp.publisherName.toLowerCase() : '';
         const isOwned = options.sourceTenantId && sameMicrosoftTenant(sp.appOwnerOrganizationId, options.sourceTenantId);
         const isExternal = !isOwned && !publisherName.includes('microsoft');
@@ -17545,7 +17628,9 @@ async function getIdentityEvidenceCompanies() {
 async function runScheduledIdentityBackfill() {
     let steps = 0;
     const deadline = Date.now() + 30000;
-    for (const { CompanyID } of await getIdentityEvidenceCompanies()) {
+    const candidates = await getIdentityEvidenceCompanies();
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'identity_backfill', 'scheduled');
+    for (const { CompanyID } of companies) {
         try {
             while (steps < 3 && Date.now() < deadline) {
                 if (!await runIdentityBackfillStep(Number(CompanyID))) break;
@@ -17560,7 +17645,8 @@ async function runScheduledIdentityBackfill() {
 }
 
 async function collectIdentityEvidenceForConfiguredTenants({ trigger = 'scheduled_30_minute' } = {}) {
-    const companies = await getIdentityEvidenceCompanies();
+    const candidates = await getIdentityEvidenceCompanies();
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'identity', trigger);
     const results = [];
     for (const company of companies) {
         try {
@@ -17629,7 +17715,7 @@ async function collectAndPersistDeviceEvidence(companyId, collectionTrigger = 's
 }
 
 async function collectDeviceEvidenceForConfiguredTenants({ trigger = 'scheduled_30_minute' } = {}) {
-    const [companies] = await pool.query(
+    const [candidates] = await pool.query(
         `SELECT DISTINCT company.ID AS CompanyID, company.CompanyName
          FROM Companies company
          LEFT JOIN StackCTRLClientCapabilities capability
@@ -17638,6 +17724,7 @@ async function collectDeviceEvidenceForConfiguredTenants({ trigger = 'scheduled_
          WHERE LOWER(company.CompanyName) LIKE '%sunbird%'
             OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`
     );
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'devices', trigger);
     const results = [];
     for (const company of companies) {
         try {
@@ -17742,7 +17829,7 @@ async function collectAndPersistEmailEvidence(companyId, collectionTrigger = 'sc
 }
 
 async function collectEmailEvidenceForConfiguredTenants({ trigger = 'scheduled_hourly' } = {}) {
-    const [companies] = await pool.query(
+    const [candidates] = await pool.query(
         `SELECT DISTINCT company.ID AS CompanyID, company.CompanyName
          FROM Companies company
          LEFT JOIN StackCTRLClientCapabilities capability
@@ -17751,6 +17838,7 @@ async function collectEmailEvidenceForConfiguredTenants({ trigger = 'scheduled_h
          WHERE LOWER(company.CompanyName) LIKE '%sunbird%'
             OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`
     );
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'email_security', trigger);
     const results = [];
     for (const company of companies) {
         try {
@@ -17968,7 +18056,8 @@ async function collectAndPersistBackupEvidence(companyId, collectionTrigger = 's
 }
 
 async function collectBackupEvidenceForConfiguredTenants({ trigger = 'scheduled_6_hour' } = {}) {
-    const [companies] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'backup' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const [candidates] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'backup' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'backup', trigger);
     const results = [];
     for (const company of companies) {
         try { results.push(await collectAndPersistBackupEvidence(company.CompanyID, trigger)); }
@@ -18004,7 +18093,8 @@ async function collectAndPersistApplicationsEvidence(companyId, collectionTrigge
 }
 
 async function collectApplicationsEvidenceForConfiguredTenants({ trigger = 'scheduled_hourly' } = {}) {
-    const [companies] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'applications' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const [candidates] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'applications' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'applications', trigger);
     const results = [];
     for (const company of companies) {
         try { results.push(await collectAndPersistApplicationsEvidence(company.CompanyID, trigger)); }
@@ -18051,7 +18141,8 @@ async function collectAndPersistSecurityEvidence(companyId, collectionTrigger = 
 }
 
 async function collectSecurityEvidenceForConfiguredTenants({ trigger = 'scheduled_hourly' } = {}) {
-    const [companies] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'security_alerts' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const [candidates] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'security_alerts' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'security_alerts', trigger);
     const results = [];
     for (const company of companies) {
         try { results.push(await collectAndPersistSecurityEvidence(company.CompanyID, trigger)); }
@@ -18115,7 +18206,8 @@ async function collectAndPersistGovernanceEvidence(companyId, collectionTrigger 
 }
 
 async function collectGovernanceEvidenceForConfiguredTenants({ trigger = 'scheduled_daily' } = {}) {
-    const [companies] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'governance' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const [candidates] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'governance' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'governance', trigger);
     const results = [];
     for (const company of companies) {
         try { results.push(await collectAndPersistGovernanceEvidence(company.CompanyID, trigger)); }
@@ -18143,7 +18235,8 @@ async function collectAndPersistComplianceEvidence(companyId, collectionTrigger 
 }
 
 async function collectComplianceEvidenceForConfiguredTenants({ trigger = 'scheduled_daily' } = {}) {
-    const [companies] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'compliance' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const [candidates] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'compliance' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'compliance', trigger);
     const results = [];
     for (const company of companies) {
         try { results.push(await collectAndPersistComplianceEvidence(company.CompanyID, trigger)); }
@@ -18171,7 +18264,8 @@ async function collectAndPersistOperationsEvidence(companyId, collectionTrigger 
 }
 
 async function collectOperationsEvidenceForConfiguredTenants({ trigger = 'scheduled_hourly' } = {}) {
-    const [companies] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'operations' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const [candidates] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'operations' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
+    const companies = await filterCompaniesWithSharedGraphTenant(candidates, 'operations', trigger);
     const results = [];
     for (const company of companies) {
         try { results.push(await collectAndPersistOperationsEvidence(company.CompanyID, trigger)); }
@@ -18619,6 +18713,13 @@ const rawEvidencePoller = createRawEvidencePoller({
     enabled: !['false', '0', 'no'].includes(String(process.env.SECURITY_RAW_POLL_ENABLED || 'true').toLowerCase()),
     intervalMs: process.env.SECURITY_RAW_POLL_INTERVAL_MS || 30000,
     sourceIntervals: { alerts: 30000, incidents: 30000, signIns: 60000, identityRisk: 60000, directoryAudit: 120000, cloudflare: 30000 },
+    sourceEligibility: {
+        alerts: isCompanyMappedToSharedGraphTenant,
+        incidents: isCompanyMappedToSharedGraphTenant,
+        signIns: isCompanyMappedToSharedGraphTenant,
+        identityRisk: isCompanyMappedToSharedGraphTenant,
+        directoryAudit: isCompanyMappedToSharedGraphTenant
+    },
     discover: async () => {
         const [rows] = await pool.query(`SELECT DISTINCT company.ID AS CompanyID FROM Companies company LEFT JOIN StackCTRLClientCapabilities capability ON capability.CompanyID = company.ID AND capability.SourceKey = 'security_alerts' WHERE LOWER(company.CompanyName) LIKE '%sunbird%' OR (capability.ProfileKey = 'sunbird' AND capability.IsExpected = 1 AND capability.IsEnabled = 1)`);
         return rows.map(row => Number(row.CompanyID));

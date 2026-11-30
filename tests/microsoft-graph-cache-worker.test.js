@@ -149,6 +149,71 @@ test('cache worker limits domain fan-out and persists healthy domains after anot
     assert.equal(publication.sourceTimestamps.alerts, savedEmail.sourceAudit.sourceTimestamps.alerts);
 });
 
+test('application assignment collection leaves Graph capacity for other sources', async () => {
+    let activeAssignments = 0;
+    let maxActiveAssignments = 0;
+    const appCollection = vm.runInNewContext([
+        section('async function mapWithConcurrency', 'async function getMicrosoftGraphCredentials'),
+        section('async function fetchApplicationsPayloadFromApiUncached', 'async function fetchApplicationsPayloadFromApi('),
+        'fetchApplicationsPayloadFromApiUncached;'
+    ].join('\n'), {
+        sameMicrosoftTenant: (left, right) => String(left).toLowerCase() === String(right).toLowerCase(),
+        fetchMicrosoftServicePrincipals: async () => Array.from({ length: 8 }, (_, index) => ({
+            id: `app-${index}`, displayName: `App ${index}`, appOwnerOrganizationId: 'tenant-fixture'
+        })),
+        fetchMicrosoftUsers: async () => [],
+        fetchMicrosoftGroups: async () => [],
+        async fetchAppRoleAssignments() {
+            activeAssignments += 1;
+            maxActiveAssignments = Math.max(maxActiveAssignments, activeAssignments);
+            await new Promise(resolve => setTimeout(resolve, 1));
+            activeAssignments -= 1;
+            return [];
+        },
+        getMicrosoftGraphToken: async () => 'fixture'
+    });
+    await appCollection('fixture', { sourceTenantId: 'tenant-fixture' });
+    assert.equal(maxActiveAssignments, 2);
+});
+
+test('scheduled Graph company filtering skips unmapped companies and joins concurrent eligibility lookups', async () => {
+    const events = [];
+    let queries = 0;
+    const graphTenantChecks = vm.runInNewContext(
+        section('async function getSharedGraphTenantId', 'async function getSecurityAlertsGraphTokenForCompany') +
+        '\n({ filterCompaniesWithSharedGraphTenant, isCompanyMappedToSharedGraphTenant });',
+        {
+            async getMicrosoftGraphCredentials() { return { tenantId: 'tenant-fixture' }; },
+            logRuntimeOperation: (event, details) => events.push({ event, ...details }),
+            pool: {
+                async query(sql, parameters) {
+                    queries += 1;
+                    assert.match(sql, /cm\.IsActive = 1/);
+                    assert.match(sql, /LOWER\(TRIM\(mt\.TenantID\)\)/);
+                    if (sql.includes('IN (?)')) {
+                        assert.equal(JSON.stringify(parameters), JSON.stringify([[1, 25], 'tenant-fixture']));
+                        return [[{ CompanyID: 1 }]];
+                    }
+                    return [[{ authorized: 1 }]];
+                }
+            }
+        }
+    );
+    const candidates = [{ CompanyID: 1 }, { CompanyID: 25 }];
+    const eligible = await graphTenantChecks.filterCompaniesWithSharedGraphTenant(candidates, 'identity', 'scheduled');
+    assert.deepEqual(eligible, [candidates[0]]);
+    const eligibility = await Promise.all(Array.from({ length: 5 }, () =>
+        graphTenantChecks.isCompanyMappedToSharedGraphTenant(1)));
+    assert.deepEqual(eligibility, [true, true, true, true, true]);
+    assert.equal(queries, 2);
+    assert.deepEqual(events, [{
+        event: 'graph_collection_skipped_unmapped_company',
+        companyId: 25,
+        sourceKey: 'identity',
+        collectionTrigger: 'scheduled'
+    }]);
+});
+
 test('retired threat feed reports unavailable without an HTTP status or Graph request', async () => {
     const { collect, audit } = vm.runInNewContext([
         section('async function fetchSecurityThreatIndicatorRows', 'async function fetchSecuritySignInRows'),
@@ -182,6 +247,25 @@ test('deducts queue time even when the abort timer has not fired', async () => {
     assert.equal(events.length, 1);
     assert.equal(events[0].event, 'graph_request_failed');
     assert.equal(events[0].errorCode, 'GRAPH_QUEUE_TIMEOUT');
+});
+
+test('classifies a late fetch failure as a request timeout when the abort callback was delayed', async () => {
+    let now = 0;
+    const attempt = vm.runInNewContext(section('async function fetchMicrosoftGraphJsonAttempt', 'function isRetryableGraphError') +
+        '\nfetchMicrosoftGraphJsonAttempt;', {
+        process, AbortController, setTimeout, clearTimeout,
+        performance: { now: () => now },
+        MICROSOFT_GRAPH_REQUEST_TIMEOUT_MS: 15000,
+        graphCoordinator: { async run(_signal, next) { return next(0); } },
+        async fetch() {
+            now = 15001;
+            throw new TypeError('terminated after deadline');
+        },
+        logRuntimeOperation() {}
+    });
+    await assert.rejects(attempt('https://graph.microsoft.com/v1.0/users', 'fixture', 'Users'), {
+        code: 'GRAPH_REQUEST_TIMEOUT'
+    });
 });
 
 test('method timeout and queue expiry terminate, but Graph 429 still honors Retry-After', async () => {

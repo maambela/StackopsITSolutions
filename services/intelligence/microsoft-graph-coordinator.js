@@ -1,8 +1,9 @@
 const { performance } = require('node:perf_hooks');
 const { createHash } = require('node:crypto');
 
-function createGraphCoordinator({ concurrency = 6, maxQueued = 64, now = Date.now } = {}) {
+function createGraphCoordinator({ concurrency = 6, maxQueued = 64, maxBackgroundActive = 2, now = Date.now } = {}) {
     let active = 0;
+    let activeBackground = 0;
     let yieldToOldest = false;
     const pending = new Set();
     const cooldowns = new Map();
@@ -56,21 +57,27 @@ function createGraphCoordinator({ concurrency = 6, maxQueued = 64, now = Date.no
 
     function drain() {
         while (active < concurrency && pending.size) {
-            const oldest = pending.values().next().value;
-            const preferred = !yieldToOldest && [...pending].find(entry => entry.preferDispatch);
+            const normalEntries = [...pending].filter(entry => !entry.background);
+            const backgroundEntries = [...pending].filter(entry => entry.background);
+            if (!normalEntries.length && activeBackground >= maxBackgroundActive) break;
+            const dispatchableEntries = normalEntries.length ? normalEntries : backgroundEntries;
+            const oldest = dispatchableEntries[0];
+            const preferred = !yieldToOldest && dispatchableEntries.find(entry => entry.preferDispatch);
             const entry = preferred || oldest;
             yieldToOldest = entry !== oldest;
             pending.delete(entry);
             entry.signal.removeEventListener('abort', entry.abort);
             active++;
+            if (entry.background) activeBackground++;
             entry.resolve(() => {
                 active--;
+                if (entry.background) activeBackground--;
                 drain();
             });
         }
     }
 
-    async function run(signal, operation, { preferDispatch = false } = {}) {
+    async function run(signal, operation, { preferDispatch = false, background = false } = {}) {
         signal.throwIfAborted();
         if (active >= concurrency && pending.size >= maxQueued) {
             const error = new Error('Microsoft Graph request queue is full');
@@ -79,7 +86,7 @@ function createGraphCoordinator({ concurrency = 6, maxQueued = 64, now = Date.no
         }
         const queuedAt = performance.now();
         const release = await new Promise((resolve, reject) => {
-            const entry = { signal, resolve, preferDispatch, abort() {
+            const entry = { signal, resolve, preferDispatch, background, abort() {
                 pending.delete(entry);
                 reject(signal.reason);
             } };

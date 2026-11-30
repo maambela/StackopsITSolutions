@@ -460,6 +460,24 @@ test('forward polling continues without a dashboard or database discovery and is
     release(); await Promise.all(second); poller.stop();
 });
 
+test('raw polling skips unmapped Graph sources while preserving independent Cloudflare collection', async () => {
+    let graph = 0, cloudflare = 0;
+    const poller = createRawEvidencePoller({
+        discover: async () => [],
+        sourceEligibility: { graph: async companyId => companyId !== 25 },
+        sources: {
+            graph: async () => { graph++; },
+            cloudflare: async () => { cloudflare++; }
+        },
+        logger: { warn() {} }
+    });
+    poller.register(25);
+    await Promise.all(poller.runOnce());
+    assert.equal(graph, 0);
+    assert.equal(cloudflare, 1);
+    poller.stop();
+});
+
 test('Logpush accepts compressed NDJSON and validation probes; distinct full records do not collapse', async () => {
     const { gzipSync } = require('node:zlib');
     const records = [{ Datetime: '2026-11-17T10:00:00Z', Action: 'block', detail: 'one' }, { Datetime: '2026-11-17T10:00:00Z', Action: 'block', detail: 'two' }];

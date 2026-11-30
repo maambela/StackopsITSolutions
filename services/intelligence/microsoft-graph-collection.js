@@ -64,6 +64,7 @@ async function fetchGraphCollectionWithRetry({
     baseDelayMs = 1000,
     maxRetryDelayMs = 30000,
     preferDispatch = false,
+    background = false,
     retryTimeouts = false,
     now = () => performance.now(),
     waitImpl = wait,
@@ -91,10 +92,17 @@ async function fetchGraphCollectionWithRetry({
         let attemptMetadata = null;
         const throttleKey = coordinator.throttleKey(url, token);
         let throttleDelay = null;
+        const assertDispatchDeadline = () => {
+            if (now() >= attemptDeadline && !controller.signal.aborted) controller.abort();
+            controller.signal.throwIfAborted();
+        };
+        const assertWithinDeadline = () => {
+            if (now() > attemptDeadline && !controller.signal.aborted) controller.abort();
+            controller.signal.throwIfAborted();
+        };
         try {
             const { response, payload } = await coordinator.run(controller.signal, async () => {
-                if (now() >= attemptDeadline) controller.abort();
-                controller.signal.throwIfAborted();
+                assertDispatchDeadline();
                 coordinator.assertTokenUsable(token);
                 coordinator.assertAvailable(throttleKey);
                 dispatched = true;
@@ -107,6 +115,7 @@ async function fetchGraphCollectionWithRetry({
                     },
                     signal: controller.signal
                 });
+                assertWithinDeadline();
                 lastMetadata = graphResponseMetadata(response);
                 attemptMetadata = lastMetadata;
                 if (!response.ok) failedRequests++;
@@ -123,8 +132,9 @@ async function fetchGraphCollectionWithRetry({
                     return { response, payload: '' };
                 }
                 const payload = response.ok ? await readJson(response) : await readError(response).catch(() => '');
+                assertWithinDeadline();
                 return { response, payload };
-            }, { preferDispatch });
+            }, { preferDispatch, background });
 
             if (response.ok) {
                 const data = payload;
@@ -179,7 +189,8 @@ async function fetchGraphCollectionWithRetry({
                 errorDetail: lastErrorDetail
             };
         } catch (error) {
-            const aborted = error?.name === 'AbortError';
+            if (now() > attemptDeadline && !controller.signal.aborted) controller.abort();
+            const aborted = controller.signal.aborted || error?.name === 'AbortError';
             lastErrorDetail = aborted
                 ? dispatched ? `${label} timed out within its ${Math.ceil(attemptBudgetMs)}ms attempt budget`
                     : `${label} reached its deadline while waiting for dispatch`
