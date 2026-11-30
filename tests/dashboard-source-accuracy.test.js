@@ -147,6 +147,57 @@ test('Device Protection reads the authenticated company inventory using the same
     assert.equal(await handler({ user: { authorized: false, companyId: 9 } }, response), 403);
 });
 
+test('Device card maps evidence metrics and renders pending fields as Loading in their own containers', () => {
+    const { updateCard, metricValue, createCard } = vm.runInNewContext([
+        section(client, 'function toMetricValue(', '\nfunction normalizeSummaryMetrics('),
+        section(client, 'function updateDevicesProjectCard(', '\nasync function fetchEmailCardData('),
+        section(client, 'function createProjectCard(', '\nfunction buildProjectPreviewModel('),
+        '({ updateCard: updateDevicesProjectCard, metricValue: toMetricValue, createCard: createProjectCard });'
+    ].join('\n'), {
+        latestDevicesCardData: null,
+        isOlderMicrosoftDashboardData: () => false,
+        updateMicrosoftDashboardCardTimestamp() {},
+        saveProjectCardToCache() {},
+        displayCurrentProject() {},
+        microsoftDashboardCardsNeedRender: false,
+        document: { createElement: () => ({ setAttribute() {}, querySelector: () => null }) },
+        setNonSunbirdBlurGate() {},
+        shouldBlurGateForNonSunbird: () => false,
+        isSummaryProjectCard: () => true,
+        normalizeSummaryMetrics: project => project.cardMetrics,
+        getSummaryCardStatusMeta: () => ({ status: 'loading' }),
+        microsoftProjectCardFooter: (_project, footer) => footer,
+        escapeIdentityText: String
+    });
+    const project = { id: 3, isDevicesCard: true };
+    updateCard(project, {
+        success: true,
+        metrics: {
+            totalDevices: 36,
+            nonCompliantDevices: 4,
+            notEncryptedDevices: 2,
+            staleDevices: 5
+        }
+    }, false);
+
+    assert.deepEqual(Array.from(project.cardMetrics, metric => metric.value), [
+        ': 36', ': 4', ': 2', ': 5'
+    ]);
+    assert.equal(metricValue(': Unavailable', 'Loading…'), 'Loading…');
+
+    const loadingCard = createCard({
+        id: 3,
+        name: 'Device Protection',
+        type: 'Device Management & Compliance',
+        status: 'loading',
+        isDevicesCard: true,
+        risks: {},
+        cardMetrics: project.cardMetrics.map(metric => ({ ...metric, value: ': Unavailable' }))
+    });
+    assert.equal((loadingCard.innerHTML.match(/>Loading…</g) || []).length, 4);
+    assert.doesNotMatch(loadingCard.innerHTML, /Temporarily unavailable|metric-skeleton/);
+});
+
 test('dashboard snapshots reject an older collection and a previous signed-in session', () => {
     const storage = new Map([['userEmail', 'first@example.test'], ['loginTime', '100']]);
     const api = vm.runInNewContext(section(client, 'function microsoftDashboardSession()', 'function hasRealProjectMetrics(') +

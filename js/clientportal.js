@@ -1100,7 +1100,9 @@ function getSummaryCardStatusMeta(project) {
 
 function toMetricValue(value, fallback = 0) {
     const raw = String(value ?? '').replace(':', '').trim();
-    if (raw === 'Unavailable') return 'Temporarily unavailable';
+    if (raw === 'Unavailable') {
+        return ['Loading…', 'Updating…'].includes(String(fallback)) ? String(fallback) : 'Temporarily unavailable';
+    }
     if (!raw || raw === '...') return String(fallback);
     return raw;
 }
@@ -1681,8 +1683,8 @@ function updateDevicesProjectCard(project, data, render = true) {
     const { metrics = {}, summary = {} } = data;
     const unavailable = 'Temporarily unavailable';
     const total = summary.totalDevices ?? metrics.TotalDevices ?? metrics.totalDevices ?? unavailable;
-    const nonCompliant = summary.nonCompliantDevices ?? metrics.NonCompliant ?? metrics.nonCompliant ?? unavailable;
-    const notEncrypted = summary.notEncryptedDevices ?? metrics.NotEncrypted ?? metrics.notEncrypted ?? unavailable;
+    const nonCompliant = summary.nonCompliantDevices ?? metrics.NonCompliant ?? metrics.nonCompliantDevices ?? metrics.nonCompliant ?? unavailable;
+    const notEncrypted = summary.notEncryptedDevices ?? metrics.NotEncrypted ?? metrics.notEncryptedDevices ?? metrics.notEncrypted ?? unavailable;
     const stale = summary.staleDevices ?? metrics.StaleDevices ?? metrics.staleDevices ?? unavailable;
     project.status = 'active';
     project.cardMetrics = [
@@ -15469,7 +15471,7 @@ function createProjectCard(project) {
     if (metrics.length > 0) {
         const renderMetrics = isSummaryCard ? metrics.slice(0, 4) : metrics;
         metricsHTML = renderMetrics.map(metric => {
-            if (isSummaryCard && statusMeta.status === 'loading') {
+            if (isSummaryCard && statusMeta.status === 'loading' && !project.isDevicesCard) {
                 return `
                     <div class="project-info-item metric-loading">
                         <i class="${metric.icon}"></i>
@@ -15482,7 +15484,10 @@ function createProjectCard(project) {
             }
 
             const value = toMetricValue(metric.value, microsoftCard
-                ? (project.status === 'loading' ? 'Updating…' : 'Temporarily unavailable') : 0);
+                ? (statusMeta.status === 'loading'
+                    ? (project.isDevicesCard ? 'Loading…' : 'Updating…')
+                    : 'Temporarily unavailable')
+                : 0);
             const unavailable = microsoftCard && value === 'Temporarily unavailable';
             return `
                 <div class="project-info-item">
