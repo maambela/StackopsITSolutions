@@ -307,7 +307,7 @@ test('Cloudflare integration retrieves notifications and zone firewall events wi
 test('Cloudflare zone discovery preserves HTTP status and zone count by response type', async () => {
    const range = { since: '2026-11-17T12:00:00Z', until: '2026-11-17T13:00:00Z', explicit: true };
    const cases = [
-       { name: '200 with zones', status: 200, zones: [{ id: 'zone-one', name: 'example.test' }], classification: 'ok', graphQLPosts: 1 },
+       { name: '200 with zones', status: 200, zones: [{ id: 'zone-one', name: 'example.test', status: 'active' }], classification: 'ok', graphQLPosts: 1 },
        { name: '200 empty', status: 200, zones: [], classification: 'empty', graphQLPosts: 0 },
        { name: '401', status: 401, errorCode: 10000, errorMessage: 'Invalid API Token', classification: 'error', graphQLPosts: 0 },
        { name: '403', status: 403, errorCode: 9109, errorMessage: 'Invalid permissions', classification: 'permission_unavailable', graphQLPosts: 0 },
@@ -345,6 +345,7 @@ test('Cloudflare zone discovery preserves HTTP status and zone count by response
        const zoneFirewall = summary.retrieval.find(row => row.endpoint?.startsWith('/graphql/firewallEventsAdaptive/'));
        assert.equal(zones.status, scenario.classification, scenario.name);
        assert.equal(zones.zoneCount, scenario.zones?.length || 0, scenario.name);
+       if (scenario.zones?.length) assert.equal(summary.zones[0].status, scenario.zones[0].status, scenario.name);
        assert.equal(graphQLPosts, scenario.graphQLPosts, scenario.name);
        if (scenario.status === 200) assert.equal(zones.httpStatus, 200, scenario.name);
        else {

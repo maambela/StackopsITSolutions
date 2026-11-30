@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { createReportingRowBudget, readReportingRows } = require('./intelligence/reporting-read-budget');
 
 const DEFAULT_LIMIT = 500;
 const MAX_LIMIT = 5000;
@@ -365,8 +366,8 @@ function createPowerBIReportingService({ pool, getSecret, logger = console, secr
         const definition = DATASET_BY_PATH[path];
         if (!definition) throw new ReportingApiError('Dataset not found', 404);
         const built = buildQuery(definition, query);
-        const [rows] = await pool.query(built.sql, built.params);
-        const data = sanitizeRows(rows);
+        const measure = createReportingRowBudget();
+        const data = await readReportingRows(pool, built.sql, built.params, row => measure(sanitizeRows([row])[0]));
         return {
             success: true,
             dataset: definition.path,

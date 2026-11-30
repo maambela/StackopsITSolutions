@@ -271,7 +271,7 @@ function validateManifest(manifest) {
     }
 }
 
-async function verifyParts(directory, manifest, table) {
+async function verifyParts(directory, manifest, table, onRow, stopAfterPart) {
     let cursor = empty();
     const parts = [];
     const tablePath = path.join(directory, table.name);
@@ -283,8 +283,9 @@ async function verifyParts(directory, manifest, table) {
         if (cursor.finished || name !== partName(cursor.parts)) throw new Error('Archive part is missing or out of sequence: ' + table.name);
         const file = path.join(tablePath, name);
         const before = cursor;
-        cursor = await readPart(file, manifest, table, before);
+        cursor = await readPart(file, manifest, table, before, onRow);
         parts.push({ file, before, after: cursor });
+        if (stopAfterPart?.()) break;
     }
     return { cursor, parts };
 }
@@ -294,11 +295,13 @@ function certificate(manifest, tables) {
     return { archiveId: manifest.archiveId, companyId, manifestSha256: sha256(encode(manifest)), tables: summaries };
 }
 
-async function inspectArchive(directory) {
+async function inspectArchive(directory, onRow) {
     const manifest = await readJson(path.join(directory, 'manifest.json'));
     validateManifest(manifest);
     const tables = new Map();
-    for (const table of manifest.tables) tables.set(table.name, await verifyParts(directory, manifest, table));
+    for (const table of manifest.tables) {
+        tables.set(table.name, await verifyParts(directory, manifest, table, onRow?.(table)));
+    }
     const final = await readJson(path.join(directory, 'complete.json'), true);
     if (final && ([...tables.values()].some(entry => !entry.cursor.finished) ||
         encode(final) !== encode(certificate(manifest, tables)))) {
@@ -428,10 +431,34 @@ async function exportArchive(directory, openSource) {
     return final;
 }
 
-async function verifiedArchive(directory) {
-    const archive = await inspectArchive(directory);
+async function verifiedArchive(directory, onRow) {
+    const archive = await inspectArchive(directory, onRow);
     if (!archive.final) throw new Error('Archive is incomplete. Rerun export to resume.');
     return archive;
+}
+
+async function verifiedArchiveTables(directory, names, expectedFingerprint, onRow, groupComplete) {
+    const manifest = await readJson(path.join(directory, 'manifest.json'));
+    validateManifest(manifest);
+    const final = await readJson(path.join(directory, 'complete.json'));
+    if (sha256(encode(final)) !== expectedFingerprint || final.archiveId !== manifest.archiveId ||
+        final.manifestSha256 !== sha256(encode(manifest)) || final.companyId !== companyId) {
+        throw new Error('Archive manifest or certificate differs from the verified fingerprint.');
+    }
+    for (const name of names) {
+        const table = manifest.tables.find(item => item.name === name);
+        if (!table) throw new Error('Required archive table is missing: ' + name);
+        const complete = groupComplete ? () => groupComplete(table) : undefined;
+        if (complete?.()) continue;
+        const checked = await verifyParts(directory, manifest, table, onRow?.(table), complete);
+        // An early exit is valid only for a targeted group whose exact digest
+        // is checked by the caller against the prior full archive coverage.
+        if (complete?.() && !checked.cursor.finished) continue;
+        if (!checked.cursor.finished || encode(checked.cursor) !== encode(final.tables[name])) {
+            throw new Error('Archive table differs from its verified certificate: ' + name);
+        }
+    }
+    return { manifest, final };
 }
 
 async function forArchivedRows(archive, tableName, onRow) {
@@ -443,6 +470,24 @@ async function forArchivedRows(archive, tableName, onRow) {
         if (encode(checked) !== encode(part.after)) throw new Error('Archive changed during read.');
     }
     return true;
+}
+
+async function archivedRowsByKey(archive, table, keys) {
+    const entry = archive.tables.get(table.name);
+    if (!entry) return new Map();
+    const remaining = new Set(keys);
+    const found = new Map();
+    const offset = table.columns.findIndex(column => column.name === table.key);
+    for (const part of entry.parts) {
+        if (!remaining.size) break;
+        if (part.after.finished || ![...remaining].some(key =>
+            compareKeys(key, part.before.last) > 0 && compareKeys(key, part.after.last) <= 0)) continue;
+        const checked = await readPart(part.file, archive.manifest, table, part.before, row => {
+            if (remaining.delete(row[offset])) found.set(row[offset], row);
+        });
+        if (encode(checked) !== encode(part.after)) throw new Error('Archive changed during row lookup.');
+    }
+    return found;
 }
 
 function report(archive) {
@@ -564,4 +609,4 @@ async function restoreTable(connection, manifest, table, parts) {
     }
 }
 
-module.exports = { exportArchive, verifyArchive, reconcileArchive, restoreArchive, verifiedArchive, forArchivedRows };
+module.exports = { exportArchive, verifyArchive, reconcileArchive, restoreArchive, verifiedArchive, verifiedArchiveTables, forArchivedRows, archivedRowsByKey };

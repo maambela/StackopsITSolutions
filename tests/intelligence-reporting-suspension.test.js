@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const express = require('express');
 const policy = require('../services/intelligence/reporting-policy');
+const releaseSettings = require('../services/intelligence/release-settings');
+const { chunkedSnapshotsEnabled } = require('../services/intelligence/intelligence-payload-chunks');
 const { createStackCTRLIntelligenceService } = require('../services/stackctrl-intelligence');
 const { createStackCTRLIntelligenceScheduler } = require('../services/intelligence/scheduler');
 const { createEnterpriseIntelligenceService } = require('../services/enterprise-intelligence');
@@ -11,21 +13,20 @@ const { createAdminIntelligenceService } = require('../services/admin-intelligen
 const { createAdminIntelligenceRouter } = require('../routes/admin-intelligence');
 const { createStackCTRLIntelligenceRouter } = require('../routes/stackctrl-intelligence');
 
-const setting = 'STACKCTRL_INTELLIGENCE_REPORTING_ENABLED';
 const suspended = { code: 'INTELLIGENCE_REPORTING_SUSPENDED' };
 const source = fs.readFileSync(require.resolve('../server'), 'utf8');
 
-function pause(t) {
-    const prior = process.env[setting];
-    process.env[setting] = 'false';
-    t.after(() => {
-        if (prior === undefined) delete process.env[setting];
-        else process.env[setting] = prior;
-    });
-}
-
 test('reporting entry points exit before database work and forced schedules cannot bypass suspension', async t => {
-    pause(t);
+    for (const key of ['STACKCTRL_INTELLIGENCE_REPORTING_ENABLED', 'STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED']) {
+        const prior = process.env[key];
+        process.env[key] = 'true';
+        t.after(() => {
+            if (prior === undefined) delete process.env[key];
+            else process.env[key] = prior;
+        });
+    }
+    assert.equal(policy.reportingEnabled(), false);
+    assert.equal(chunkedSnapshotsEnabled(), false);
     const pool = { query: t.mock.fn(async () => [[]]), getConnection: t.mock.fn() };
     const azureOpenAI = { createJsonCompletion: t.mock.fn() };
     const service = createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource: t.mock.fn() });
@@ -52,7 +53,6 @@ test('reporting entry points exit before database work and forced schedules cann
 });
 
 test('paused authenticated POSTs reject early and historical GETs still respond', async t => {
-    pause(t);
     const app = express();
     const authenticateToken = (req, _res, next) => { req.user = { role: 'admin' }; next(); };
     const getAccessContextByUser = t.mock.fn(async () => ({ companyId: 1 }));
@@ -80,7 +80,6 @@ test('paused authenticated POSTs reject early and historical GETs still respond'
 });
 
 test('the external daily trigger still runs independent Identity backfill while reporting is paused', async t => {
-    pause(t);
     const backfill = t.mock.fn(async () => 1);
     const report = t.mock.fn();
     let handler;
@@ -104,16 +103,16 @@ test('the external daily trigger still runs independent Identity backfill while 
 });
 
 test('an admitted operation finishes its nested work after suspension and new work is refused', async t => {
-    pause(t);
-    process.env[setting] = 'true';
+    t.mock.method(releaseSettings, 'reportingEnabled', () => true);
     let resume;
     const blocked = new Promise(resolve => { resume = resolve; });
     const operation = policy.runReporting(async () => {
         await blocked;
         return policy.runReporting(() => 'completed');
     });
-    process.env[setting] = 'false';
+    const drained = policy.drainReporting();
     await assert.rejects(policy.runReporting(() => assert.fail('new reporting job started')), suspended);
     resume();
     assert.equal(await operation, 'completed');
+    await drained;
 });

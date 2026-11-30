@@ -510,7 +510,11 @@ function normalizeCloudflarePayload(raw) {
     .map(sanitizeAccessLog)
     .sort((a, b) => getTimeValue(b.timestamp) - getTimeValue(a.timestamp));
   const dlpProfiles = getList(byKey.dlpProfiles?.data).map(sanitizeDlpProfile);
-  const zones = getList(byKey.zones?.data).map(zone => ({ id: zone.id || null, name: zone.name || 'Zone' }));
+  const zones = getList(byKey.zones?.data).map(zone => ({
+    id: zone.id || null,
+    name: zone.name || 'Zone',
+    status: zone.status || null
+  }));
   const auditLogs = genericCloudflareRows(byKey, 'auditLogs');
   const accountLogs = genericCloudflareRows(byKey, 'accountLogs');
   const securityInsights = genericCloudflareRows(byKey, 'securityInsights');

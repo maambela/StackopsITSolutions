@@ -15,3 +15,27 @@
 
 # Node.js dependencies:
 node_modules/
+.env*
+**/.env*
+.claude/
+.codex*
+.vscode/
+app.yaml
+docs/
+scripts/
+tests/
+tmp/
+output/**
+!output/pdf/
+!output/pdf/stackctrl-architecture.pdf
+sql/**
+!sql/stackctrl-enterprise-intelligence.sql
+**/*.log
+**/*.err
+**/*.csv
+**/*.ndjson
+**/*.ndjson.gz
+**/*.zip
+**/studio_results_*.json
+**/*_results.json
+microsoft_signin_handoff.txt

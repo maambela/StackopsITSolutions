@@ -1,43 +1,157 @@
 const { createHash } = require('node:crypto');
+const { StringDecoder } = require('node:string_decoder');
+const { deflateRawSync, inflateRawSync } = require('node:zlib');
+const releaseSettings = require('./release-settings');
 
 const marker = '$stackctrlPayload';
 const chunkBytes = 768 * 1024;
 const inlineBytes = 256 * 1024;
 const textInlineBytes = 32 * 1024;
 const payloadReferenceSql = column => `IF(JSON_CONTAINS_PATH(${column}, 'one', '$."${marker}"'), ${column}, NULL)`;
-const chunkedSnapshotsEnabled = () => process.env.STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED === 'true';
+const documentBytesSql = column => `COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(
+    IF(JSON_VALID(${column}), ${column}, NULL), '$."${marker}".bytes')) AS UNSIGNED), OCTET_LENGTH(${column}), 0)`;
+const chunkedSnapshotsEnabled = () => releaseSettings.chunkedSnapshotsEnabled();
 
-function digest(bytes) {
-    return createHash('sha256').update(bytes).digest('hex');
+function jsonField(holder, key) {
+    const value = holder[key];
+    if (value != null && (typeof value === 'object' || typeof value === 'bigint' || typeof value === 'function')
+        && typeof value.toJSON === 'function') return value.toJSON(key);
+    return value;
+}
+
+// Match the native serializer for the values used in evidence. In particular,
+// keep array holes, toJSON, property order, and unpaired surrogate escaping.
+function* jsonTokens(value, parents = new Set()) {
+    if (typeof value === 'string' && value.length > 64 * 1024) {
+        yield '"';
+        for (let start = 0; start < value.length;) {
+            let end = Math.min(start + 64 * 1024, value.length);
+            const code = value.charCodeAt(end - 1);
+            if (end < value.length && code >= 0xd800 && code <= 0xdbff) end--;
+            yield JSON.stringify(value.slice(start, end)).slice(1, -1);
+            start = end;
+        }
+        yield '"';
+    } else if (value === null || typeof value !== 'object' ||
+        value instanceof Number || value instanceof String || value instanceof Boolean ||
+        Object.getPrototypeOf(value) === BigInt.prototype || JSON.isRawJSON?.(value)) {
+        yield JSON.stringify(value);
+    } else {
+        if (parents.has(value)) throw new TypeError('Converting circular structure to JSON');
+        parents.add(value);
+        const array = Array.isArray(value);
+        yield array ? '[' : '{';
+        if (array) {
+            const length = value.length;
+            for (let index = 0; index < length; index++) {
+                if (index) yield ',';
+                const field = jsonField(value, String(index));
+                yield* jsonTokens(isOmitted(field) ? null : field, parents);
+            }
+        } else {
+            let first = true;
+            for (const key of Object.keys(value)) {
+                const field = jsonField(value, key);
+                if (isOmitted(field)) continue;
+                yield (first ? '' : ',') + JSON.stringify(key) + ':';
+                first = false;
+                yield* jsonTokens(field, parents);
+            }
+        }
+        yield array ? ']' : '}';
+        parents.delete(value);
+    }
+}
+
+function isOmitted(value) {
+    const type = typeof value;
+    return type === 'undefined' || type === 'function' || type === 'symbol';
+}
+
+function* utf8Chunks(tokens) {
+    let chunk = Buffer.allocUnsafe(16 * 1024);
+    let filled = 0;
+    for (const token of tokens) {
+        const encoded = Buffer.from(token, 'utf8');
+        for (let offset = 0; offset < encoded.length;) {
+            if (chunk.length < chunkBytes && filled + encoded.length - offset > chunk.length) {
+                const larger = Buffer.allocUnsafe(Math.min(chunkBytes, Math.max(chunk.length * 2, filled + encoded.length - offset)));
+                chunk.copy(larger, 0, 0, filled);
+                chunk = larger;
+            }
+            const count = encoded.copy(chunk, filled, offset);
+            offset += count;
+            filled += count;
+            if (filled === chunkBytes) {
+                yield chunk;
+                filled = 0;
+            }
+        }
+    }
+    if (filled) yield chunk.subarray(0, filled);
+}
+
+function packChunk(bytes) {
+    const compressed = deflateRawSync(bytes, { level: 1 });
+    return 1 + 4 * Math.ceil(compressed.length / 3) < 4 * Math.ceil(bytes.length / 3)
+        ? { bytes: compressed, prefix: '~' } : { bytes: Buffer.from(bytes), prefix: '' };
+}
+
+function serializedJsonBytes(value, limit = Infinity) {
+    let size = 0;
+    for (const token of jsonTokens(jsonField({ '': value }, ''))) {
+        size += Buffer.byteLength(token);
+        if (size > limit) break;
+    }
+    return size;
+}
+
+function* serializeJsonChunks(value) {
+    yield* utf8Chunks(jsonTokens(jsonField({ '': value }, '')));
 }
 
 function createIntelligencePayloadWriter(diagnostics, companyId, ownerType) {
     const pending = new Map();
-    function reference(value, encoded = JSON.stringify(value)) {
-        const bytes = Buffer.from(encoded, 'utf8');
-        const hash = digest(bytes);
-        if (!pending.has(hash)) pending.set(hash, bytes);
-        return { [marker]: { hash, bytes: bytes.length } };
+    function serialize(value, allowInline) {
+        const root = jsonField({ '': value }, '');
+        if (isOmitted(root)) return { inline: undefined };
+        const chunks = [];
+        let bytes = 0;
+        const checksum = createHash('sha256');
+        for (const chunk of utf8Chunks(jsonTokens(root))) {
+            if (allowInline && bytes === 0 && chunk.length <= inlineBytes && !Object.hasOwn(root ?? {}, marker)) {
+                return { inline: chunk.toString('utf8') };
+            }
+            bytes += chunk.length;
+            checksum.update(chunk);
+            chunks.push(packChunk(chunk));
+        }
+        const hash = checksum.digest('hex');
+        if (!pending.has(hash)) pending.set(hash, chunks);
+        return { document: { [marker]: { hash, bytes } } };
+    }
+    function reference(value) {
+        const { document } = serialize(value, false);
+        if (!document) throw new TypeError('Intelligence payload has no JSON representation');
+        return document;
     }
     function json(value) {
-        if (value === undefined) return undefined;
-        const encoded = JSON.stringify(value);
-        return Buffer.byteLength(encoded) <= inlineBytes && !Object.hasOwn(value ?? {}, marker)
-            ? encoded : JSON.stringify(reference(value, encoded));
+        const { document, inline } = serialize(value, true);
+        return document ? JSON.stringify(document) : inline;
     }
     function text(value) {
         if (value == null) return value;
         return Buffer.byteLength(value) <= textInlineBytes && !value.startsWith('{"' + marker + '"')
             ? value : JSON.stringify(reference(value));
     }
-    async function persist(ownerId) {
-        for (const [hash, bytes] of pending) {
-            for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
+    async function persist(ownerId, existingHashes = new Set()) {
+        for (const [hash, chunks] of pending) {
+            let ordinal = 0;
+            for (const { bytes, prefix } of existingHashes.has(hash) ? [] : chunks) {
                 await diagnostics.query('intelligence_payload_chunk_insert',
                     `INSERT INTO StackCTRLIntelligencePayloadChunks (CompanyID, OwnerType, OwnerID, DocumentHash, Ordinal, Payload)
                      VALUES (?, ?, ?, ?, ?, ?)`,
-                    [companyId, ownerType, ownerId, hash, offset / chunkBytes,
-                        bytes.subarray(offset, offset + chunkBytes).toString('base64')],
+                    [companyId, ownerType, ownerId, hash, ordinal++, prefix + bytes.toString('base64')],
                     { quiet: true, columns: { Payload: 5 } });
             }
             pending.delete(hash);
@@ -52,20 +166,29 @@ function invalidPayload() {
     });
 }
 
-async function loadIntelligencePayload(database, scope, stored) {
+
+function storedPayloadReference(stored) {
     let value = stored;
     if (typeof stored === 'string' && stored.startsWith('{"' + marker + '"')) {
         try { value = JSON.parse(stored); } catch { throw invalidPayload(); }
     }
-    if (!value || typeof value !== 'object' || !Object.hasOwn(value, marker)) return stored;
+    if (!value || typeof value !== 'object' || !Object.hasOwn(value, marker)) return null;
     const ref = value[marker];
     if (Object.keys(value).length !== 1 || !ref || !/^[a-f0-9]{64}$/.test(ref.hash) ||
-        !Number.isSafeInteger(ref.bytes) || ref.bytes < 1 ||
-        !['snapshot', 'schedule'].includes(scope.ownerType) ||
+        !Number.isSafeInteger(ref.bytes) || ref.bytes < 1) throw invalidPayload();
+    return ref;
+}
+
+async function loadIntelligencePayload(database, scope, stored) {
+    const ref = storedPayloadReference(stored);
+    if (!ref) return stored;
+    if (
+        !['snapshot', 'schedule', 'report'].includes(scope.ownerType) ||
         !/^[1-9]\d*$/.test(String(scope.companyId)) || !/^[1-9]\d*$/.test(String(scope.ownerId))) {
         throw invalidPayload();
     }
     const pieces = [];
+    const decoder = new StringDecoder('utf8');
     const hash = createHash('sha256');
     for (let offset = 0; offset < ref.bytes; offset += chunkBytes) {
         const [[row]] = await database.query(
@@ -74,17 +197,28 @@ async function loadIntelligencePayload(database, scope, stored) {
             [scope.companyId, scope.ownerType, scope.ownerId, ref.hash, offset / chunkBytes]
         );
         const expected = Math.min(chunkBytes, ref.bytes - offset);
-        if (typeof row?.Payload !== 'string' || row.Payload.length !== 4 * Math.ceil(expected / 3)) throw invalidPayload();
-        const bytes = Buffer.from(row.Payload, 'base64');
+        const stored = row?.Payload;
+        if (typeof stored !== 'string' || stored.length > 4 * Math.ceil(expected / 3)) throw invalidPayload();
+        const compressed = stored.startsWith('~');
+        if (!compressed && stored.length !== 4 * Math.ceil(expected / 3)) throw invalidPayload();
+        let bytes;
+        try {
+            const decoded = Buffer.from(compressed ? stored.slice(1) : stored, 'base64');
+            bytes = compressed ? inflateRawSync(decoded, { maxOutputLength: expected, chunkSize: Math.max(64, expected + 1) }) : decoded;
+        } catch { throw invalidPayload(); }
         if (bytes.length !== expected) throw invalidPayload();
-        pieces.push(bytes);
+        pieces.push(decoder.write(bytes));
         hash.update(bytes);
     }
     if (hash.digest('hex') !== ref.hash) throw invalidPayload();
-    try { return JSON.parse(Buffer.concat(pieces, ref.bytes).toString('utf8')); }
+    pieces.push(decoder.end());
+    const document = pieces.join('');
+    pieces.length = 0;
+    try { return JSON.parse(document); }
     catch { throw invalidPayload(); }
 }
 
 module.exports = {
-    chunkedSnapshotsEnabled, createIntelligencePayloadWriter, loadIntelligencePayload, payloadReferenceSql
+    chunkedSnapshotsEnabled, createIntelligencePayloadWriter, documentBytesSql, loadIntelligencePayload, payloadReferenceSql,
+    serializeJsonChunks, serializedJsonBytes, storedPayloadReference
 };

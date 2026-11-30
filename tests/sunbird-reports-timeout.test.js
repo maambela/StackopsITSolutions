@@ -52,7 +52,7 @@ test('enterprise intelligence schema migration is MySQL compatible', () => {
     assert.match(server, /error\.code === 'ER_DUP_FIELDNAME'/);
     assert.match(server, /Optional legacy invoice migrations must not prevent startup/);
 });
-test('enterprise daily automation includes active report tenants and supports a protected Cloud Scheduler trigger', () => {
+test('enterprise daily automation protects the trigger and acknowledges deferred work with HTTP 202', async () => {
     const enterpriseSource = fs.readFileSync('services/enterprise-intelligence.js', 'utf8');
     assert.match(enterpriseSource, /loadScheduledEnterpriseCompanyIds/);
     assert.match(enterpriseSource, /SELECT CompanyID FROM SunbirdReportSettings/);
@@ -63,6 +63,44 @@ test('enterprise daily automation includes active report tenants and supports a 
     assert.match(serverSource, /enterprise_daily_trigger/);
     assert.match(serverSource, /finalizeSunbirdDailyAutomation/);
     assert.match(serverSource, /x-cloudscheduler-scheduletime/);
-    assert.match(serverSource, /responseStatus = result\?\.status === 'failed' \? 500 : 200/);
     assert.match(serverSource, /ENTERPRISE_AI_AUTOMATION_ENABLED \|\| 'false'/);
+
+    const start = serverSource.indexOf("app.post(['/api/internal/automation/enterprise-hourly'");
+    const end = serverSource.indexOf('const adminIntelligenceService', start);
+    assert.ok(start >= 0 && end > start);
+    let handler;
+    let result;
+    const scheduledTime = new Date('2026-11-30T06:00:00Z');
+    const trigger = test.mock.fn(async () => result);
+    const backfill = test.mock.fn(async () => 1);
+    vm.runInNewContext(serverSource.slice(start, end), {
+        app: { post(_paths, callback) { handler = callback; } },
+        process: { env: { STACKCTRL_AUTOMATION_TRIGGER_SECRET: 'fixture' } },
+        hasValidEnterpriseAutomationTrigger: req => req.authorized,
+        parseCloudSchedulerScheduleTime: value => {
+            assert.equal(value, scheduledTime.toISOString());
+            return scheduledTime;
+        },
+        beginSunbirdOperation: () => ({ step() {}, finish() {} }),
+        enterpriseIntelligenceService: { runDailyAutomationTick: trigger },
+        runScheduledIdentityBackfill: backfill
+    });
+    const invoke = async authorized => {
+        const response = { status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
+        await handler({ authorized, path: '/api/internal/automation/enterprise-daily', get: () => scheduledTime.toISOString() }, response);
+        return response;
+    };
+    assert.equal((await invoke(false)).code, 403);
+    assert.equal(trigger.mock.callCount(), 0);
+    assert.equal(backfill.mock.callCount(), 0);
+    for (const [status, code] of [['deferred', 202], ['completed', 200], ['failed', 500]]) {
+        result = { status, companies: [] };
+        const response = await invoke(true);
+        assert.equal(response.code, code);
+        assert.equal(response.body.status, status);
+        assert.equal(response.body.success, code < 400);
+    }
+    assert.equal(backfill.mock.callCount(), 3);
+    assert.equal(trigger.mock.calls[0].arguments[0].force, true);
+    assert.equal(trigger.mock.calls[0].arguments[0].now, scheduledTime);
 });

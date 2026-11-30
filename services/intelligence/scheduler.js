@@ -2,10 +2,11 @@ const crypto = require('crypto');
 const { DateTime } = require('luxon');
 const { buildHistoricalIntelligence } = require('./historical-engine');
 const { reportingTask } = require('./reporting-policy');
-const { loadTenantSnapshot, tenantPayloadScope, canonicalEvidenceSql } = require('./tenant-snapshot-storage');
-const { chunkedSnapshotsEnabled, createIntelligencePayloadWriter, loadIntelligencePayload, payloadReferenceSql } =
+const { loadTenantSnapshot, tenantPayloadScope, canonicalEvidenceSql, logicalContextBytesSql } = require('./tenant-snapshot-storage');
+const { chunkedSnapshotsEnabled, createIntelligencePayloadWriter, documentBytesSql, loadIntelligencePayload, payloadReferenceSql, storedPayloadReference } =
     require('./intelligence-payload-chunks');
 const { connectionUnusable } = require('./sql-payload-diagnostics');
+const { createReportingRowBudget, readReportingRows, reportingSizeError } = require('./reporting-read-budget');
 const { createSqlPayloadDiagnostics, onSqlPayloadConnection, sourceEvidenceCounts, sqlPayloadErrorMessage, withSnapshotSqlRequest } =
     require('./sql-payload-diagnostics');
 
@@ -14,6 +15,68 @@ const historicalSnapshotColumns = [
     'DataCompletenessScore', 'MetricsJson', 'ContextJson'
 ];
 const aliasedHistoricalProjection = `${historicalSnapshotColumns.map(column => `snapshot.${column}`).join(', ')}, ${canonicalEvidenceSql}`;
+const schedulePayloadColumns = ['CollectionSummaryJson', 'HistoricalContextJson', 'ErrorMessage'];
+const frozenContextKey = '$stackctrlFrozenScheduleContext';
+const scheduleCommitUnknown = 'INTELLIGENCE_SCHEDULE_COMMIT_OUTCOME_UNKNOWN';
+const scheduleUpdate = `UPDATE StackCTRLIntelligenceScheduleRuns
+    SET Status = ?, SnapshotID = COALESCE(?, SnapshotID), IntelligenceRunID = COALESCE(?, IntelligenceRunID),
+        CollectionSummaryJson = COALESCE(?, CollectionSummaryJson),
+        HistoricalContextJson = COALESCE(?, HistoricalContextJson), ErrorMessage = ?, CompletedAt = NOW()
+    WHERE ID = ?`;
+
+function scheduleUpdateValues(runId, details, json, text) {
+    return [details.status || 'completed', details.snapshotId || null, details.intelligenceRunId || null,
+        details.collectionSummary ? json(details.collectionSummary) : null,
+        details.historicalContext ? json(details.historicalContext) : null,
+        text(details.errorMessage || null), runId];
+}
+
+async function writeChunkedScheduleRun(connection, diagnostics, companyId, runId, details) {
+    const writer = createIntelligencePayloadWriter(diagnostics, companyId, 'schedule');
+    const values = scheduleUpdateValues(runId, details, writer.json, writer.text);
+    await connection.beginTransaction();
+    let committing = false;
+    try {
+        const [[current]] = await connection.query(`SELECT ${payloadReferenceSql('CollectionSummaryJson')} AS CollectionSummaryJson,
+            ${payloadReferenceSql('HistoricalContextJson')} AS HistoricalContextJson,
+            IF(ErrorMessage LIKE '{"$stackctrlPayload"%', ErrorMessage, NULL) AS ErrorMessage, SnapshotID,
+            JSON_CONTAINS_PATH(CollectionSummaryJson,'one','$."context"."${frozenContextKey}"') AS hasFrozenContext
+            FROM StackCTRLIntelligenceScheduleRuns WHERE ID=? AND CompanyID=? AND RunType<>'graph_collection_claim' FOR UPDATE`,
+        [runId, companyId]);
+        if (!current) throw new Error('Schedule run is unavailable in this company.');
+        const existing = schedulePayloadColumns.map(column => storedPayloadReference(current[column])?.hash);
+        const snapshotId = values[1] ?? current.SnapshotID;
+        const suppliedContext = details.collectionSummary?.context;
+        if (suppliedContext && Object.hasOwn(suppliedContext, frozenContextKey) &&
+            suppliedContext[frozenContextKey] !== String(snapshotId)) {
+            throw new Error('Frozen schedule context must refer to its published snapshot.');
+        }
+        if (values[3] == null && values[1] != null && String(snapshotId) !== String(current.SnapshotID) &&
+            (Number(current.hasFrozenContext) || existing[0])) {
+            throw new Error('Replacing the linked snapshot requires a replacement collection summary.');
+        }
+        const live = new Set([values[3] == null ? existing[0] : storedPayloadReference(values[3])?.hash,
+            values[4] == null ? existing[1] : storedPayloadReference(values[4])?.hash,
+            storedPayloadReference(values[5])?.hash].filter(Boolean));
+        await writer.persist(runId, new Set(existing.filter(Boolean)));
+        await diagnostics.query('intelligence_schedule_update', scheduleUpdate + ' AND CompanyID = ?',
+            [...values, companyId], { columns: { CollectionSummaryJson: 3, HistoricalContextJson: 4, ErrorMessage: 5 } });
+        const obsolete = [...new Set(existing.filter(hash => hash && !live.has(hash)))];
+        if (obsolete.length) await connection.query(`DELETE FROM StackCTRLIntelligencePayloadChunks
+            WHERE CompanyID=? AND OwnerType='schedule' AND OwnerID=? AND DocumentHash IN (?)`, [companyId, runId, obsolete]);
+        committing = true;
+        await connection.commit();
+    } catch (error) {
+        if (committing) {
+            connection.destroy();
+            throw Object.assign(new Error('The schedule payload commit could not be confirmed.'), { code: scheduleCommitUnknown, cause: error });
+        }
+        if (!connectionUnusable(connection, error)) {
+            try { await connection.rollback(); } catch { connection.destroy(); }
+        }
+        throw error;
+    }
+}
 
 const TIME_ZONE = 'Africa/Johannesburg';
 const BUSINESS_START_MINUTE = 8 * 60;
@@ -250,48 +313,18 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
 
     async function completeScheduleRun(runId, details, companyId) {
         if (!runId) return;
-        const sql = `UPDATE StackCTRLIntelligenceScheduleRuns
-             SET Status = ?, SnapshotID = COALESCE(?, SnapshotID),
-                 IntelligenceRunID = COALESCE(?, IntelligenceRunID),
-                 CollectionSummaryJson = COALESCE(?, CollectionSummaryJson),
-                 HistoricalContextJson = COALESCE(?, HistoricalContextJson),
-                 ErrorMessage = ?, CompletedAt = NOW()
-             WHERE ID = ?`;
-        const values = [
-                details.status || 'completed',
-                details.snapshotId || null,
-                details.intelligenceRunId || null,
-                details.collectionSummary ? JSON.stringify(details.collectionSummary) : null,
-                details.historicalContext ? JSON.stringify(details.historicalContext) : null,
-                details.errorMessage || null,
-                runId
-        ];
-        if (!details.collectionSummary && !details.historicalContext) {
-            await pool.query(sql, values);
+        const chunked = chunkedSnapshotsEnabled();
+        const evidenceCounts = details.evidenceCounts ?? sourceEvidenceCounts(details.collectionSummary?.context?.sources);
+        const values = () => scheduleUpdateValues(runId, details, JSON.stringify, value => value);
+        if (!chunked && !details.collectionSummary && !details.historicalContext) {
+            await pool.query(scheduleUpdate, values());
             return;
         }
         await onSqlPayloadConnection(pool, async connection => {
-            const diagnostics = createSqlPayloadDiagnostics(connection, {
-                companyId, logger, evidenceCounts: sourceEvidenceCounts(details.collectionSummary?.context?.sources)
-            });
-            const options = { columns: { CollectionSummaryJson: 3, HistoricalContextJson: 4, ErrorMessage: 5 } };
-            if (!chunkedSnapshotsEnabled()) return diagnostics.query('intelligence_schedule_update', sql, values, options);
-            const writer = createIntelligencePayloadWriter(diagnostics, companyId, 'schedule');
-            if (details.collectionSummary) values[3] = writer.json(details.collectionSummary);
-            if (details.historicalContext) values[4] = writer.json(details.historicalContext);
-            values[5] = writer.text(values[5]);
-            await connection.beginTransaction();
-            try {
-                await writer.persist(runId);
-                const [result] = await diagnostics.query('intelligence_schedule_update', sql + ' AND CompanyID = ?', [...values, companyId], options);
-                if (result.affectedRows !== 1) throw new Error('Could not publish the schedule payload.');
-                await connection.commit();
-            } catch (error) {
-                if (!connectionUnusable(connection, error)) {
-                    try { await connection.rollback(); } catch { connection.destroy(); }
-                }
-                throw error;
-            }
+            const diagnostics = createSqlPayloadDiagnostics(connection, { companyId, logger, evidenceCounts });
+            if (chunked) return writeChunkedScheduleRun(connection, diagnostics, companyId, runId, details);
+            return diagnostics.query('intelligence_schedule_update', scheduleUpdate, values(),
+                { columns: { CollectionSummaryJson: 3, HistoricalContextJson: 4, ErrorMessage: 5 } });
         });
     }
 
@@ -640,13 +673,18 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
                 return value;
             });
             if (options.schedule?.ID) {
-                await pool.query('UPDATE StackCTRLIntelligenceSchedules SET LastRunAt = NOW() WHERE ID = ?', [options.schedule.ID]);
+                try {
+                    await pool.query('UPDATE StackCTRLIntelligenceSchedules SET LastRunAt = NOW() WHERE ID = ?', [options.schedule.ID]);
+                } catch (error) {
+                    logger.warn?.('[StackCTRL Intelligence Scheduler] Could not update the last-run timestamp:', sqlPayloadErrorMessage(error));
+                }
             }
             return { status: 'completed', runId, ...result.value };
         } catch (error) {
             const message = sqlPayloadErrorMessage(error);
-            await completeScheduleRun(runId, { status: 'failed', errorMessage: message });
             logger.error(`[StackCTRL Intelligence Scheduler] ${options.scheduleKey} failed:`, message);
+            if (error?.code === scheduleCommitUnknown) return { status: 'unknown', runId, code: scheduleCommitUnknown, message };
+            await completeScheduleRun(runId, { status: 'failed', errorMessage: message }, options.companyId);
             return { status: 'failed', runId, message };
         }
     }
@@ -865,11 +903,14 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
                 audit: {
                     snapshotId: snapshot.snapshotId,
                     intelligenceRunId: analysis?.runId || analysis?.intelligenceRunId || null,
+                    evidenceCounts: sourceEvidenceCounts(collection._context?.sources),
                     collectionSummary: {
                         collectedAt: collection.collectedAt,
                         dataCompleteness: collection.dataCompleteness,
                         sourceStatuses: collection.sourceStatuses,
-                        context: collection._context
+                        context: chunkedSnapshotsEnabled() && collection._built && snapshot.snapshotId &&
+                            typeof intelligenceService.createSnapshotFromBuiltContext === 'function'
+                            ? { [frozenContextKey]: String(snapshot.snapshotId) } : collection._context
                     },
                     historicalContext: historicalAuditContext(analysis?.historicalContext)
                 },
@@ -883,33 +924,116 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
         });
     }
 
-    async function getSchedulerStatus(companyId = null, { includePayloads = true } = {}) {
+    async function getSchedulerStatus(companyId = null, { includePayloads = true, runId, payloadBudget } = {}) {
         const params = [];
         const where = companyId ? 'WHERE CompanyID = ?' : '';
         if (companyId) params.push(companyId);
+        const runFilter = runId == null ? '' : ' AND ID = ?';
+        const runParams = runId == null ? params : [...params, runId];
         const columns = includePayloads ? 'scheduleRun.*' : `scheduleRun.ID, scheduleRun.CompanyID,
             scheduleRun.ScheduleID, scheduleRun.ScheduleKey, scheduleRun.RunType, scheduleRun.TriggerType,
-            scheduleRun.Status, scheduleRun.SnapshotID, scheduleRun.IntelligenceRunID, scheduleRun.ErrorMessage,
+            scheduleRun.Status, scheduleRun.SnapshotID, scheduleRun.IntelligenceRunID,
+            CASE WHEN OCTET_LENGTH(scheduleRun.ErrorMessage) <= 4096 AND scheduleRun.ErrorMessage NOT LIKE '{"$stackctrlPayload"%'
+                THEN scheduleRun.ErrorMessage ELSE NULL END AS ErrorMessage,
             scheduleRun.StartedAt, scheduleRun.CompletedAt, scheduleRun.CreatedAt`;
         // Rank lightweight keys before fetching the JSON payloads of the selected runs.
-        const listRuns = async (filter, limit) => {
-            const [rows] = await pool.query(`SELECT ${columns}
+        const listSql = (projection, filter, limit) => `SELECT ${projection}
              FROM (
                  SELECT ID, StartedAt FROM StackCTRLIntelligenceScheduleRuns
-                 ${where || 'WHERE 1=1'} AND ${filter} ORDER BY StartedAt DESC, ID DESC LIMIT ${limit}
+                 ${where || 'WHERE 1=1'} AND ${filter}${runFilter} ORDER BY StartedAt DESC, ID DESC LIMIT ${limit}
              ) selected
-             JOIN StackCTRLIntelligenceScheduleRuns scheduleRun ON scheduleRun.ID = selected.ID`, params);
-            for (const row of rows) {
-                const scope = { companyId: row.CompanyID, ownerId: row.ID, ownerType: 'schedule' };
-                for (const column of ['CollectionSummaryJson', 'HistoricalContextJson', 'ErrorMessage']) {
-                    if (Object.hasOwn(row, column)) row[column] = await loadIntelligencePayload(pool, scope, row[column]);
-                }
-            }
+             JOIN StackCTRLIntelligenceScheduleRuns scheduleRun ON scheduleRun.ID = selected.ID`;
+        const recentFilter = "RunType <> 'graph_collection_claim'";
+        const failedFilter = "Status = 'failed' AND " + recentFilter;
+        const listRuns = async (database, filter, limit) => {
+            const [rows] = await database.query(listSql(columns, filter, limit), runParams);
             return rows.sort((left, right) => new Date(right.StartedAt) - new Date(left.StartedAt) || right.ID - left.ID);
         };
-        const [recentRuns, failedRuns, snapshotRows, analysisRows] = await Promise.all([
-            listRuns("RunType <> 'graph_collection_claim'", 100),
-            listRuns("Status = 'failed'", 50),
+        let hydrationBytes = 0;
+        const measuredSnapshots = new Set();
+        const charged = new Map();
+        const consume = bytes => {
+            hydrationBytes += Number(bytes);
+            if (!Number.isSafeInteger(hydrationBytes) || hydrationBytes > payloadBudget) {
+                throw Object.assign(new Error('Scheduler history exceeds the response budget. Use metadata or select a single runId.'),
+                    { statusCode: 413, code: 'INTELLIGENCE_HISTORY_TOO_LARGE' });
+            }
+        };
+        async function measureFrozenSnapshot(database, row, id) {
+            const [[snapshot]] = await database.query(`SELECT COALESCE(${logicalContextBytesSql}, 0)
+                + ${documentBytesSql('MetricsJson')} + ${documentBytesSql('EvidenceJson')} AS bytes
+                FROM StackCTRLTenantEvidenceSnapshots WHERE ID=? AND CompanyID=?`, [id, row.CompanyID]);
+            consume(Number(snapshot?.bytes ?? 0) * charged.get(row.ID));
+            measuredSnapshots.add(row.ID);
+        }
+        async function checkHydrationBudget(database) {
+            if (payloadBudget == null) return;
+            const sizes = [...schedulePayloadColumns, 'RequestedOutputTypes'].map(column => documentBytesSql('scheduleRun.' + column)).join(' + ');
+            const sizeProjection = `${sizes} AS bytes, scheduleRun.ID, scheduleRun.CompanyID, scheduleRun.SnapshotID,
+                JSON_UNQUOTE(JSON_EXTRACT(scheduleRun.CollectionSummaryJson, '$."context"."${frozenContextKey}"')) AS FrozenID`;
+            const frozen = new Map();
+            for (const [filter, limit] of [[recentFilter, 100], [failedFilter, 50]]) {
+                const [rows] = await database.query(listSql(sizeProjection, filter, limit), runParams);
+                for (const row of rows) {
+                    consume(Number(row.bytes) + 2048);
+                    charged.set(row.ID, (charged.get(row.ID) || 0) + 1);
+                    if (row.FrozenID && String(row.SnapshotID) === row.FrozenID) frozen.set(row.ID, row);
+                }
+            }
+            for (const row of frozen.values()) await measureFrozenSnapshot(database, row, row.FrozenID);
+        }
+        const hydrateRuns = async (database, runs) => {
+            const hydrated = new Map();
+            for (const row of runs.flat()) {
+                if (hydrated.has(row.ID)) continue;
+                const scope = { companyId: row.CompanyID, ownerId: row.ID, ownerType: 'schedule' };
+                const documents = new Map();
+                for (const column of schedulePayloadColumns) {
+                    const pointer = storedPayloadReference(row[column]);
+                    if (!pointer) continue;
+                    const key = `${pointer.hash}:${pointer.bytes}`;
+                    if (!documents.has(key)) documents.set(key, await loadIntelligencePayload(database, scope, row[column]));
+                    row[column] = documents.get(key);
+                }
+                const frozen = row.CollectionSummaryJson?.context;
+                if (frozen && Object.hasOwn(frozen, frozenContextKey)) {
+                    const id = frozen[frozenContextKey];
+                    if (Object.keys(frozen).length !== 1 || !/^[1-9]\d*$/.test(id) || id !== String(row.SnapshotID)) {
+                        throw Object.assign(new Error('Frozen schedule context reference is invalid.'), { code: 'INTELLIGENCE_PAYLOAD_INVALID' });
+                    }
+                    if (payloadBudget != null && !measuredSnapshots.has(row.ID)) await measureFrozenSnapshot(database, row, id);
+                    const [[snapshot]] = await database.query(`SELECT ${historicalSnapshotColumns.join(', ')}, ${canonicalEvidenceSql}
+                        FROM StackCTRLTenantEvidenceSnapshots WHERE ID=? AND CompanyID=?`, [id, scope.companyId]);
+                    if (!snapshot) throw Object.assign(new Error('Frozen schedule snapshot is unavailable.'), { code: 'INTELLIGENCE_PAYLOAD_INVALID' });
+                    const stored = await loadTenantSnapshot(database, snapshot, { companyId: scope.companyId, logger });
+                    row.CollectionSummaryJson = { ...row.CollectionSummaryJson, context: parseJson(stored.ContextJson, {}) };
+                }
+                hydrated.set(row.ID, row);
+            }
+            return runs.map(rows => rows.map(row => hydrated.get(row.ID)));
+        };
+        const runLists = async database => [
+            await listRuns(database, recentFilter, 100),
+            await listRuns(database, failedFilter, 50)
+        ];
+        const loadRuns = () => includePayloads ? onSqlPayloadConnection(pool, async database => {
+            // Keep the selected headers and their mutable schedule chunks in one consistent view.
+            await database.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            await database.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+            try {
+                await checkHydrationBudget(database);
+                const runs = await hydrateRuns(database, await runLists(database));
+                await database.commit();
+                return runs;
+            } catch (error) {
+                if (!connectionUnusable(database, error)) {
+                    try { await database.rollback(); } catch { database.destroy(); }
+                }
+                throw error;
+            }
+        }) : runLists(pool);
+        const [[recentRuns, failedRuns], snapshotRows, analysisRows] = await Promise.all([
+            loadRuns(),
             pool.query(`SELECT CompanyID, MAX(CreatedAt) AS LastSnapshotAt FROM StackCTRLTenantEvidenceSnapshots ${where} GROUP BY CompanyID`, params),
             pool.query(`SELECT CompanyID, MAX(CreatedAt) AS LastAnalysisAt FROM StackCTRLTenantAIOutputs ${where} GROUP BY CompanyID`, params)
         ]);
@@ -921,9 +1045,12 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
         };
     }
 
-    async function getHistory(companyId, limit = 100) {
-        const safeLimit = Math.max(1, Math.min(250, Number(limit) || 100));
-        const snapshots = await pool.query(
+    async function getHistory(companyId, limit = 100, { payloadBudget } = {}) {
+        const safeLimit = Math.trunc(Math.max(1, Math.min(250, Number(limit) || 100)));
+        const measure = createReportingRowBudget(payloadBudget);
+        const readRows = async (sql, params) => payloadBudget == null
+            ? (await pool.query(sql, params))[0] : readReportingRows(pool, sql, params, measure);
+        const snapshots = await readRows(
                 `SELECT ID, CompanyID, TenantKey, PeriodStart, PeriodEnd, SnapshotType,
                         DataCompletenessScore, CreatedAt,
                         JSON_EXTRACT(MetricsJson, '$.stackctrl_risk') AS StackCTRLRiskJson,
@@ -935,7 +1062,7 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
             );
         let comparisons;
         try {
-            comparisons = await pool.query(
+            comparisons = await readRows(
                 `SELECT CurrentSnapshotID, ComparisonKey, TargetAt, BaselineSnapshotID,
                         BaselineCreatedAt, DifferenceMinutes, AvailabilityStatus,
                         MetricChangesJson, WarningsJson, CreatedAt
@@ -945,9 +1072,9 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
             );
         } catch (error) {
             if (error?.code !== 'ER_NO_SUCH_TABLE') throw error;
-            comparisons = [[], []];
+            comparisons = [];
         }
-        const comparisonBySnapshot = comparisons[0].reduce((map, comparison) => {
+        const comparisonBySnapshot = comparisons.reduce((map, comparison) => {
             if (!map[comparison.CurrentSnapshotID]) map[comparison.CurrentSnapshotID] = {};
             map[comparison.CurrentSnapshotID][comparison.ComparisonKey] = {
                 ...comparison,
@@ -957,18 +1084,22 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
             return map;
         }, {});
         const history = [];
-        for (const { MetricsReference, ...snapshot } of snapshots[0]) {
+        for (const { MetricsReference, ...snapshot } of snapshots) {
             if (MetricsReference) {
+                if (payloadBudget != null && storedPayloadReference(MetricsReference)?.bytes > payloadBudget) {
+                    throw reportingSizeError('The selected snapshot metrics exceed the history read budget.');
+                }
                 const metrics = await readMetrics(companyId, { ...snapshot, MetricsJson: MetricsReference });
                 snapshot.StackCTRLRiskJson = metrics.stackctrl_risk ?? null;
                 snapshot.ExecutiveKPIsJson = metrics.executive_kpis ?? null;
             }
-            history.push({
+            const item = {
                 ...snapshot,
                 risk: parseJson(snapshot.StackCTRLRiskJson, {}),
                 executiveKPIs: parseJson(snapshot.ExecutiveKPIsJson, {}),
                 historicalComparisons: comparisonBySnapshot[snapshot.ID] || {}
-            });
+            };
+            history.push(payloadBudget == null ? item : measure(item));
         }
         return {
             companyId: Number(companyId),
@@ -995,5 +1126,6 @@ function createStackCTRLIntelligenceScheduler({ pool, intelligenceService, logge
 module.exports = {
     DEFAULT_OUTPUT_TYPES,
     TIME_ZONE,
-    createStackCTRLIntelligenceScheduler
+    createStackCTRLIntelligenceScheduler,
+    writeChunkedScheduleRun
 };

@@ -76,6 +76,31 @@ test('Power BI enterprise endpoints keep intelligent, raw, and flattened data cl
     }
 });
 
+test('Power BI streams large supported pages and rejects oversized responses without a partial JSON body', async () => {
+    const note = 'é🙂\\"'.repeat(140000);
+    const api = await startApi({
+        enterpriseIntelligenceService: {
+            async getPowerBIHistory(_companyId, { beforeRunId }) {
+                return { beforeRunId, runs: [{ note: beforeRunId === '2' ? note.repeat(8) : note }] };
+            }
+        }
+    });
+    try {
+        const headers = { 'X-PowerBI-API-Key': 'correct-reporting-key' };
+        const fits = await fetch(`${api.baseUrl}/intelligence/history/1?beforeRunId=3`, { headers });
+        assert.equal(fits.status, 200);
+        assert.match(fits.headers.get('content-type'), /^application\/json/);
+        assert.deepEqual(await fits.json(), { beforeRunId: '3', runs: [{ note }] });
+        const tooLarge = await fetch(`${api.baseUrl}/intelligence/history/1?beforeRunId=2`, { headers });
+        assert.equal(tooLarge.status, 413);
+        assert.deepEqual(await tooLarge.json(), {
+            success: false, error: 'Reporting data exceeds the response limit. Use a smaller page or a narrower filter.'
+        });
+    } finally {
+        await api.close();
+    }
+});
+
 test('missing and wrong API keys return 401', async () => {
     const api = await startApi();
     try {

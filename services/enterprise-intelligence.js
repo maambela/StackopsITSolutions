@@ -2,7 +2,9 @@ const { DateTime } = require('luxon');
 const { reportingTask } = require('./intelligence/reporting-policy');
 const { buildDashboardIntelligenceContext } = require('./intelligence/dashboard-context');
 const { getExplicitSecurityIocs } = require('./intelligence/security-ioc');
-const { loadTenantSnapshot, canonicalEvidenceSql } = require('./intelligence/tenant-snapshot-storage');
+const { loadTenantSnapshot, canonicalEvidenceSql, logicalContextBytesSql } = require('./intelligence/tenant-snapshot-storage');
+const { documentBytesSql } = require('./intelligence/intelligence-payload-chunks');
+const { createReportingRowBudget, readReportingRows, reportingSizeError } = require('./intelligence/reporting-read-budget');
 
 const enterpriseSnapshotColumns = `ID, CompanyID, TenantKey, SnapshotType, PeriodStart, PeriodEnd,
                     SourceFreshnessJson, MetricsJson, ContextJson, DataCompletenessScore, CreatedAt,
@@ -211,6 +213,7 @@ const BACKUP_COMPACT_EVIDENCE_TYPES = Object.freeze([
     'recommendations'
 ]);
 const APPLICATIONS_COMPACT_EVIDENCE_TYPES = Object.freeze([
+    'applicationInventory',
     'highRiskApps',
     'externalApps',
     'excessivePermissionApps',
@@ -645,6 +648,11 @@ function collectEmailEvidenceLists(sourceEvidence = [], flattenedEvidence = []) 
     return lists;
 }
 
+function mailboxIsInactive(mailbox, counts) {
+    return !mailbox.lastActivityDate && counts.every(count => count == null || count === 0) &&
+        (String(mailbox.status || '').toLowerCase() === 'inactive' || counts.every(count => count === 0));
+}
+
 function compactEmailSecurityEvidenceRows(sourceEvidence, flattenedEvidence, current = {}) {
     const { alerts, incidents, mailUsers } = collectEmailEvidenceLists(sourceEvidence, flattenedEvidence);
     const severityRank = value => ({ critical: 4, high: 3, medium: 2, low: 1 }[String(value || '').toLowerCase()] || 0);
@@ -714,10 +722,13 @@ function compactEmailSecurityEvidenceRows(sourceEvidence, flattenedEvidence, cur
             }
         }));
     const mailboxVolume = mailUsers.map((mailbox, index) => {
-        const send = numberOrNull(mailbox.sendCount ?? mailbox.sentCount ?? mailbox.send) || 0;
-        const receive = numberOrNull(mailbox.receiveCount ?? mailbox.receivedCount ?? mailbox.receive) || 0;
-        const read = numberOrNull(mailbox.readCount ?? mailbox.read) || 0;
-        return { mailbox, index, total: send + receive + read, send, receive, read };
+        const send = numberOrNull(mailbox.sendCount ?? mailbox.sentCount ?? mailbox.send);
+        const receive = numberOrNull(mailbox.receiveCount ?? mailbox.receivedCount ?? mailbox.receive);
+        const read = numberOrNull(mailbox.readCount ?? mailbox.read);
+        const counts = [send, receive, read];
+        const total = counts.every(count => count == null) ? null : (send ?? 0) + (receive ?? 0) + (read ?? 0);
+        const inactive = mailboxIsInactive(mailbox, counts);
+        return { mailbox, index, total, send, receive, read, inactive };
     });
     const mailboxRow = (item, category, sourceMetric, index) => ({
         internalSourcePath: `email_security.compact.${category}[${index}]`,
@@ -736,6 +747,8 @@ function compactEmailSecurityEvidenceRows(sourceEvidence, flattenedEvidence, cur
             readCount: item.read,
             totalMailActivity: item.total,
             lastActivityDate: firstReadableValue(item.mailbox.lastActivityDate),
+            contextOnly: true,
+            inactive: item.inactive,
             businessReason: category === 'inactiveMailboxes' ? 'Mailbox appears inactive in mailflow context' : 'High mail volume provides context for email security triage',
             recommendation: category === 'inactiveMailboxes' ? 'Review whether mailbox should remain active.' : 'Use as context only; investigate only if paired with threat evidence.'
         }
@@ -748,7 +761,7 @@ function compactEmailSecurityEvidenceRows(sourceEvidence, flattenedEvidence, cur
     const mailActivityUsers = mailboxVolume
         .map((item, index) => mailboxRow(item, 'mailActivityUsers', 'activeMailboxes', index));
     const inactiveMailboxes = mailboxVolume
-        .filter(item => item.total === 0 || !item.mailbox.lastActivityDate)
+        .filter(item => item.inactive)
         .slice(0, 10)
         .map((item, index) => mailboxRow(item, 'inactiveMailboxes', 'activeMailboxes', index));
     const mailflowSummary = {
@@ -1358,6 +1371,13 @@ function compactCloudflareEntityData(type, data = {}) {
         compact.sectionName = compactCloudflareText(sectionName);
         compact.errorCode = compactCloudflareText(data.errorCode || data.code);
     }
+    if (type === 'coverageSummaries') {
+        compact.expectedRows = numberOrNull(data.expectedRows);
+        compact.includedRows = numberOrNull(data.includedRows);
+        compact.missingRows = numberOrNull(data.missingRows);
+        compact.coverageStatus = compactCloudflareText(data.coverageStatus);
+        compact.coveredEvidenceType = compactCloudflareText(data.coveredEvidenceType);
+    }
     return compactNonEmptyObject(compact);
 }
 
@@ -1645,7 +1665,7 @@ function compactApplicationData(row, category, index) {
         sourceLabel: category,
         evidenceType: category,
         evidenceCategory: category,
-        sourceMetric: category,
+        sourceMetric: category === 'applicationInventory' ? 'totalApplications' : category,
         entityKey: data.id || data.appId || data.applicationId || appName || `${category}-${index + 1}`,
         data: compactNonEmptyObject({
             entityId: data.id || data.appId || data.applicationId || appName,
@@ -1667,6 +1687,8 @@ function compactApplicationData(row, category, index) {
                 ? 'Group assignment can expand application access scope.'
                 : category === 'staleOrUnreviewedApps'
                 ? 'Application appears stale or lacks recent ownership review.'
+                : category === 'applicationInventory'
+                ? 'Application appears in the stored inventory.'
                 : 'Application is highlighted by StackCTRL application governance evidence.',
             recommendation: 'Review ownership, publisher trust, permissions, assignments, and ongoing business need.'
         })
@@ -1699,17 +1721,23 @@ function compactApplicationsEvidenceRows(flattenedEvidence) {
         entityKey: row.entityKey || row.data?.id || row.data?.title || `application-recommendation-${index + 1}`,
         data: safeEvidenceEntity(row.data || row, { maxDepth: 2, maxArray: 5, maxString: 300, maxObjectKeys: 12 })
     }));
-    const fallback = appRows.slice(0, 10).map((row, index) => compactApplicationData(row, 'highRiskApps', index));
-    const compactRows = [
+    const highlightedApps = [
         ...highRiskApps,
         ...externalApps,
         ...excessivePermissionApps,
         ...highAccessApps,
         ...groupAssignedApps,
-        ...staleOrUnreviewedApps,
-        ...compactRecommendations
+        ...staleOrUnreviewedApps
     ];
-    return compactRows.length ? compactRows : fallback;
+    const applications = new Map();
+    for (const row of highlightedApps) {
+        const existing = applications.get(row.internalSourcePath);
+        if (existing) existing.data.governanceCategories.push(row.evidenceType);
+        else applications.set(row.internalSourcePath, { ...row, data: { ...row.data, governanceCategories: [row.evidenceType] } });
+    }
+    const inventory = appRows.filter(row => !applications.has(row.internalSourcePath))
+        .map((row, index) => compactApplicationData(row, 'applicationInventory', index));
+    return [...applications.values(), ...inventory, ...compactRecommendations];
 }
 
 function governanceStatusRank(value) {
@@ -3405,7 +3433,10 @@ function filterSemanticEvidenceRows(rows, item, domainKey) {
     else if (domainKey === 'devices' && /high.?risk/.test(text)) predicate = value => /high/i.test(String(data(value).riskLevel || data(value).risk || ''));
     else if (domainKey === 'devices' && /non.?compliant/.test(text)) predicate = value => /non.?compliant/i.test(String(data(value).complianceState || data(value).complianceStatus || ''));
     else if (domainKey === 'devices' && /unmanaged|unknown compliance/.test(text)) predicate = value => /unmanaged|unknown/i.test(String(data(value).managementAgent || data(value).complianceState || data(value).complianceStatus || ''));
-    else if (domainKey === 'email_security' && /inactive mailbox/.test(text)) predicate = value => Number(data(value).readCount || 0) + Number(data(value).sendCount || 0) + Number(data(value).receiveCount || 0) === 0;
+    else if (domainKey === 'email_security' && /inactive mailbox/.test(text)) predicate = value => {
+        const mailbox = data(value);
+        return mailbox.inactive ?? mailboxIsInactive(mailbox, [mailbox.sendCount, mailbox.receiveCount, mailbox.readCount].map(numberOrNull));
+    };
     else if ((domainKey === 'email_security' || domainKey === 'security_alerts') && /no (?:critical|high.?severity)|critical alert/.test(text)) predicate = value => !/critical|high/i.test(String(data(value).severity || ''));
     else if ((domainKey === 'email_security' || domainKey === 'security_alerts') && /low.?severity/.test(text)) predicate = value => /low/i.test(String(data(value).severity || '')) && !/resolved|closed|dismissed/i.test(String(data(value).status || ''));
     else if ((domainKey === 'email_security' || domainKey === 'security_alerts') && /unresolved|ongoing|active|open/.test(text)) predicate = value => !/resolved|closed|dismissed/i.test(String(data(value).status || ''));
@@ -3576,7 +3607,8 @@ function ensureItemEvidence(item, domain, snapshotId, availableEvidence = []) {
             (candidatePath && explicitSourcePaths.has(candidatePath));
     });
     const metricMatching = !requestedMetric ? [] : availableEvidence.filter(row => {
-        const metrics = [row?.sourceMetric, row?.evidenceType, row?.evidenceCategory, row?.sourceLabel]
+        const metrics = [row?.sourceMetric, row?.evidenceType, row?.evidenceCategory, row?.sourceLabel,
+            ...(domain.key === 'applications' ? array(row?.data?.governanceCategories) : [])]
             .map(value => String(value || '').trim().toLowerCase()).filter(Boolean);
         return metrics.includes(requestedMetric);
     });
@@ -3990,9 +4022,11 @@ function cleanRuntimeWarningForDisplay(warning, { domain = null, current = null,
             : `${domainName} source collection was partially completed; available API-connected evidence was used.`;
     }
     if (lower.includes('source_stale') || lower.includes('evidence is stale') || lower.includes('source is stale')) {
+        const age = numberOrNull(current?.source?.freshness?.ageMinutes);
+        const ageDisplay = age == null ? '' : ` (${age} minutes old)`;
         return domain?.key === 'security_alerts'
             ? `Security Alerts evidence is stale; latest stored evidence was used from ${lastUpdated}.`
-            : `${domainName} evidence is stale; latest stored evidence was used from ${lastUpdated}.`;
+            : `${domainName} evidence is stale${ageDisplay}; latest stored evidence was used from ${lastUpdated}.`;
     }
     return text;
 }
@@ -4124,7 +4158,10 @@ function classifyFailureStatus(error) {
     if (message.includes('json')) return 'failed_invalid_json';
     if (error?.azureMetadata?.connectionReset || message.includes('econnreset') || error?.azureMetadata?.connectionError) return 'failed_connection';
     if (error?.azureMetadata?.rateLimited || error?.azureMetadata?.statusCode === 429 || message.includes('429') || message.includes('throttl') || message.includes('rate')) return 'failed_rate_limited';
-    if (error?.code || message.includes('sql') || message.includes('mysql') || message.includes('database') || message.includes('storage')) return 'failed_storage';
+    if (error?.sqlState || /^(ER_|PROTOCOL_)/.test(String(error?.code || '')) ||
+        message.includes('sql') || message.includes('mysql') || message.includes('database') || message.includes('storage')) {
+        return 'failed_storage';
+    }
     return 'failed';
 }
 
@@ -5660,7 +5697,11 @@ Return exactly these top-level fields:
                     internalSourcePath: item?.internalSourcePath || null,
                     data: safeEvidenceEntity(item?.data ?? item, { maxDepth: 3, maxArray: 8, maxString: 420, maxObjectKeys: 24 })
                 };
-                if (groupedEvidence[type]) groupedEvidence[type].push(row);
+                const groups = domainKey === 'applications' && item?.data?.governanceCategories?.length
+                    ? item.data.governanceCategories : [type];
+                for (const group of groups) {
+                    if (groupedEvidence[group]) groupedEvidence[group].push(row);
+                }
                 return row;
             });
 
@@ -6525,7 +6566,7 @@ Return exactly these top-level fields:
                 domain,
                 buildDomainBatchPackage(packageResult.package, allEvidence, 1, 1)
             );
-            if (allEvidence.length <= 100 && combinedRequestBytes <= settings.maxInputBytes) {
+            if (allEvidence.length <= Math.min(100, maxItems) && combinedRequestBytes <= settings.maxInputBytes) {
                 batches = [{ number: 1, items: allEvidence, bytes: combinedRequestBytes, semanticGrouping: null }];
             } else {
                 batches = splitIntoBatches(allEvidence, batchOptions);
@@ -9843,7 +9884,7 @@ Return exactly these top-level fields:
         };
     }
 
-    async function getPowerBIIntelligenceRun(companyId, runId = null, { periodType = null, publishedOnly = false } = {}) {
+    async function getPowerBIIntelligenceRun(companyId, runId = null, { periodType = null, publishedOnly = false, payloadBudget } = {}) {
         const numericCompanyId = Number(companyId);
         const params = [numericCompanyId];
         let where = 'runs.CompanyID = ?';
@@ -9879,14 +9920,26 @@ Return exactly these top-level fields:
             error.statusCode = 404;
             throw error;
         }
-        const [[domainRows], [synthesisRows], [auditRows]] = await Promise.all([
-            pool.query('SELECT * FROM StackCTRLTenantDomainIntelligence WHERE CompanyID = ? AND RunID = ? ORDER BY ID', [numericCompanyId, run.ID]),
-            pool.query('SELECT * FROM StackCTRLEnterpriseSynthesis WHERE CompanyID = ? AND RunID = ? ORDER BY ID DESC LIMIT 1', [numericCompanyId, run.ID]),
-            pool.query('SELECT * FROM StackCTRLIntelligenceEvidenceAudit WHERE CompanyID = ? AND RunID = ? ORDER BY DomainKey', [numericCompanyId, run.ID])
-        ]);
-        const domains = domainRows.map(powerBIDomainRow);
-        const finalSynthesis = powerBISynthesisRow(synthesisRows[0]);
-        const audits = auditRows.map(powerBIAuditRow);
+        const measure = createReportingRowBudget(payloadBudget);
+        const readRows = async (sql, transform) => {
+            const values = [numericCompanyId, run.ID];
+            if (payloadBudget != null) return readReportingRows(pool, sql, values, row => measure(transform(row)));
+            const [rows] = await pool.query(sql, values);
+            return rows.map(transform);
+        };
+        const queries = [
+            ['SELECT * FROM StackCTRLTenantDomainIntelligence WHERE CompanyID = ? AND RunID = ? ORDER BY ID', powerBIDomainRow],
+            ['SELECT * FROM StackCTRLEnterpriseSynthesis WHERE CompanyID = ? AND RunID = ? ORDER BY ID DESC LIMIT 1', powerBISynthesisRow],
+            ['SELECT * FROM StackCTRLIntelligenceEvidenceAudit WHERE CompanyID = ? AND RunID = ? ORDER BY DomainKey', powerBIAuditRow]
+        ];
+        let results;
+        if (payloadBudget != null) {
+            results = [];
+            for (const query of queries) results.push(await readRows(...query));
+        } else {
+            results = await Promise.all(queries.map(query => readRows(...query)));
+        }
+        const [domains, [finalSynthesis = null], audits] = results;
         return {
             dataClassification: 'intelligent_azure_output',
             companyId: numericCompanyId,
@@ -9962,11 +10015,22 @@ Return exactly these top-level fields:
         }
         return { dataClassification: 'intelligent_azure_output', status: rows[0].Status || 'available', reportingPhase: CURRENT_REPORTING_PHASE, limitations: ['Operations is temporarily disabled in this reporting phase. Governance and Compliance Validation are active and must be included in the final synthesis when their stored domain intelligence exists.'], finalSynthesis: powerBISynthesisRow(rows[0]) };
     }
-    async function getPowerBIRaw(companyId, domainKey = null) {
+    async function getPowerBIRaw(companyId, domainKey = null, { payloadBudget } = {}) {
         if (domainKey && !DOMAIN_BY_KEY[domainKey]) { const error = new Error(`Unsupported enterprise domain: ${domainKey}`); error.statusCode = 400; throw error; }
+        let selectedId = null;
+        if (payloadBudget != null) {
+            const [[header]] = await pool.query(`SELECT ID, COALESCE(${logicalContextBytesSql}, 0)
+                + ${documentBytesSql('MetricsJson')} + ${documentBytesSql('EvidenceJson')}
+                + ${documentBytesSql('SourceFreshnessJson')} AS bytes
+                FROM StackCTRLTenantEvidenceSnapshots WHERE CompanyID = ? ORDER BY ID DESC LIMIT 1`, [Number(companyId)]);
+            if (!header) throw Object.assign(new Error('StackCTRL evidence snapshot not found'), { statusCode: 404 });
+            if (Number(header.bytes) > payloadBudget) throw reportingSizeError('The evidence snapshot exceeds the Power BI read budget.');
+            selectedId = header.ID;
+        }
         const [rows] = await pool.query(
-            `SELECT ${enterpriseSnapshotColumns} FROM StackCTRLTenantEvidenceSnapshots WHERE CompanyID = ? ORDER BY ID DESC LIMIT 1`,
-            [Number(companyId)]
+            `SELECT ${enterpriseSnapshotColumns} FROM StackCTRLTenantEvidenceSnapshots WHERE CompanyID = ?
+             ${selectedId == null ? 'ORDER BY ID DESC LIMIT 1' : 'AND ID = ?'}`,
+            selectedId == null ? [Number(companyId)] : [Number(companyId), selectedId]
         );
         if (!rows.length) { const error = new Error('StackCTRL evidence snapshot not found'); error.statusCode = 404; throw error; }
         const snapshot = await loadTenantSnapshot(pool, rows[0], { companyId, logger });
@@ -10042,40 +10106,44 @@ Return exactly these top-level fields:
             }
         }));
     }
-    async function getPowerBIHistory(companyId, { periodType = null, limit = 25 } = {}) {
+    async function getPowerBIHistory(companyId, { periodType = null, limit = 25, beforeRunId } = {}) {
         const numericCompanyId = Number(companyId);
-        const requestedLimit = Math.min(100, Math.max(1, Number(limit) || 25));
+        const requestedLimit = Math.trunc(Math.min(100, Math.max(1, Number(limit) || 25)));
         const params = [numericCompanyId];
         const periodFilter = periodType ? ' AND PeriodType = ?' : '';
         if (periodType) params.push(String(periodType));
+        if (beforeRunId != null && !/^[1-9]\d{0,18}$/.test(String(beforeRunId))) {
+            throw Object.assign(new Error('beforeRunId must be a positive run ID.'), { statusCode: 400 });
+        }
+        if (beforeRunId != null) params.push(String(beforeRunId));
         params.push(requestedLimit);
-        const [runs] = await pool.query(
+        const measure = createReportingRowBudget();
+        const runs = await readReportingRows(pool,
             `SELECT ID, CompanyID, SnapshotID, PeriodType, PeriodStart, PeriodEnd, Status, ProgressJson,
                     TotalInputTokens, TotalOutputTokens, TotalTokens, RetryCount, StartedAt, CompletedAt, CreatedAt, ErrorMessage
              FROM StackCTRLEnterpriseReportRuns
-             WHERE CompanyID = ?${periodFilter}
+             WHERE CompanyID = ?${periodFilter}${beforeRunId == null ? '' : ' AND ID < ?'}
              ORDER BY ID DESC
              LIMIT ?`,
-            params
+            params,
+            row => ({ id: row.ID, result: measure(powerBIRunRow(row)) })
         );
-        const runIds = runs.map(run => Number(run.ID)).filter(Boolean);
+        const runIds = runs.map(run => run.id);
         if (!runIds.length) return { dataClassification: 'intelligent_azure_output', companyId: numericCompanyId, periodType: periodType || 'all', reportingPhase: CURRENT_REPORTING_PHASE, activeDomainKeys: ACTIVE_ENTERPRISE_DOMAIN_KEYS, disabledDomains: disabledDomainStates(), runs: [], domains: [], finalSyntheses: [] };
         const placeholders = runIds.map(() => '?').join(',');
-        const [[domainRows], [synthesisRows]] = await Promise.all([
-            pool.query(`SELECT ID, CompanyID, SnapshotID, RunID, DomainKey, DomainName, PeriodType, PeriodStart, PeriodEnd,
+        const domainRows = await readReportingRows(pool, `SELECT ID, CompanyID, SnapshotID, RunID, DomainKey, DomainName, PeriodType, PeriodStart, PeriodEnd,
                                HealthScore, RiskScore, RiskLevel, InputTokens, OutputTokens, TotalTokens, RetryCount,
                                Status, DomainExecutiveSummary, TechnicalSummary, BusinessImpact, CurrentPosture,
                                EvidenceSummary, ScoreJustification, ConfidenceScore, ErrorMessage, CreatedAt
                         FROM StackCTRLTenantDomainIntelligence
                         WHERE CompanyID = ? AND RunID IN (${placeholders})
-                        ORDER BY RunID DESC, ID`, [numericCompanyId, ...runIds]),
-            pool.query(`SELECT ID, CompanyID, SnapshotID, RunID, PeriodType, PeriodStart, PeriodEnd, Status,
+                        ORDER BY RunID DESC, ID`, [numericCompanyId, ...runIds], row => measure(powerBIDomainHistoryRow(row)));
+        const synthesisRows = await readReportingRows(pool, `SELECT ID, CompanyID, SnapshotID, RunID, PeriodType, PeriodStart, PeriodEnd, Status,
                                BusinessImpactSummary, PowerBISummaryJson, InputTokens, OutputTokens, TotalTokens,
                                RetryCount, CreatedAt
                         FROM StackCTRLEnterpriseSynthesis
                         WHERE CompanyID = ? AND RunID IN (${placeholders})
-                        ORDER BY RunID DESC, ID DESC`, [numericCompanyId, ...runIds])
-        ]);
+                        ORDER BY RunID DESC, ID DESC`, [numericCompanyId, ...runIds], row => measure(powerBISynthesisHistoryRow(row)));
         return {
             dataClassification: 'intelligent_azure_output',
             companyId: numericCompanyId,
@@ -10084,9 +10152,9 @@ Return exactly these top-level fields:
             activeDomainKeys: ACTIVE_ENTERPRISE_DOMAIN_KEYS,
             disabledDomains: disabledDomainStates(),
             limit: requestedLimit,
-            runs: runs.map(powerBIRunRow).filter(Boolean),
-            domains: domainRows.map(powerBIDomainHistoryRow).filter(Boolean),
-            finalSyntheses: synthesisRows.map(powerBISynthesisHistoryRow).filter(Boolean)
+            runs: runs.map(run => run.result).filter(Boolean),
+            domains: domainRows.filter(Boolean),
+            finalSyntheses: synthesisRows.filter(Boolean)
         };
     }
     return {

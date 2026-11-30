@@ -1,6 +1,6 @@
 const { performance } = require('node:perf_hooks');
 const { isDeepStrictEqual } = require('node:util');
-const { loadIntelligencePayload } = require('./intelligence-payload-chunks');
+const { loadIntelligencePayload, serializedJsonBytes } = require('./intelligence-payload-chunks');
 
 const markerKey = '$stackctrlSnapshotStorage';
 const columnsByField = { evidence: 'EvidenceJson', metrics: 'MetricsJson' };
@@ -152,7 +152,7 @@ function prepareChunkedSnapshot(built, payloadWriter) {
     return JSON.stringify({
         [markerKey]: {
             version: 2,
-            logicalBytes: Buffer.byteLength(JSON.stringify(built.context)),
+            logicalBytes: serializedJsonBytes(built.context),
             document: payloadWriter.reference({ context, topEvidence, topMetrics, sourceReferences })
         }
     });

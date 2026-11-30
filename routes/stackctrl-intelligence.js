@@ -1,5 +1,6 @@
 const express = require('express');
 const { requireReporting } = require('../services/intelligence/reporting-policy');
+const { powerBiBudget, schedulerBudget, sendBoundedReport, withReportingRead } = require('../services/intelligence/reporting-read-budget');
 
 function createStackCTRLIntelligenceRouter({
     authenticateToken,
@@ -56,6 +57,7 @@ function createStackCTRLIntelligenceRouter({
                 /required|unsupported|valid company/i.test(error.message) ? 400 :
                     /Azure OpenAI request failed/i.test(error.message) ? 502 : 500);
         console.error(`[StackCTRL Intelligence] ${label}:`, error.message);
+        if (error?.code === 'REPORTING_READ_BUSY') res.set('Retry-After', '2');
         res.status(status).json({ success: false, message: error.message });
     }
 
@@ -244,13 +246,22 @@ function createStackCTRLIntelligenceRouter({
             if (companyId != null && (!Number.isInteger(companyId) || companyId <= 0)) {
                 return res.status(400).json({ success: false, message: 'companyId must be valid' });
             }
-            const status = await schedulerService.getSchedulerStatus(companyId, { includePayloads: req.query?.includePayloads !== 'false' });
-            res.json({
-                success: true,
-                companyId,
-                serverAutomation: automationService?.getStatus?.() || null,
-                ...status
-            });
+            const runId = req.query?.runId;
+            if (runId !== undefined && (typeof runId !== 'string' || !/^[1-9]\d{0,18}$/.test(runId) || !companyId)) {
+                return res.status(400).json({ success: false, message: 'runId requires a valid companyId and a positive run ID' });
+            }
+            const includePayloads = req.query?.includePayloads !== 'false';
+            const send = async () => {
+                const status = await schedulerService.getSchedulerStatus(companyId, { includePayloads, runId, payloadBudget: schedulerBudget });
+                await sendBoundedReport(res, {
+                    success: true,
+                    companyId,
+                    serverAutomation: automationService?.getStatus?.() || null,
+                    ...status
+                }, schedulerBudget);
+            };
+            if (includePayloads) await withReportingRead(res, send);
+            else await send();
         } catch (error) {
             sendError(res, error, 'Scheduler status lookup failed');
         }
@@ -263,8 +274,10 @@ function createStackCTRLIntelligenceRouter({
             if (!Number.isInteger(companyId) || companyId <= 0) {
                 return res.status(400).json({ success: false, message: 'A valid companyId is required' });
             }
-            const history = await schedulerService.getHistory(companyId, req.query?.limit);
-            res.json({ success: true, ...history });
+            await withReportingRead(res, async () => {
+                const history = await schedulerService.getHistory(companyId, req.query?.limit, { payloadBudget: powerBiBudget });
+                await sendBoundedReport(res, { success: true, ...history });
+            });
         } catch (error) {
             sendError(res, error, 'Intelligence history lookup failed');
         }

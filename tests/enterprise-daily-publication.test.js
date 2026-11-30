@@ -66,7 +66,9 @@ test('published current-report query selects run 130 rather than old run 129', a
 
 test('daily publication persists a report/run/snapshot association and uses it for the dashboard', () => {
     const source = fs.readFileSync('server.js', 'utf8');
-    assert.match(source, /EnterpriseRunID, EnterpriseSnapshotID, IsCurrent, PublishedAt/);
+    const storage = fs.readFileSync('services/intelligence/sunbird-report-storage.js', 'utf8');
+    assert.match(source, /await persistSunbirdReport\(pool,/);
+    assert.match(storage, /EnterpriseRunID, EnterpriseSnapshotID, IsCurrent, PublishedAt/);
     assert.match(source, /publishCurrent: true/);
     assert.match(source, /publishedOnly: !runId/);
     assert.match(source, /parseCloudSchedulerScheduleTime/);

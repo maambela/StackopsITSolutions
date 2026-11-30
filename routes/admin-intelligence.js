@@ -1,4 +1,5 @@
 const express = require('express');
+const { powerBiBudget, sendBoundedReport, withReportingRead } = require('../services/intelligence/reporting-read-budget');
 const { snapshotFailureCode, withSnapshotSqlRequest } = require('../services/intelligence/sql-payload-diagnostics');
 const { requireReporting } = require('../services/intelligence/reporting-policy');
 
@@ -39,6 +40,7 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
                 retryAfterMs
             });
         }
+        if (error?.code === 'REPORTING_READ_BUSY') res.set('Retry-After', '2');
         res.status(error.statusCode || 500).json({ success: false, message: error.message });
     }
 
@@ -224,7 +226,11 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
         try {
             if (!requireEnterprise(res)) return;
             const companyId = companyIdFrom(req, res); if (!companyId) return;
-            res.json({ success: true, ...(await enterpriseIntelligenceService.getPowerBIHistory(companyId, { periodType: req.query.periodType || null, limit: req.query.limit })) });
+            await withReportingRead(res, async () => sendBoundedReport(res, {
+                success: true, ...(await enterpriseIntelligenceService.getPowerBIHistory(companyId, {
+                    periodType: req.query.periodType || null, limit: req.query.limit, beforeRunId: req.query.beforeRunId
+                }))
+            }));
         } catch (error) { sendError(res, error, 'Power BI intelligence history lookup failed'); }
     });
 
@@ -232,7 +238,9 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
         try {
             if (!requireEnterprise(res)) return;
             const companyId = companyIdFrom(req, res); if (!companyId) return;
-            res.json({ success: true, ...(await enterpriseIntelligenceService.getPowerBIRaw(companyId)) });
+            await withReportingRead(res, async () => sendBoundedReport(res, {
+                success: true, ...(await enterpriseIntelligenceService.getPowerBIRaw(companyId, null, { payloadBudget: powerBiBudget }))
+            }));
         } catch (error) { sendError(res, error, 'Power BI raw StackCTRL lookup failed'); }
     });
 
@@ -240,7 +248,9 @@ function createAdminIntelligenceRouter({ authenticateToken, adminIntelligenceSer
         try {
             if (!requireEnterprise(res)) return;
             const companyId = companyIdFrom(req, res); if (!companyId) return;
-            res.json({ success: true, ...(await enterpriseIntelligenceService.getPowerBIRaw(companyId, req.params.domainKey)) });
+            await withReportingRead(res, async () => sendBoundedReport(res, {
+                success: true, ...(await enterpriseIntelligenceService.getPowerBIRaw(companyId, req.params.domainKey, { payloadBudget: powerBiBudget }))
+            }));
         } catch (error) { sendError(res, error, 'Power BI raw domain lookup failed'); }
     });
 

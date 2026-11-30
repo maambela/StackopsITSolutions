@@ -1,4 +1,5 @@
 const express = require('express');
+const { powerBiBudget, sendBoundedReport, withReportingRead } = require('../services/intelligence/reporting-read-budget');
 const { ReportingApiError } = require('../services/powerbi-reporting');
 
 function swaggerHtml() {
@@ -58,7 +59,7 @@ function createPowerBIReportingRouter({ reportingService, enterpriseIntelligence
 
     function sendError(req, res, error) {
         const status = Number(error?.statusCode) || 500;
-        const safeError = error instanceof ReportingApiError
+        const safeError = error instanceof ReportingApiError || ['REPORTING_RESPONSE_TOO_LARGE', 'REPORTING_READ_BUSY'].includes(error?.code)
             ? error.message
             : 'Reporting request failed';
         logger.error('[Power BI Reporting API] Request failed.', {
@@ -67,6 +68,7 @@ function createPowerBIReportingRouter({ reportingService, enterpriseIntelligence
             status,
             message: error?.message || 'Unknown reporting error'
         });
+        if (error?.code === 'REPORTING_READ_BUSY') res.set('Retry-After', '2');
         res.status(status).json({ success: false, error: safeError });
     }
 
@@ -122,10 +124,13 @@ function createPowerBIReportingRouter({ reportingService, enterpriseIntelligence
         const options = req => ({
             periodType: req.query?.periodType || null,
             runId: req.query?.runId ? Number(req.query.runId) : null,
-            limit: req.query?.limit ? Number(req.query.limit) : undefined
+            limit: req.query?.limit ? Number(req.query.limit) : undefined,
+            beforeRunId: req.query?.beforeRunId,
+            payloadBudget: powerBiBudget
         });
         const enterpriseRoute = handler => async (req, res) => {
-            try { res.json(await handler(req)); } catch (error) { sendError(req, res, error); }
+            try { await withReportingRead(res, async () => sendBoundedReport(res, await handler(req))); }
+            catch (error) { sendError(req, res, error); }
         };
 
         router.get('/intelligence/latest/:companyId', enterpriseRoute(req =>
@@ -144,10 +149,10 @@ function createPowerBIReportingRouter({ reportingService, enterpriseIntelligence
             enterpriseIntelligenceService.getPowerBIHistory(Number(req.params.companyId), options(req))
         ));
         router.get('/raw/latest/:companyId', enterpriseRoute(req =>
-            enterpriseIntelligenceService.getPowerBIRaw(Number(req.params.companyId))
+            enterpriseIntelligenceService.getPowerBIRaw(Number(req.params.companyId), null, { payloadBudget: powerBiBudget })
         ));
         router.get('/raw/domain/:companyId/:domainKey', enterpriseRoute(req =>
-            enterpriseIntelligenceService.getPowerBIRaw(Number(req.params.companyId), req.params.domainKey)
+            enterpriseIntelligenceService.getPowerBIRaw(Number(req.params.companyId), req.params.domainKey, { payloadBudget: powerBiBudget })
         ));
 
         router.get('/tables/latest/:companyId', enterpriseRoute(async req => {
@@ -199,8 +204,8 @@ function createPowerBIReportingRouter({ reportingService, enterpriseIntelligence
 
     router.get('/:dataset', async (req, res) => {
         try {
-            const result = await reportingService.readDataset(req.params.dataset, req.query || {});
-            res.json(result);
+            await withReportingRead(res, async () => sendBoundedReport(res,
+                await reportingService.readDataset(req.params.dataset, req.query || {})));
         } catch (error) {
             sendError(req, res, error);
         }

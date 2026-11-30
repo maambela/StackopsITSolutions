@@ -1,4 +1,5 @@
 const test = require('node:test');
+test.mock.method(require('../services/intelligence/release-settings'), 'reportingEnabled', () => true);
 const assert = require('node:assert/strict');
 
 const {
@@ -570,6 +571,7 @@ function synthesisResponse() {
 test('enterprise pipeline queues domain analysis, stores audit rows, then synthesizes stored intelligence', async () => {
     const calls = [];
     const azurePrompts = [];
+    const retryBudgets = [];
     let insertId = 100;
     const snapshot = {
         ID: 76, CompanyID: 1, TenantKey: 'tenant-sunbird', SnapshotType: 'manual',
@@ -609,7 +611,7 @@ test('enterprise pipeline queues domain analysis, stores audit rows, then synthe
     };
     const azureOpenAI = {
         async createJsonCompletion(options) {
-            assert.equal(options.maxRetriesOverride, 3);
+            retryBudgets.push(options.maxRetriesOverride);
             azurePrompts.push(options.messages[1].content);
             const data = azurePrompts.length === 1 ? domainResponse('identity') : synthesisResponse();
             return { data, requestSizeBytes: 1200, responseSizeBytes: 2400, retryCount: 0, usage: { input_tokens: 500, output_tokens: 250, total_tokens: 750 } };
@@ -621,6 +623,7 @@ test('enterprise pipeline queues domain analysis, stores audit rows, then synthe
     assert.equal(result.domains[0].status, 'completed');
     assert.ok(result.synthesisId);
     assert.equal(azurePrompts.length, 2);
+    assert.deepEqual(retryBudgets, [1, 1], 'domain analysis and synthesis use the bounded Azure retry policy');
     assert.match(azurePrompts[0], /stackctrl_enterprise_identity_table/);
     assert.match(azurePrompts[0], /evidenceUsed/);
     assert.match(azurePrompts[0], /Do not create layouts, visuals, HTML/);
@@ -1128,12 +1131,12 @@ test('Email Security selected-domain stops cleanly on Azure 429 without synthesi
     assert.equal(Object.hasOwn(emailPackage, 'domainRunAudit'), false);
     assert.equal(Object.hasOwn(emailPackage, 'tokenTracking'), false);
     assert.equal(Object.hasOwn(emailPackage, 'evidenceBatchPlan'), false);
-    assert.equal(emailOptions.maxTokens, 6000);
+    assert.equal(emailOptions.maxTokens, 10000);
     assert.equal(emailPackage.evidence.filter(row => row.evidenceType === 'securityAlerts').length, 25);
     assert.ok(emailPackage.evidence.filter(row => row.evidenceType === 'highVolumeMailboxes').length <= 10);
     assert.ok(emailPackage.evidence.filter(row => row.evidenceType === 'inactiveMailboxes').length <= 10);
-    assert.equal(emailPackage.evidence.filter(row => row.evidenceType === 'mailActivityUsers').length, 0);
-    assert.equal(emailPackage.evidence.some(row => row.evidenceType === 'mailflowSummary'), true);
+    assert.equal(emailPackage.evidence.filter(row => row.evidenceType === 'mailActivityUsers').length, mailflowUsers.length);
+    assert.equal(emailPackage.evidence.filter(row => row.evidenceType === 'mailflowSummary').length, 1);
     assert.equal(emailPackage.evidence.find(row => row.evidenceType === 'mailflowSummary').data.contextOnly, true);
     assert.equal(result.status, 'failed_rate_limited');
     assert.equal(result.rateLimited, true);
@@ -1259,7 +1262,12 @@ test('Cloudflare selected-domain prompt and output stay readable and domain-spec
     assert.equal(cloudflarePackages[0].contextType, 'stackctrl_enterprise_cloudflare_strict_compact');
     assert.equal(cloudflarePackages[0].batchMetadata.totalBatches, 1);
     assert.equal(preparedRows.length, 13);
-    assert.ok(preparedRows.some(row => row.evidenceType === 'coverageSummaries' && row.sourceMetric === 'accessLogCount' && row.data.coverageStatus === 'sampled_compact_rows'));
+    const accessCoverage = preparedRows.find(row => row.evidenceType === 'coverageSummaries' && row.sourceMetric === 'accessLogCount');
+    assert.ok(accessCoverage);
+    const { coverageStatus, expectedRows, includedRows, missingRows, coveredEvidenceType } = accessCoverage.data;
+    assert.deepEqual({ coverageStatus, expectedRows, includedRows, missingRows, coveredEvidenceType }, {
+        coverageStatus: 'sampled_compact_rows', expectedRows: 10, includedRows: 2, missingRows: 8, coveredEvidenceType: 'accessLogs'
+    });
     assert.equal(Object.hasOwn(cloudflarePackages[0], 'historicalComparisons'), false);
     assert.equal(Object.hasOwn(cloudflarePackages[0], 'knowledgeGrounding'), false);
     assert.equal(Object.hasOwn(cloudflarePackages[0], 'previousDomainAnalysis'), false);
@@ -1268,7 +1276,7 @@ test('Cloudflare selected-domain prompt and output stay readable and domain-spec
     assert.equal(Object.hasOwn(cloudflarePackages[0], 'domainRunAudit'), false);
     assert.equal(Object.hasOwn(cloudflarePackages[0], 'tokenTracking'), false);
     assert.equal(Object.hasOwn(cloudflarePackages[0], 'evidenceBatchPlan'), false);
-    assert.equal(cloudflareOptions.maxTokens, 6000);
+    assert.equal(cloudflareOptions.maxTokens, 10000);
     assert.ok(Buffer.byteLength(prompts[0], 'utf8') < 40000);
     for (const forbidden of ['previousDomainAnalysis', 'historicalComparisons', 'domainRunAudit', 'tokenTracking', 'evidenceBatchPlan', 'dataLineage']) {
         assert.doesNotMatch(prompts[0], new RegExp(forbidden));
@@ -1409,13 +1417,18 @@ test('Applications selected-domain preparation uses one strict compact governanc
     const batchPackage = service.buildDomainBatchPackage(packageResult.package, packageResult.allEvidence, 1, 1);
     assert.equal(batchPackage.contextType, 'stackctrl_enterprise_applications_strict_compact');
     assert.equal(batchPackage.batchMetadata.totalBatches, 1);
-    assert.ok(batchPackage.evidence.length <= 100);
+    assert.equal(batchPackage.evidence.length, 80);
+    assert.deepEqual(batchPackage.evidence.map(row => row.entityKey).sort(),
+        Array.from({ length: 80 }, (_, index) => `app-${index + 1}`).sort());
     assert.ok(batchPackage.evidenceGroups.highRiskApps.length <= 10);
     assert.ok(batchPackage.evidenceGroups.externalApps.length <= 10);
     assert.ok(batchPackage.evidenceGroups.excessivePermissionApps.length <= 10);
     assert.ok(batchPackage.evidenceGroups.highAccessApps.length <= 10);
     assert.ok(batchPackage.evidenceGroups.groupAssignedApps.length <= 10);
     assert.ok(batchPackage.evidenceGroups.staleOrUnreviewedApps.length <= 10);
+    assert.ok(batchPackage.evidenceGroups.applicationInventory.every(row => row.sourceMetric === 'totalApplications'));
+    assert.ok(batchPackage.evidenceGroups.highRiskApps.some(row =>
+        row.data.governanceCategories.includes('excessivePermissionApps')));
     for (const forbidden of ['previousDomainAnalysis', 'historicalComparisons', 'dataLineage', 'domainRunAudit', 'tokenTracking', 'evidenceBatchPlan']) {
         assert.equal(Object.hasOwn(batchPackage, forbidden), false);
     }
@@ -1594,7 +1607,8 @@ test('Enterprise warns on missing Identity evidence and continues with stale sav
             assert.equal(result.status, 'completed_with_warnings');
             assert.equal(result.domains[0].analysis.evidenceLimitations.recordsSent, 0);
         } else {
-            assert.match(result.domains[0].analysis.missingDataWarnings.join(' '), /source_stale.*180.*2026-06-22T05:00:00.000Z/i);
+            assert.match(result.domains[0].analysis.missingDataWarnings.join(' '),
+                /Identity Protection evidence is stale \(180 minutes old\); latest stored evidence was used from 2026-06-22T05:00:00\.000Z/);
             assert.equal(result.domains[0].analysis.evidenceLimitations.recordsSent, 1);
         }
     }
@@ -1835,11 +1849,13 @@ test('enterprise invalid JSON triggers repair retry and stores repaired batch de
     });
 
     const result = await service.runEnterpriseReport({ companyId: 1, snapshotId: 77, domainKeys: ['identity'], includeSynthesis: false });
-    assert.equal(result.status, 'completed_with_warnings');
+    assert.equal(result.status, 'completed');
     assert.equal(azureCalls, 2);
     const batchWrite = calls.find(call => call.sql.includes('StackCTRLTenantDomainIntelligenceBatches'));
     assert.ok(batchWrite);
     assert.match(batchWrite.params.join(' '), /"jsonRepaired":true/);
+    assert.match(batchWrite.params.join(' '), /"jsonRepairMethod":"azure_repair"/);
+    assert.equal(result.domains[0].analysis.evidenceLimitations.complete, true);
 });
 
 test('enterprise domain batch locally recovers a long unterminated Azure string', async () => {
@@ -2220,7 +2236,10 @@ test('Enterprise Email currentMetrics follow stored dashboard metrics and prepar
                 evidence: [
                     { evidenceType: 'alerts', data: Array.from({ length: 6 }, (_, index) => ({ id: `alert-${index + 1}` })) },
                     { evidenceType: 'incidents', data: [] },
-                    { evidenceType: 'mailActivityUsers', data: Array.from({ length: 36 }, (_, index) => ({ userPrincipalName: `user${index + 1}` })) }
+                    { evidenceType: 'mailActivityUsers', data: Array.from({ length: 36 }, (_, index) => ({
+                        userPrincipalName: `user${index + 1}`,
+                        ...(index < 10 ? { sendCount: index + 1, lastActivityDate: '2026-06-22' } : {})
+                    })) }
                 ]
             }]
         })
@@ -2236,11 +2255,17 @@ test('Enterprise Email currentMetrics follow stored dashboard metrics and prepar
         assert.equal(packageResult.package.currentMetrics[metric], dashboardMetrics[metric], `currentMetrics.${metric}`);
     }
     assert.equal(packageResult.package.dataLineage.sourceBuilder, 'storedStackCTRLEmailEvidence');
-    assert.equal(packageResult.audit.stackCTRLDataCount, 23);
-    assert.equal(packageResult.audit.evidenceIncludedCount, 23);
+    assert.equal(packageResult.audit.stackCTRLDataCount, 59);
+    assert.equal(packageResult.audit.evidenceIncludedCount, 59);
     assert.equal(packageResult.audit.evidenceOmittedCount, 0);
     assert.equal(packageResult.allEvidence.filter(row => row.evidenceType === 'securityAlerts').length, 6);
-    assert.equal(packageResult.allEvidence.some(row => row.evidenceType === 'mailActivityUsers'), false);
+    const mailboxRows = packageResult.allEvidence.filter(row => row.evidenceType === 'mailActivityUsers');
+    assert.deepEqual(mailboxRows.map(row => row.entityKey), Array.from({ length: 36 }, (_, index) => `user${index + 1}`));
+    assert.ok(mailboxRows.every(row => row.sourceMetric === 'activeMailboxes' && row.data.contextOnly === true));
+    assert.equal(mailboxRows[10].data.sendCount, null);
+    assert.equal(mailboxRows[10].data.totalMailActivity, null);
+    assert.equal(packageResult.allEvidence.filter(row => row.evidenceType === 'inactiveMailboxes').length, 0);
+    assert.equal(packageResult.allEvidence.filter(row => row.evidenceType === 'highVolumeMailboxes').length, 10);
     assert.equal(packageResult.allEvidence.some(row => row.evidenceType === 'mailflowSummary'), true);
     assert.ok(packageResult.allEvidence.filter(row => row.evidenceType === 'highVolumeMailboxes').length <= 10);
     assert.equal(packageResult.sourceAlignment.mismatches.length, 0);
@@ -2726,12 +2751,48 @@ test('Enterprise pipeline continues to later domains when one domain has limited
     });
 
     assert.equal(result.status, 'completed_with_warnings');
+    assert.deepEqual(result.domains.map(domain => domain.domainKey), ['devices', 'applications']);
     assert.equal(result.domains[0].status, 'completed_with_warnings');
     assert.equal(result.domains[0].analysis.evidenceLimitations.recordsSent, 0);
     assert.equal(result.domains[1].status, 'completed');
     assert.equal(result.domains[1].analysis.evidenceLimitations.recordsSent, 2);
     assert.equal(azureCalls, 1);
     assert.equal(result.terminalError, null);
+});
+
+test('enterprise report rejects a snapshot outside the requested company before analysing or publishing it', async t => {
+    const azureOpenAI = { createJsonCompletion: t.mock.fn() };
+    const schedulerService = { getHistoricalSnapshotContext: t.mock.fn() };
+    const pool = {
+        query: t.mock.fn(async (sql, params) => {
+            if (sql.includes('FROM StackCTRLEnterpriseReportRuns')) {
+                assert.deepEqual(params, [2]);
+                return [[]];
+            }
+            if (sql.includes('INSERT INTO StackCTRLEnterpriseReportRuns')) {
+                assert.equal(params[0], 2);
+                return [{ insertId: 211 }];
+            }
+            if (sql.includes('FROM StackCTRLTenantEvidenceSnapshots WHERE')) {
+                assert.match(sql, /ID = \? AND CompanyID = \?/);
+                assert.deepEqual(params, [76, 2]);
+                return [[{ ID: 76, CompanyID: 1 }]]; // Even a mismatched returned row must fail scope validation.
+            }
+            if (sql.includes('UPDATE StackCTRLEnterpriseReportRuns')) {
+                assert.equal(params.at(-1), 211);
+                return [{ affectedRows: 1 }];
+            }
+            assert.fail('Unexpected query during cross-company snapshot rejection');
+        })
+    };
+    const service = createEnterpriseIntelligenceService({
+        pool, azureOpenAI, schedulerService, logger: { info() {}, warn() {}, error() {} }
+    });
+    await assert.rejects(service.runEnterpriseReport({
+        companyId: 2, snapshotId: 76, domainKeys: ['identity'], publishReport: true
+    }), { code: 'TENANT_SNAPSHOT_SCOPE_MISMATCH' });
+    assert.equal(azureOpenAI.createJsonCompletion.mock.callCount(), 0);
+    assert.equal(schedulerService.getHistoricalSnapshotContext.mock.callCount(), 0);
 });
 
 test('enterprise synthesis uses stored successful domain intelligence only', async () => {
@@ -2880,9 +2941,19 @@ test('enterprise token threshold switches later domains to safe batches instead 
         azureOpenAI: {
             async createJsonCompletion(options) {
                 azureCalls += 1;
-                const domainKey = options.messages[1].content.includes('"key":"applications"') ? 'applications' : 'identity';
+                const batch = JSON.parse(options.messages[1].content.split('STACKCTRL DOMAIN PACKAGE:\n')[1]);
+                const domainKey = batch.domain.key;
+                const data = domainResponse(domainKey);
+                if (domainKey === 'applications') {
+                    assert.equal(batch.evidence.length, 1, 'the advisory threshold applies the one-row fixture cap');
+                    const [app] = batch.evidence;
+                    data.recommendations = [{
+                        title: `Review ${app.data.applicationName}`,
+                        sourceMetric: app.sourceMetric, affectedEntityIds: [app.entityKey], recordIds: [app.entityKey]
+                    }];
+                }
                 return {
-                    data: domainResponse(domainKey), requestSizeBytes: 1000, responseSizeBytes: 1000, retryCount: 0,
+                    data, requestSizeBytes: 1000, responseSizeBytes: 1000, retryCount: 0,
                     usage: azureCalls === 1
                         ? { input_tokens: 9000, output_tokens: 2000, total_tokens: 11000 }
                         : { input_tokens: 100, output_tokens: 50, total_tokens: 150 }
@@ -2903,7 +2974,10 @@ test('enterprise token threshold switches later domains to safe batches instead 
     assert.equal(result.domains[1].analysis.evidenceLimitations.recordsSent, 3);
     assert.equal(result.domains[1].analysis.evidenceLimitations.recordsOmitted, 0);
     assert.equal(azureCalls, 4);
-    assert.ok(result.domains[1].analysis.recommendations.every(item => item.affectedEntities.length && item.evidenceRows.length));
+    const recommendations = result.domains[1].analysis.recommendations;
+    assert.equal(recommendations.length, 3);
+    assert.deepEqual(recommendations.flatMap(item => item.affectedEntities.map(entity => entity.entityId)).sort(), ['app-1', 'app-2', 'app-3']);
+    assert.ok(recommendations.every(item => item.evidenceRows.length === 1));
     assert.equal(result.domains.some(domain => domain.status === 'skipped_token_threshold'), false);
 });
 

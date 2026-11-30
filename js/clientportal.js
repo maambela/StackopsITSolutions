@@ -14349,6 +14349,7 @@ function getNetworkSectionKey(groupOrKey) {
 function getNetworkSectionStatus(data, groupOrKey, items = []) {
     const key = getNetworkSectionKey(groupOrKey);
     if (key === 'permissionMatrix' || key === 'account') return items.length ? 'available' : 'empty';
+    if (key === 'zones' && data.success === false) return 'error';
     const section = data.sections?.[key];
     if (section?.status) return section.status;
     return items.length ? 'available' : 'empty';
@@ -14367,6 +14368,9 @@ function getNetworkEvidenceStatusLabel(data, groupOrKey, items = []) {
 function getNetworkEvidenceEmptyText(data, group) {
     const section = data.sections?.[getNetworkSectionKey(group)];
     const status = getNetworkSectionStatus(data, group, group.items || []);
+    if (group.key === 'zones' && data.success === false) {
+        return `${group.title} could not be checked${data.message ? `: ${data.message}` : '.'}`;
+    }
     if (status === 'permission_unavailable') return `${group.title} is not available with the current Cloudflare token permissions.`;
     if (status === 'error') return `${group.title} is temporarily unavailable${section?.message ? `: ${section.message}` : '.'}`;
     if (status === 'not_requested') return `${group.title} was not collected in this refresh.`;
@@ -14422,7 +14426,11 @@ function getNetworkEvidenceGroups(data) {
             { label: 'Status', value: item => item.status },
             { label: 'Records', value: item => item.recordCount ?? 0 }
         ] },
-        { key: 'zones', title: 'Zones', items: data.zones, group: 'api' },
+        { key: 'zones', title: 'Cloudflare Zones', items: data.zones, group: 'infrastructure', showWhenEmpty: true, columns: [
+            { label: 'Zone', value: item => item.name || 'Unnamed zone' },
+            { label: 'Status', value: item => item.status || 'Not reported' },
+            { label: 'Zone ID', value: item => item.id || 'Not returned' }
+        ] },
         { key: 'sections', title: 'Endpoint Section Status', items: sectionEvidence, group: 'api', columns: [
             { label: 'Endpoint', value: item => item.label || item.key },
             { label: 'Status', value: item => item.status },
@@ -14573,6 +14581,7 @@ function networkEvidenceObjectHasData(value) {
 
 function networkEvidenceGroupHasRows(group) {
     const items = Array.isArray(group.items) ? group.items : [];
+    if (!items.length && group.showWhenEmpty) return true;
     if (!items.length) return false;
     if (items.length === 1 && items[0] && typeof items[0] === 'object' && !Array.isArray(items[0])) {
         return networkEvidenceObjectHasData(items[0]);
@@ -14811,6 +14820,16 @@ function setupNetworkEvidenceInteractions(content) {
 
 function renderNetworkSecurityOverview(data) {
     const overview = data.overview;
+    const zoneStatus = String(data.sections?.zones?.status || '').toLowerCase();
+    const zoneSummary = overview.zonesAvailable > 0
+        ? `${overview.zonesAvailable} configured`
+        : zoneStatus === 'permission_unavailable'
+            ? 'Permission unavailable'
+            : ['error', 'unavailable'].includes(zoneStatus)
+                ? 'Unavailable'
+                : zoneStatus === 'empty'
+                    ? 'None returned'
+                    : 'Not checked';
     const metrics = [
         { key: 'protectedApps', label: 'Protected Apps', value: overview.protectedApps, icon: 'fas fa-lock', evidenceLabel: 'Access applications' },
         { key: 'enrolledDevices', label: 'Enrolled Devices', value: overview.enrolledDevices, icon: 'fas fa-laptop', evidenceLabel: 'Device posture' },
@@ -14841,6 +14860,7 @@ function renderNetworkSecurityOverview(data) {
                 <div class="network-dashboard-list">
                     <div><span>Status</span><strong>${escapeIdentityText(overview.securityStatus)}</strong></div>
                     <div><span>Identity Provider</span><strong>${escapeIdentityText(overview.identityProvider)}</strong></div>
+                    <div><span>Cloudflare Zones</span><strong>${escapeIdentityText(zoneSummary)}</strong></div>
                     <div><span>Last Access Event</span><strong>${escapeIdentityText(formatNetworkSecurityDate(overview.lastAccessEvent))}</strong></div>
                     <div><span>Data Coverage</span><strong>${escapeIdentityText(overview.endpointFamilies ? `${overview.endpointFamiliesAvailable}/${overview.endpointFamilies} ready` : 'Not measured')}</strong></div>
                 </div>

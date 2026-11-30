@@ -52,6 +52,8 @@ const { createStackCTRLIntelligenceService } = require('./services/stackctrl-int
 const { reportingEnabled, reportingAllowed, requireReporting, assertReportingAllowed, runReporting, drainReporting } =
     require('./services/intelligence/reporting-policy');
 const { createSqlPayloadDiagnostics, onSqlPayloadConnection, sqlPayloadErrorMessage } = require('./services/intelligence/sql-payload-diagnostics');
+const { isChunkedSunbirdReport, loadSunbirdReportPayload, persistSunbirdReport } = require('./services/intelligence/sunbird-report-storage');
+const { withReportingRead } = require('./services/intelligence/reporting-read-budget');
 const { createStackCTRLIntelligenceScheduler, DEFAULT_OUTPUT_TYPES } = require('./services/intelligence/scheduler');
 const { buildSavedIdentityDashboard } = require('./services/intelligence/identity-dashboard-source');
 const { buildIdentityDashboardPayload } = require('./services/intelligence/identity-dashboard-processor');
@@ -3116,8 +3118,21 @@ const sunbirdReportStartup = reportingEnabled() ? setTimeout(runSunbirdReporting
 
 // --- END INVOICE AUTOMATION ---
 
-// Serve static files from the root directory (for CSS, JS, images)
-app.use(express.static(path.join(__dirname)));
+// Keep repository source, configuration, SQL and operator tools outside the public file surface.
+const servePublicAsset = express.static(__dirname);
+app.use((req, res, next) => {
+    let pathname;
+    try { pathname = decodeURIComponent(req.path); } catch { return next(); }
+    if (pathname.includes('\\') || pathname.split('/').some(part => part.startsWith('.'))) return next();
+    if (
+        /^\/[\w -]+\.html$/i.test(pathname) ||
+        /^\/(?:app\.js|Authentication\.js|latest\.css)$/i.test(pathname) ||
+        /^\/(?:css\/.+\.css|js\/.+\.js|Images\/.+\.(?:png|jpe?g|webp|svg|avif|mp4)|videos\/.+\.mp4)$/i.test(pathname) ||
+        /^\/architecture-editor(?:\/index\.html|\/)?$/i.test(pathname) ||
+        pathname === '/output/pdf/stackctrl-architecture.pdf'
+    ) return servePublicAsset(req, res, next);
+    next();
+});
 
 // Health check endpoint for Cloud Run and monitoring
 app.get('/health', (req, res) => {
@@ -5077,13 +5092,14 @@ async function loadSunbirdDailyReportSummaries(companyId, periodStart, periodEnd
          ORDER BY PeriodEnd ASC`,
         [companyId, periodStart, periodEnd]
     );
-    return rows.map(row => {
-        const payload = parseReportJson(row.Payload, {});
+    const summaries = [];
+    for (const row of rows) {
+        const payload = await loadSunbirdReportPayload(pool, companyId, row) || {};
         const summary = payload.summary || {};
         const failures = payload.analysis?.failures || payload.failures || [];
         const successes = payload.analysis?.successes || payload.successes || [];
         const recommendations = payload.analysis?.recommendations || payload.recommendations || [];
-        return {
+        summaries.push({
             id: row.ID,
             date: row.PeriodEnd,
             periodStart: row.PeriodStart,
@@ -5097,8 +5113,9 @@ async function loadSunbirdDailyReportSummaries(companyId, periodStart, periodEnd
             topFailure: failures[0]?.title || failures[0] || '',
             topRecommendation: recommendations[0]?.title || recommendations[0] || '',
             topSuccess: successes[0]?.title || successes[0] || ''
-        };
-    });
+        });
+    }
+    return summaries;
 }
 
 async function loadSunbirdLatestDailyReportSummary(companyId, before) {
@@ -5112,7 +5129,7 @@ async function loadSunbirdLatestDailyReportSummary(companyId, before) {
     );
     const row = rows[0];
     if (!row) return null;
-    const payload = parseReportJson(row.Payload, {});
+    const payload = await loadSunbirdReportPayload(pool, companyId, row) || {};
     const summary = payload.summary || {};
     const failures = payload.analysis?.failures || payload.failures || [];
     const successes = payload.analysis?.successes || payload.successes || [];
@@ -5142,39 +5159,12 @@ async function saveSunbirdReport(companyId, reportType, periodStart, periodEnd, 
     try {
         const payload = await buildSunbirdReportPayload(companyId, periodStart, periodEnd, includeAi, { enterpriseRunId });
         payload.generatedWithAi = includeAi;
-        const payloadJson = JSON.stringify(payload);
-        console.log('[Reports Generate] payload prepared', JSON.stringify({
-            companyId,
-            reportType,
-            payloadBytes: Buffer.byteLength(payloadJson),
-            domainCount: Array.isArray(payload?.domainInsights?.domains) ? payload.domainInsights.domains.length : 0,
-            enterpriseRunId: payload.enterpriseRunId || null,
-            hasFinalSynthesis: Boolean(payload?.finalSynthesis?.finalSynthesis)
-        }));
-        const [result] = await pool.query(
-            `INSERT INTO SunbirdReports
-             (CompanyID, ReportType, PeriodStart, PeriodEnd, HealthScore, ReportStatus, Payload, GeneratedByUserID, EnterpriseRunID, EnterpriseSnapshotID, IsCurrent, PublishedAt)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
-            [
-                companyId,
-                reportType,
-                periodStart,
-                periodEnd,
-                payload.summary.healthScore,
-                payload.summary.status,
-                payloadJson,
-                generatedByUserId,
-                Number(payload.enterpriseRunId || enterpriseRunId || 0) || null,
-                Number(payload.domainInsights?.latestSnapshotId || 0) || null
-            ]
-        );
-        if (publishCurrent && reportType === 'daily') {
-            await pool.query("UPDATE SunbirdReports SET IsCurrent = 0 WHERE CompanyID = ? AND ReportType = 'daily'", [companyId]);
-            await pool.query("UPDATE SunbirdReports SET IsCurrent = 1, PublishedAt = NOW() WHERE ID = ? AND CompanyID = ?", [result.insertId, companyId]);
-        }
+        const id = await persistSunbirdReport(pool, {
+            companyId, reportType, periodStart, periodEnd, payload, generatedByUserId, enterpriseRunId, publishCurrent
+        });
         await writeSunbirdReportLog({
             companyId,
-            reportId: result.insertId,
+            reportId: id,
             eventType: `${reportType}_report_generated`,
             status: 'success',
             message: `${reportType === 'daily' ? 'Daily evidence snapshot' : `${reportType} report`} completed with a ${payload.summary.healthScore}% health score.`,
@@ -5188,13 +5178,13 @@ async function saveSunbirdReport(companyId, reportType, periodStart, periodEnd, 
             },
             actorUserId: generatedByUserId
         });
-        return { id: result.insertId, payload };
+        return { id, payload };
     } catch (error) {
         await writeSunbirdReportLog({
             companyId,
             eventType: `${reportType}_report_generation_failed`,
             status: 'failed',
-            message: `${reportType} report generation failed: ${error.message}`,
+            message: `${reportType} report generation failed: ${sqlPayloadErrorMessage(error)}`,
             metadata: { periodStart, periodEnd },
             actorUserId: generatedByUserId
         });
@@ -5309,7 +5299,7 @@ async function finalizeSunbirdDailyAutomation({ companyId, run = {}, now = new D
             if (rows[0]) {
                 report = {
                     id: Number(rows[0].ID),
-                    payload: parseReportJson(rows[0].Payload, {}),
+                    payload: await loadSunbirdReportPayload(pool, companyId, rows[0]) || {},
                     emailStatus: rows[0].EmailStatus || 'not-sent'
                 };
                 state.reportId = report.id;
@@ -7320,7 +7310,9 @@ app.get('/api/sunbird/reports', authenticateToken, async (req, res) => {
             const analysis = payload?.analysis || {};
             return {
                 ...row,
+                HasDomains: Boolean(payload?.hasDomains || payload?.domainInsights?.domains?.length),
                 HasIntelligence: payload?.generatedWithAi === true
+                    || payload?.hasIntelligence === true
                     || Boolean(payload?.finalSynthesis)
                     || /Final enterprise synthesis/i.test(String(analysis?.generatedBy || ''))
                     ? 1
@@ -7368,21 +7360,32 @@ app.get('/api/sunbird/reports', authenticateToken, async (req, res) => {
         );
         operation.step('identity_intelligence_loaded', { risks: identityDomain.intelligenceOutput.risks.length });
         const preferredDetailedRow =
-            detailedReports.find(row => Number(row.HasIntelligence) === 1 && parseReportJson(row.Payload, null)?.domainInsights?.domains?.length) ||
-            detailedReports.find(row => parseReportJson(row.Payload, null)?.domainInsights?.domains?.length) ||
+            detailedReports.find(row => Number(row.HasIntelligence) === 1 && row.HasDomains) ||
+            detailedReports.find(row => row.HasDomains) ||
             detailedReports.find(row => Number(row.HasIntelligence) === 1) ||
             detailedReports[0] ||
             null;
-        const latestReport = liveReport || safelyBuildSunbirdReportView(
-            'Saved latest-report snapshot',
-            () => buildSunbirdLatestReportSnapshot(preferredDetailedRow)
-        );
-        const overview = safelyBuildSunbirdReportView(
-            'Report overview',
-            () => buildSunbirdLiveOverview(liveReport)
-                || buildSunbirdReportListOverview(preferredDetailedRow || overviewRows[0] || rows[0]),
-            () => buildSunbirdReportListOverview(null)
-        );
+        const saved = preferredDetailedRow ? { ...preferredDetailedRow, Payload: parseReportJson(preferredDetailedRow.Payload, null) } : null;
+        const buildViews = row => ({
+            latestReport: liveReport || safelyBuildSunbirdReportView('Saved latest-report snapshot', () => buildSunbirdLatestReportSnapshot(row)),
+            overview: safelyBuildSunbirdReportView(
+                'Report overview',
+                () => buildSunbirdLiveOverview(liveReport) || buildSunbirdReportListOverview(row || overviewRows[0] || rows[0]),
+                () => buildSunbirdReportListOverview(null)
+            )
+        });
+        let views;
+        if (!liveReport && isChunkedSunbirdReport(saved?.Payload)) {
+            try {
+                views = await withReportingRead(res, async () => buildViews({
+                    ...saved, Payload: await loadSunbirdReportPayload(pool, context.companyId, saved)
+                }));
+            } catch (error) {
+                if (error.code !== 'REPORTING_READ_BUSY') throw error;
+                operation.step('saved_report_hydration_deferred', { reportId: saved.ID });
+            }
+        }
+        const { latestReport, overview } = views || buildViews(saved);
         try {
             await withSunbirdReportTimeout(
                 () => writeSunbirdReportLog({
@@ -7571,73 +7574,72 @@ app.get('/api/sunbird/reports/:id/pdf', authenticateToken, async (req, res) => {
         const reportContext = await getReportContext(req, res);
         if (!reportContext) return;
         const { context } = reportContext;
-        
-        console.log(`[Reports] PDF generation starting for report #${req.params.id}`);
-        
+        return await withReportingRead(res, async () => {
+            console.log(`[Reports] PDF generation starting for report #${req.params.id}`);
+
         const [rows] = await pool.query(
-            'SELECT ID, Payload, PeriodStart, PeriodEnd FROM SunbirdReports WHERE ID = ? AND CompanyID = ? LIMIT 1',
-            [req.params.id, context.companyId]
-        );
-        if (!rows.length) return res.status(404).json({ success: false, message: 'Report not found' });
-        
-        const report = parseReportJson(rows[0].Payload, {});
-        report.period = {
-            ...(report.period || {}),
-            start: rows[0].PeriodStart ? new Date(rows[0].PeriodStart).toISOString() : report.period?.start,
-            end: rows[0].PeriodEnd ? new Date(rows[0].PeriodEnd).toISOString() : report.period?.end
-        };
-        
-        // Generate PDF with timeout protection
+                'SELECT ID, Payload, PeriodStart, PeriodEnd FROM SunbirdReports WHERE ID = ? AND CompanyID = ? LIMIT 1',
+                [req.params.id, context.companyId]
+            );
+            if (!rows.length) return res.status(404).json({ success: false, message: 'Report not found' });
+
+        const report = await loadSunbirdReportPayload(pool, context.companyId, rows[0]) || {};
+            report.period = {
+                ...(report.period || {}),
+                start: rows[0].PeriodStart ? new Date(rows[0].PeriodStart).toISOString() : report.period?.start,
+                end: rows[0].PeriodEnd ? new Date(rows[0].PeriodEnd).toISOString() : report.period?.end
+            };
+
         let pdf;
-        try {
-            pdf = await Promise.race([
-                generateSunbirdReportPdf(report, rows[0].ID),
-                new Promise((_, reject) => 
-                    setTimeout(() => reject(new Error('PDF generation timeout (>60s)')), 60000)
-                )
-            ]);
-        } catch (genErr) {
-            console.error(`[Reports] PDF generation failed for report #${req.params.id}:`, genErr.message);
-            return res.status(503).json({ 
-                success: false, 
-                message: `PDF generation failed: ${genErr.message}. Please try again in a moment.`,
-                error: process.env.NODE_ENV === 'development' ? genErr.message : undefined
-            });
-        }
-        
+            try {
+                pdf = await withSunbirdReportTimeout(() => generateSunbirdReportPdf(report, rows[0].ID), 60000, 'PDF generation');
+            } catch (genErr) {
+                console.error(`[Reports] PDF generation failed for report #${req.params.id}:`, genErr.message);
+                return res.status(503).json({
+                    success: false,
+                    message: `PDF generation failed: ${genErr.message}. Please try again in a moment.`,
+                    error: process.env.NODE_ENV === 'development' ? genErr.message : undefined
+                });
+            }
+
         const filename = `StackCTRL-${String(report.companyName || 'report').replace(/[^a-z0-9]+/gi, '-')}-${new Date(rows[0].PeriodEnd).toISOString().slice(0, 10)}.pdf`;
-        
+
         console.log(`[Reports] PDF generated successfully for report #${req.params.id} (${pdf.length} bytes, ${Date.now() - startTime}ms)`);
-        
+
         await writeSunbirdReportLog({
-            companyId: context.companyId,
-            reportId: rows[0].ID,
-            eventType: 'pdf_downloaded',
-            status: 'success',
-            message: `${filename} downloaded from the report center.`,
-            metadata: { filename, bytes: pdf.length },
-            actorUserId: req.user.id || null
-        });
-        
+                companyId: context.companyId,
+                reportId: rows[0].ID,
+                eventType: 'pdf_downloaded',
+                status: 'success',
+                message: `${filename} downloaded from the report center.`,
+                metadata: { filename, bytes: pdf.length },
+                actorUserId: req.user.id || null
+            });
+
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-        res.setHeader('Content-Length', pdf.length);
-        res.send(pdf);
+            res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+            res.setHeader('Content-Length', pdf.length);
+            res.send(pdf);
+        });
     } catch (error) {
+        if (error.code === 'REPORTING_READ_BUSY') {
+            res.set('Retry-After', '2');
+            return res.status(503).json({ success: false, message: error.message });
+        }
         console.error('[Reports] PDF endpoint error:', error);
         const duration = Date.now() - startTime;
-        
+
         // Check if it's a memory issue
         if (error.message && error.message.includes('memory')) {
-            return res.status(503).json({ 
-                success: false, 
+            return res.status(503).json({
+                success: false,
                 message: 'Server memory limit reached. Please try again in a moment.',
                 error: process.env.NODE_ENV === 'development' ? error.message : undefined
             });
         }
-        
-        res.status(500).json({ 
-            success: false, 
+
+        res.status(500).json({
+            success: false,
             message: error.message || 'Failed to generate PDF',
             error: process.env.NODE_ENV === 'development' ? error.message : undefined
         });
@@ -19433,7 +19435,6 @@ IMPORTANT: If they ask about making a payment, tell them you can generate a secu
 //==================================================================================================================================//
 
 // Serve static files from the project root directory
-app.use(express.static(__dirname));
 
 // Fallback to signin.html for root requests
 app.get('/', (req, res) => {

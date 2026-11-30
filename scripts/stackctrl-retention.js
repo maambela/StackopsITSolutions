@@ -1,6 +1,6 @@
 const fs = require('node:fs/promises');
 const mysql = require('mysql2/promise');
-const { planCompany1Retention, applyCompany1Retention } = require('../services/intelligence/network-evidence-retention');
+const { planCompany1Retention, applyCompany1Retention, planNetworkHistoryRetention } = require('../services/intelligence/network-evidence-retention');
 const { assessLargeTableStorage } = require('../services/intelligence/large-table-storage-plan');
 
 async function assess(pool, before, rangeFile) {
@@ -19,9 +19,11 @@ async function assess(pool, before, rangeFile) {
 
 async function main() {
     const [mode, value, cursor, ...extra] = process.argv.slice(2);
-    if (!['--dry-run', '--apply-approved', '--assess-large-tables'].includes(mode) || !value ||
-        extra.length || (mode === '--apply-approved' && cursor !== undefined)) {
-        throw new Error('Usage: --assess-large-tables YYYY-MM-DD [id-ranges.json], --dry-run YYYY-MM-DD [afterId], or --apply-approved reviewed-approval.json');
+    if (!['--dry-run', '--apply-approved', '--assess-large-tables', '--plan-network-history'].includes(mode) || !value ||
+        extra.length > (mode === '--plan-network-history' ? 1 : 0) ||
+        (mode === '--plan-network-history' && !/^[1-9][0-9]*$/.test(cursor || '')) ||
+        (mode === '--apply-approved' && cursor !== undefined)) {
+        throw new Error('Usage: --plan-network-history YYYY-MM-DD companyId [options.json], --assess-large-tables YYYY-MM-DD [id-ranges.json], --dry-run YYYY-MM-DD [afterId], or --apply-approved reviewed-approval.json');
     }
     const { DB_HOST, DB_SOCKET_PATH, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME } = process.env;
     if ((!DB_HOST && !DB_SOCKET_PATH) || !DB_USER || !DB_NAME) throw new Error('Supply explicit database connection settings.');
@@ -33,6 +35,10 @@ async function main() {
         let result;
         if (mode === '--assess-large-tables') result = await assess(pool, value, cursor);
         else if (mode === '--dry-run') result = await planCompany1Retention(pool, { before: value, afterId: Number(cursor ?? 0) });
+        else if (mode === '--plan-network-history') {
+            const options = extra[0] ? JSON.parse((await fs.readFile(extra[0], 'utf8')).replace(/^\uFEFF/, '')) : {};
+            result = await planNetworkHistoryRetention(pool, { ...options, before: value, companyId: Number(cursor) });
+        }
         else result = await applyCompany1Retention(pool, JSON.parse(await fs.readFile(value, 'utf8')));
         console.log(JSON.stringify(result, null, 2));
     } finally {

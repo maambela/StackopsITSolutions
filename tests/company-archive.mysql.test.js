@@ -11,7 +11,15 @@ const mysql = require('mysql2/promise');
 const { policies } = require('../services/intelligence/company-archive-catalog');
 const { exportArchive, verifyArchive, reconcileArchive, restoreArchive } = require('../services/intelligence/company-archive');
 const { planTenantSnapshotRetention } = require('../services/intelligence/company-archive-retention');
+const { planArchiveCleanup, applyIsolatedArchiveCleanup } = require('../services/intelligence/company-archive-cleanup');
+const { buildSnapshotCoverage, reconcileSnapshotCoverage, prepareFirstSnapshotBatch, restoreSnapshotGroup, applyIsolatedSnapshotGroup, sha, serialized } =
+    require('../services/intelligence/snapshot-cleanup-verification');
 const { NETWORK_EVIDENCE_SCHEMA } = require('../services/intelligence/network-evidence-store');
+const { readFileSync } = require('node:fs');
+const { inflateRawSync } = require('node:zlib');
+const { createIntelligencePayloadWriter, loadIntelligencePayload } = require('../services/intelligence/intelligence-payload-chunks');
+const { loadSunbirdReportPayload } = require('../services/intelligence/sunbird-report-storage');
+const { prepareChunkedSnapshot, loadTenantSnapshot } = require('../services/intelligence/tenant-snapshot-storage');
 
 test('Company 1 archive checkpoints, source reconciliation and isolated restoration on real MySQL', {
     skip: process.env.STACKCTRL_ARCHIVE_ISOLATED_MYSQL_TEST !== '1',
@@ -47,7 +55,9 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         for (const statement of NETWORK_EVIDENCE_SCHEMA) await connection.query(statement);
         for (const [name, policy] of Object.entries(policies)) {
             if (!policy.required || name.startsWith('StackCTRLNetworkEvidence')) continue;
-            const extra = name === 'StackCTRLIntelligenceScheduleRuns' ? ', RunType VARCHAR(40) NOT NULL' : '';
+            const extra = name === 'StackCTRLIntelligenceScheduleRuns' ? ', RunType VARCHAR(40) NOT NULL'
+                : name === 'StackCTRLIntelligenceMetrics' ? ', SnapshotID BIGINT, SourceStatusID BIGINT, ' +
+                    'KEY idx_metric_snapshot (SnapshotID), KEY idx_metric_source_status (SourceStatusID)' : '';
             await connection.query('CREATE TABLE ?? (ID BIGINT UNSIGNED PRIMARY KEY, CompanyID BIGINT NOT NULL, ' +
                 'Body JSON, Bits BIT(8), BinaryData BLOB, Amount DECIMAL(30,10), ObservedAt TIMESTAMP(6), ' +
                 'CreatedAt DATETIME NOT NULL DEFAULT \'2020-01-01 00:00:00\', ' +
@@ -56,8 +66,14 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         }
         await connection.query('CREATE TABLE StackCTRLTenantAIOutputs (ID BIGINT PRIMARY KEY, CompanyID BIGINT, SnapshotID BIGINT UNSIGNED, ' +
             'FOREIGN KEY (SnapshotID) REFERENCES StackCTRLTenantEvidenceSnapshots(ID)) ENGINE=InnoDB');
+        await connection.query('CREATE TABLE StackCTRLIntelligenceSourceStatus (ID BIGINT PRIMARY KEY, CompanyID BIGINT, SnapshotID BIGINT, ' +
+            'KEY idx_source_status_snapshot (SnapshotID)) ENGINE=InnoDB');
         await connection.query('CREATE TABLE StackCTRLRawSecurityRecords (CompanyID BIGINT NOT NULL, RecordKey CHAR(64) NOT NULL, ' +
-            'RecordJson JSON, PRIMARY KEY (CompanyID,RecordKey)) ENGINE=InnoDB');
+            'EventTime VARCHAR(32), LastRetrievedAt VARCHAR(32), RecordJson JSON, PRIMARY KEY (CompanyID,RecordKey)) ENGINE=InnoDB');
+        await connection.query(readFileSync(require.resolve('../sql/stackctrl-intelligence-payload-chunks.sql'), 'utf8'));
+        await connection.query('ALTER TABLE SunbirdReports ADD Payload LONGTEXT, ADD EnterpriseSnapshotID BIGINT');
+        await connection.query('ALTER TABLE StackCTRLIntelligenceScheduleRuns ADD SnapshotID BIGINT, ADD CollectionSummaryJson JSON');
+        await connection.query('ALTER TABLE StackCTRLTenantEvidenceSnapshots ADD TenantKey VARCHAR(128), ADD ContextJson JSON, ADD MetricsJson JSON, ADD EvidenceJson JSON');
     }
     try {
         targetAdmin = await mysql.createConnection(targetOptions);
@@ -85,13 +101,38 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
             [[[3,1,largeJson,'2020-01-02'], [4,1,largeJson,'2020-01-01'],
                 ...Array.from({ length: 14 }, (_, index) => [10 + index, 1, null, '2020-01-01'])]]);
         await source.query('INSERT INTO StackCTRLTenantAIOutputs VALUES (9,1,3)');
+        await source.query("UPDATE StackCTRLTenantEvidenceSnapshots SET Body=JSON_SET(Body,'$.comparison',JSON_OBJECT('previousSnapshotId','11')) WHERE ID=3");
+        await source.query('INSERT INTO StackCTRLIntelligenceSourceStatus VALUES (19,1,10)');
+        await source.query('INSERT INTO StackCTRLIntelligenceMetrics (ID,CompanyID,SnapshotID,SourceStatusID) VALUES (19,1,10,19)');
         await source.query("INSERT INTO StackCTRLIntelligenceScheduleRuns (ID,CompanyID,RunType) VALUES (1,1,'graph_collection_claim'),(2,1,'manual_snapshot')");
         await source.query('UPDATE StackCTRLIntelligenceScheduleRuns SET Body = ? WHERE ID = 2', [largeJson]);
         for (const table of ['SunbirdReports', 'StackCTRLIdentityUserEvidence', 'StackCTRLIntelligenceMetrics', 'StackCTRLSecurityEvidence']) {
             await source.query('INSERT INTO ?? (ID,CompanyID,Body) VALUES (8,1,?)', [table, largeJson]);
         }
-        await source.query('INSERT INTO StackCTRLRawSecurityRecords VALUES (1, ?, ?), (25, ?, ?)',
-            ['a'.repeat(64), largeJson, 'b'.repeat(64), payload]);
+        const frozen = { summary: { healthScore: 87 }, note: 'frozen archive fixture 🙂'.repeat(16000) };
+        const documents = new Map();
+        const snapshotWriter = createIntelligencePayloadWriter({ query: (_operation, sql, values) => source.query(sql, values) }, 1, 'snapshot');
+        const context = { ...frozen, evidence: [], metrics: {} };
+        const contextJson = prepareChunkedSnapshot({ context, evidence: [], metrics: {} }, snapshotWriter);
+        await snapshotWriter.persist(18);
+        await source.query("UPDATE StackCTRLTenantEvidenceSnapshots SET TenantKey='fixture', ContextJson=?, MetricsJson=JSON_OBJECT(), EvidenceJson=JSON_ARRAY() WHERE CompanyID=1 AND ID=18",
+            [contextJson]);
+        for (const [ownerType, ownerId] of [['schedule', 2], ['report', 8]]) {
+            const writer = createIntelligencePayloadWriter({ query: (_operation, sql, values) => source.query(sql, values) }, 1, ownerType);
+            documents.set(ownerType, writer.reference(frozen));
+            await writer.persist(ownerId);
+        }
+        await source.query('UPDATE StackCTRLIntelligenceScheduleRuns SET SnapshotID=18, CollectionSummaryJson=? WHERE CompanyID=1 AND ID=2',
+            [JSON.stringify(documents.get('schedule'))]);
+        await source.query('UPDATE SunbirdReports SET EnterpriseSnapshotID=18, Payload=? WHERE CompanyID=1 AND ID=8',
+            [JSON.stringify({ summary: frozen.summary, $stackctrlReportPayload: documents.get('report') })]);
+        const [[legacyChunk]] = await source.query("SELECT ID, Payload FROM StackCTRLIntelligencePayloadChunks WHERE CompanyID=1 AND OwnerType='schedule' AND Ordinal=0");
+        await source.query('UPDATE StackCTRLIntelligencePayloadChunks SET Payload=? WHERE ID=?',
+            [inflateRawSync(Buffer.from(legacyChunk.Payload.slice(1), 'base64')).toString('base64'), legacyChunk.ID]);
+        await source.query('INSERT INTO StackCTRLRawSecurityRecords VALUES ?', [[
+            [1, 'a'.repeat(64), '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z', largeJson],
+            [25, 'a'.repeat(64), '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z', payload]
+        ]]);
         await source.query(
             'INSERT INTO StackCTRLNetworkEvidenceSnapshots (ID,CompanyID,TenantKey,CollectionTrigger,SourceEndpoint,CollectionStatus,' +
             'IsComplete,CollectedAt,EvidenceRecordCount,ServiceCoverageJson,AccessActivityJson,DashboardMetricsJson,SourceAuditJson,EvidenceSha256) ' +
@@ -273,7 +314,8 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         assert.ok(plan.rows[0].holds.includes('StackCTRLTenantAIOutputs'));
         assert.equal(plan.rows[1].disposition, 'pending_live_and_external_dependency_checks');
         assert.ok(plan.rows.slice(-2).every(row => row.holds.includes('latest_or_previous_snapshot')));
-        assert.ok(plan.unverifiedDependencyColumns.includes('StackCTRLIntelligenceSourceStatus.SnapshotID'));
+        assert.ok(!plan.unverifiedDependencyColumns.includes('StackCTRLIntelligenceSourceStatus.SnapshotID'));
+        assert.ok(plan.unverifiedDependencyColumns.includes('StackCTRLCompactIntelligenceContexts.SnapshotID'));
         const reconcileReads = [];
         const reconciled = await reconcileArchive(archive, async () => {
             const connection = await openReader();
@@ -298,6 +340,14 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         await assert.rejects(restoreArchive(archive, openSource), /separate server/);
         await restoreArchive(archive, openTarget);
         await restoreArchive(archive, openTarget);
+        assert.ok(checked.tables.StackCTRLIntelligencePayloadChunks.rows >= 3);
+        const [[restoredRun]] = await target.query('SELECT ID, SnapshotID, CollectionSummaryJson FROM StackCTRLIntelligenceScheduleRuns WHERE CompanyID=1 AND ID=2');
+        const [[restoredSnapshot]] = await target.query('SELECT * FROM StackCTRLTenantEvidenceSnapshots WHERE CompanyID=1 AND ID=?', [restoredRun.SnapshotID]);
+        const [[restoredReport]] = await target.query('SELECT ID, Payload, EnterpriseSnapshotID FROM SunbirdReports WHERE CompanyID=1 AND ID=8');
+        assert.equal(restoredReport.EnterpriseSnapshotID, restoredSnapshot.ID);
+        assert.deepEqual((await loadTenantSnapshot(target, restoredSnapshot, { companyId: 1 })).ContextJson, context);
+        assert.deepEqual(await loadIntelligencePayload(target, { companyId: 1, ownerType: 'schedule', ownerId: restoredRun.ID }, restoredRun.CollectionSummaryJson), frozen);
+        assert.deepEqual(await loadSunbirdReportPayload(target, 1, restoredReport), frozen);
         await target.query("SET SESSION time_zone = '+00:00'");
         const [restored] = await target.query('SELECT CAST(ID AS CHAR) AS ID, HEX(Bits) AS Bits, HEX(BinaryData) AS Bytes,' +
             ' Amount, DATE_FORMAT(ObservedAt, \'%Y-%m-%d %H:%i:%s.%f\') AS ObservedAt, Body FROM StackCTRLTenantEvidenceSnapshots WHERE ID >= 9007199254740992 ORDER BY ID');
@@ -323,6 +373,104 @@ test('Company 1 archive checkpoints, source reconciliation and isolated restorat
         await fs.writeFile(first, initialBytes.subarray(0, 24));
         await assert.rejects(verifyArchive(archive), /archive segment|unexpected end/i);
         t.diagnostic('Verified immutable resume, a disconnected source socket, lossless field types, Phase 4 reads, and drift and corruption detection.');
+
+        await fs.writeFile(first, initialBytes);
+        const rawTable = 'StackCTRLRawSecurityRecords';
+        await source.query('INSERT INTO StackCTRLRawSecurityRecords (CompanyID,RecordKey) VALUES (1,?)', ['b'.repeat(64)]);
+        const planning = await openReader();
+        const dryRun = await planArchiveCleanup(archive, planning, rawTable).finally(() => planning.end());
+        assert.deepEqual(dryRun.items.map(row => row.status), ['ready_for_isolated_review', 'missing_from_archive']);
+        const { planHash, deletionAuthorized, ...approvedPlan } = dryRun;
+        assert.equal(deletionAuthorized, false);
+        const approval = { plan: approvedPlan, planHash, keys: ['a'.repeat(64)],
+            attestation: 'APPROVE ISOLATED COMPANY 1 RAW CLEANUP AFTER DEPENDENCY REVIEW' };
+        const events = [];
+        const progress = { hasIntent: async batch => events.some(event => event.event === 'intent' && event.batch === batch),
+            record: async event => { events.push(event); } };
+        const apply = async request => {
+            const cleanupSource = await openSource();
+            const restored = await openTarget();
+            try { return await applyIsolatedArchiveCleanup(archive, cleanupSource, restored, request, progress); }
+            finally { cleanupSource.destroy(); restored.destroy(); }
+        };
+        await assert.rejects(apply({ ...approval, keys: ['b'.repeat(64)] }), /archive validation/);
+        await source.query('CREATE TRIGGER block_delete BEFORE DELETE ON StackCTRLRawSecurityRecords FOR EACH ROW SET @cleanup_trigger = 1');
+        await assert.rejects(apply(approval), /DELETE trigger/);
+        assert.equal(events.at(-1).event, 'suspended');
+        await source.query('DROP TRIGGER block_delete');
+        assert.deepEqual(await apply(approval), { deleted: 1 });
+        assert.deepEqual(await apply(approval), { resumed: true, deleted: 0, absent: 1 });
+        const [remaining] = await source.query('SELECT CompanyID, RecordKey FROM StackCTRLRawSecurityRecords ORDER BY CompanyID');
+        assert.deepEqual(remaining.map(row => [row.CompanyID, row.RecordKey]), [[1, 'b'.repeat(64)], [25, 'a'.repeat(64)]]);
+
+        const keyPage = ['10', '11'].map(id => ({ ExportStatus: 'ready', CutoffUTC: '2025-10-23 00:00:00',
+            SnapshotID: id, MetricRows: id === '10' ? '1' : '0', SourceStatusRows: id === '10' ? '1' : '0',
+            TotalCandidateGroups: '2', ReviewGates: '' }));
+        await assert.rejects(buildSnapshotCoverage(archive, keyPage.slice(0, 1), checked.archiveSha256), /export is blocked or incomplete/);
+        const coverage = await buildSnapshotCoverage(archive, keyPage, checked.archiveSha256);
+        assert.deepEqual(coverage.groups[0].holds, []);
+        assert.deepEqual(coverage.groups[1].holds, ['archived_json_reference:StackCTRLTenantEvidenceSnapshots']);
+        const snapshotEvents = [];
+        const journal = { read: async () => snapshotEvents, record: async event => { snapshotEvents.push(event); } };
+        const inspection = await openReader();
+        try {
+            const pilotCheck = await reconcileSnapshotCoverage(inspection, coverage, journal, false, 1, '10');
+            assert.equal(pilotCheck.verified, 1);
+            assert.equal(pilotCheck.total, 1);
+            const readyCheck = await reconcileSnapshotCoverage(inspection, coverage, journal, false, 1, undefined, true);
+            assert.equal(readyCheck.verified, 1);
+            assert.equal(readyCheck.total, 1);
+            assert.equal(readyCheck.processed, 0);
+            assert.equal((await reconcileSnapshotCoverage(inspection, coverage, journal, false, 1)).verified, 2);
+        } finally { await inspection.end(); }
+        await target.query('DELETE FROM StackCTRLIntelligenceMetrics WHERE SnapshotID=10');
+        await target.query('DELETE FROM StackCTRLIntelligenceSourceStatus WHERE SnapshotID=10');
+        await target.query('DELETE FROM StackCTRLTenantEvidenceSnapshots WHERE ID=10');
+        const one = await restoreSnapshotGroup(archive, coverage, '10', openTarget);
+        assert.ok(Object.values(one.counts).every(count => count === 1));
+        await journal.record(one.verification);
+        const restoreCheck = await openTarget();
+        try {
+            const restoreResults = await reconcileSnapshotCoverage(restoreCheck, coverage, journal, true);
+            assert.equal(restoreResults.verified, 2);
+            assert.equal(restoreResults.processed, 1);
+        }
+        finally { await restoreCheck.end(); }
+        const firstBatch = prepareFirstSnapshotBatch(coverage, snapshotEvents, snapshotEvents, {
+            coverageHash: sha(serialized(coverage)), companyId: 1, clearedSnapshotIds: ['10','11'],
+            powerBiOwner: 'fixture reviewer', liveLineageEvidence: 'fixture review'
+        });
+        assert.equal(firstBatch.firstGroup.snapshotId, '10');
+        assert.equal(firstBatch.firstGroup.totalRows, 3);
+        assert.equal(firstBatch.deletionAuthorized, false);
+        const snapshotApproval = { snapshotId: '10', coverageHash: sha(serialized(coverage)),
+            attestation: 'APPROVE EXACT ISOLATED COMPANY 1 SNAPSHOT GROUP' };
+        const applySnapshot = async request => {
+            const connection = await openSource();
+            const restored = await openTarget();
+            try { return await applyIsolatedSnapshotGroup(connection, restored, coverage, request, journal); }
+            finally { connection.destroy(); restored.destroy(); }
+        };
+        await assert.rejects(applySnapshot({ ...snapshotApproval, snapshotId: '11' }), /approved group/);
+        await source.query('INSERT INTO StackCTRLIntelligenceMetrics (ID,CompanyID,SnapshotID) VALUES (20,25,10)');
+        await assert.rejects(applySnapshot(snapshotApproval), /count or company scope/);
+        await source.query('DELETE FROM StackCTRLIntelligenceMetrics WHERE ID=20');
+        await source.query('INSERT INTO StackCTRLTenantAIOutputs VALUES (10,1,10)');
+        const heldPilot = await openReader();
+        try {
+            const check = await reconcileSnapshotCoverage(heldPilot, coverage, journal, false, 1, '10');
+            assert.equal(check.verified, 0);
+            assert.equal(check.held, 1);
+        } finally { await heldPilot.end(); }
+        assert.equal(prepareFirstSnapshotBatch(coverage, snapshotEvents, snapshotEvents, {
+            coverageHash: sha(serialized(coverage)), companyId: 1, clearedSnapshotIds: ['10'],
+            powerBiOwner: 'fixture reviewer', liveLineageEvidence: 'fixture review'
+        }).firstGroup, null);
+        await assert.rejects(applySnapshot(snapshotApproval), /retained snapshot reference/);
+        await source.query('DELETE FROM StackCTRLTenantAIOutputs WHERE ID=10');
+        const applied = await applySnapshot(snapshotApproval);
+        assert.ok(Object.values(applied.counts).every(count => count === 1));
+        assert.deepEqual(await applySnapshot(snapshotApproval), { absent: true });
     } finally {
         await source?.end();
         await target?.end();

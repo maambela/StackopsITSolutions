@@ -1,4 +1,4 @@
--- Install before approving STACKCTRL_CHUNKED_SNAPSHOTS_ENABLED=true.
+-- Install before enabling chunk writes in services/intelligence/release-settings.js.
 CREATE TABLE IF NOT EXISTS StackCTRLIntelligencePayloadChunks (
     ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     CompanyID BIGINT NOT NULL,

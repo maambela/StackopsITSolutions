@@ -1,4 +1,5 @@
 const test = require('node:test');
+test.mock.method(require('../services/intelligence/release-settings'), 'reportingEnabled', () => true);
 const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
 const fs = require('node:fs');

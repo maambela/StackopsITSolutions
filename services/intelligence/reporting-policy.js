@@ -1,4 +1,5 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
+const releaseSettings = require('./release-settings');
 
 const admission = new AsyncLocalStorage();
 const inFlight = new Set();
@@ -6,9 +7,7 @@ const message = 'Intelligence reporting is temporarily suspended.';
 let draining = false;
 
 function reportingEnabled() {
-    return !draining && !['false', '0', 'no'].includes(
-        String(process.env.STACKCTRL_INTELLIGENCE_REPORTING_ENABLED || 'true').trim().toLowerCase()
-    );
+    return !draining && releaseSettings.reportingEnabled();
 }
 
 function reportingAllowed() {
