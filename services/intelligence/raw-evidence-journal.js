@@ -3,6 +3,7 @@ const { rawSecurityRecord } = require('./raw-security-records');
 const { securityEvidencePage } = require('./raw-evidence-delivery');
 const { fetchGraphCollectionPagesWithRetry } = require('./microsoft-graph-collection');
 const { graphCoordinator } = require('./microsoft-graph-coordinator');
+const { sameMicrosoftTenant } = require('./microsoft-source-availability');
 const { SECURITY_ALERT_STORAGE_ENABLED } = require('./security-storage-policy');
 const { createSqlPayloadDiagnostics, sqlPayloadErrorMessage } = require('./sql-payload-diagnostics');
 const hash = value => createHash('sha256').update(String(value)).digest('hex');
@@ -55,7 +56,8 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
         }
     }
     const states = new Map(), queues = new Map(), hydration = new Map(), activeGraph = new Map();
-    const key = (companyId, provider, endpoint) => `${companyId}:${hash(`${provider}:${endpoint}`)}`;
+    const key = (companyId, provider, endpoint, sourceTenantId) => `${companyId}:${hash(`${provider}:${endpoint}${sourceTenantId ? ':' + sourceTenantId.toLowerCase() : ''}`)}`;
+    const matchesScope = (row, sourceTenantId) => row.provider !== 'Microsoft Graph' || sourceTenantId === undefined || sameMicrosoftTenant(row.sourceTenantId, sourceTenantId);
     function removeCompletedGraph(scope) {
         const entry = completedGraph.get(scope);
         if (!entry) return;
@@ -111,7 +113,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             const [rows] = await pool.query('SELECT StateJson FROM StackCTRLRawSecuritySync WHERE CompanyID = ?', [companyId]);
             for (const row of rows) {
                 const state = parse(row.StateJson);
-                const sourceKey = key(companyId, state.provider, state.endpoint);
+                const sourceKey = key(companyId, state.provider, state.endpoint, state.sourceTenantId);
                 restored.set(sourceKey, state);
                 if (!states.has(sourceKey)) states.set(sourceKey, state);
             }
@@ -142,10 +144,10 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
                     batch.flatMap(({ record }) => [companyId, hash(record.uid), record.provider, record.endpoint, String(record.id), Number.isFinite(Date.parse(record.timestamp)) ? new Date(record.timestamp).toISOString() : null, record.retrievedAt, record.retrievedAt, record.providerVersion || 0, JSON.stringify(record)]),
                     { quiet: offset > 0, columns: { RecordJson: batch.map((_, index) => index * 10 + 9) } });
                 }
-                if (state && storageFailures.has(key(companyId, state.provider, state.endpoint))) { state.complete = false; state.status = 'partial'; state.continuation = null; state.storageError = 'An earlier page failed to store; a full replay is required.'; }
+                if (state && storageFailures.has(key(companyId, state.provider, state.endpoint, state.sourceTenantId))) { state.complete = false; state.status = 'partial'; state.continuation = null; state.storageError = 'An earlier page failed to store; a full replay is required.'; }
                 if (state) await diagnostics.query('raw_security_sync_upsert',
                     `INSERT INTO StackCTRLRawSecuritySync (CompanyID, SourceKey, StateJson) VALUES (?, ?, ?)
-                     ON DUPLICATE KEY UPDATE StateJson = VALUES(StateJson)`, [companyId, hash(`${state.provider}:${state.endpoint}`), JSON.stringify({ ...state, storageStatus: 'stored' })],
+                     ON DUPLICATE KEY UPDATE StateJson = VALUES(StateJson)`, [companyId, key(companyId, state.provider, state.endpoint, state.sourceTenantId).split(':')[1], JSON.stringify({ ...state, storageStatus: 'stored' })],
                     { columns: { StateJson: 2 } });
                 if (assertGraphOwner && state?.provider === 'Microsoft Graph') await assertGraphOwner(connection, companyId);
                 await connection.commit();
@@ -155,9 +157,9 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             finally { connection.release(); }
         });
         const handled = task.catch(error => {
-            if (state) storageFailures.add(key(companyId, state.provider, state.endpoint));
+            if (state) storageFailures.add(key(companyId, state.provider, state.endpoint, state.sourceTenantId));
             if (state) {
-                const current = states.get(key(companyId, state.provider, state.endpoint));
+                const current = states.get(key(companyId, state.provider, state.endpoint, state.sourceTenantId));
                 if (current) { current.storageStatus = 'failed'; current.storageError = sqlPayloadErrorMessage(error); current.continuation = null; }
             }
             logger.warn('[Raw evidence] Persistence failed:', sqlPayloadErrorMessage(error));
@@ -165,18 +167,19 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
         queues.set(companyId, handled);
         return task;
     }
-    function collection(companyId, { onEvent = () => {}, range = {}, bypassGraphCache = false, dashboardSnapshot = null } = {}) {
+    function collection(companyId, { onEvent = () => {}, range = {}, bypassGraphCache = false, dashboardSnapshot = null, sourceTenantId } = {}) {
         if (!Number.isInteger(companyId) || companyId <= 0) throw new Error('A valid company is required');
         // Start hydration without delaying the first provider request.
         hydrate(companyId);
         const emit = event => { for (const listener of new Set([onEvent, ...(listeners.get(companyId) || [])])) { try { listener(event); } catch (error) { logger.warn('[Raw evidence] Stream listener:', error.message); } } };
         function publish(provider, endpoint, recordType, payloads, progress = {}) {
             const at = now().toISOString();
-            const records = payloads.map(payload => rawSecurityRecord(payload, { companyId, provider, endpoint, recordType, retrievedAt: at }));
-            const sourceKey = key(companyId, provider, endpoint);
+            const tenant = provider === 'Microsoft Graph' ? sourceTenantId : undefined;
+            const records = payloads.map(payload => rawSecurityRecord(payload, { companyId, provider, endpoint, recordType, retrievedAt: at, sourceTenantId: tenant }));
+            const sourceKey = key(companyId, provider, endpoint, tenant);
             const prior = states.get(sourceKey) || {};
             const state = { ...prior, provider, endpoint, recordType, requestedRange: progress.status === 'receiving' ? prior.requestedRange || range : range, lastAttemptAt: at,
-                ...progress, storageStatus: persistenceEnabled ? 'pending' : 'memory_only', recordsRetrieved: (progress.recordsRetrieved ?? prior.recordsRetrieved ?? 0),
+                ...progress, ...(tenant ? { sourceTenantId: tenant } : {}), storageStatus: persistenceEnabled ? 'pending' : 'memory_only', recordsRetrieved: (progress.recordsRetrieved ?? prior.recordsRetrieved ?? 0),
                 lastSuccessAt: progress.complete ? at : prior.lastSuccessAt || null };
             if (dashboardSnapshot && provider === 'Microsoft Graph') {
                 // A bounded dashboard observation must not move the independent poller's checkpoint.
@@ -198,7 +201,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
                     requestsDispatched: 0, httpStatus: 401, errorCode: 'GRAPH_TOKEN_REJECTED',
                     warnings: ['Microsoft Graph authentication was rejected.'] });
             }
-            const scope = companyId + ':' + (dashboardSnapshot ? 'dashboard:' : '') + new URL(options.url).pathname + ':' +
+            const scope = companyId + ':' + (sourceTenantId || '') + ':' + (dashboardSnapshot ? 'dashboard:' : '') + new URL(options.url).pathname + ':' +
                 (range.explicit ? JSON.stringify(range) : 'live') + ':' + hash(options.token || '');
             const endpoint = new URL(options.url).pathname;
             if (activeGraph.has(scope)) return activeGraph.get(scope);
@@ -240,7 +243,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             }
             const requestedUrl = new URL(options.url);
             const endpoint = requestedUrl.pathname;
-            const previousState = states.get(key(companyId, 'Microsoft Graph', endpoint));
+            const previousState = states.get(key(companyId, 'Microsoft Graph', endpoint, sourceTenantId));
             const reconcile = !previousState?.lastReconciledAt || now().getTime() - Date.parse(previousState.lastReconciledAt) >= 3600000;
             const incremental = !dashboardSnapshot && !range.explicit && !previousState?.requestedRange?.explicit && !reconcile && previousState?.completeThrough && ['stored', 'memory_only'].includes(previousState.storageStatus);
             const filterSince = incremental ? new Date(Math.max(Date.parse(range.since), Date.parse(previousState.completeThrough) - 300000)).toISOString() : range.since;
@@ -255,7 +258,7 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
                 options = { ...options, url: requestedUrl.toString() };
             }
             const recordType = ({ alerts_v2: 'alert', incidents: 'incident', tiIndicators: 'indicator', signIns: 'signin', directoryAudits: 'directoryAudit', riskDetections: 'riskDetection', riskyUsers: 'riskyUser' })[endpoint.split('/').pop()] || 'event';
-            const sourceKey = key(companyId, 'Microsoft Graph', endpoint);
+            const sourceKey = key(companyId, 'Microsoft Graph', endpoint, sourceTenantId);
             if (storageFailures.has(sourceKey)) { storageFailures.delete(sourceKey); const failed = states.get(sourceKey); if (failed) { failed.continuation = null; delete failed.storageError; } }
             const priorAtStart = states.get(sourceKey);
             let head;
@@ -271,7 +274,9 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
             const savedNextLink = !dashboardSnapshot && prior?.continuation && (range.explicit ? JSON.stringify(prior.requestedRange) === JSON.stringify(range) : !prior.requestedRange?.explicit) ? prior.continuation : null;
             const parsedResume = typeof savedNextLink === 'string' ? URL.parse(savedNextLink) : null;
             const headUrl = new URL(options.url);
-            if (savedNextLink && parsedResume?.origin !== headUrl.origin) throw new Error('Invalid saved Graph continuation');
+            if (savedNextLink && (parsedResume?.origin !== headUrl.origin || parsedResume.pathname.toLowerCase() !== headUrl.pathname.toLowerCase())) {
+                throw new Error('Invalid saved Graph continuation');
+            }
             const resume = parsedResume && parsedResume.href !== headUrl.href ? savedNextLink : null;
             // Resume an older backlog only after the newest page overlaps the last
             // observed head. Otherwise a burst larger than one page could be skipped.
@@ -310,30 +315,31 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
                 error: result.warnings?.join(' ') || null });
             return { ...result, value: combined };
         }
-        return { graph, publish, getState: (provider, endpoint) => { const sourceKey = key(companyId, provider, endpoint); if (storageFailures.has(sourceKey)) { storageFailures.delete(sourceKey); return undefined; } const state = states.get(sourceKey); return state && (range.explicit ? JSON.stringify(state.requestedRange) === JSON.stringify(range) : !state.requestedRange?.explicit) ? state : undefined; }, health: () => healthMemory(companyId) };
+        return { graph, publish, getState: (provider, endpoint) => { const sourceKey = key(companyId, provider, endpoint, provider === 'Microsoft Graph' ? sourceTenantId : null); if (storageFailures.has(sourceKey)) { storageFailures.delete(sourceKey); return undefined; } const state = states.get(sourceKey); return state && (range.explicit ? JSON.stringify(state.requestedRange) === JSON.stringify(range) : !state.requestedRange?.explicit) ? state : undefined; }, health: () => healthMemory(companyId, sourceTenantId) };
     }
-    function healthMemory(companyId) {
-        const sources = [...states.entries()].filter(([k]) => k.startsWith(`${companyId}:`)).map(([, value]) => publicState(value));
+    function healthMemory(companyId, sourceTenantId) {
+        const sources = [...states.entries()].filter(([k, state]) => k.startsWith(`${companyId}:`) && matchesScope(state, sourceTenantId)).map(([, value]) => publicState(value));
         if (!sources.some(source => source.provider === 'Cloudflare' && source.endpoint.startsWith('/logpush/'))) sources.push({
             provider: 'Cloudflare', endpoint: '/logpush', status: 'not_observed', complete: false,
             limitation: 'No Logpush delivery has been observed for this company. Verify delivery jobs and account mapping for unsampled security event coverage.'
         });
         return sources;
     }
-    async function health(companyId) {
-        if (!persistenceEnabled) return { sources: healthMemory(companyId), stored: [], storageMode: 'memory_only', storageMessage: 'Security alert database storage is disabled. Recent originals are held temporarily in bounded memory; history comes from provider APIs.' };
+    async function health(companyId, sourceTenantId) {
+        if (!persistenceEnabled) return { sources: healthMemory(companyId, sourceTenantId), stored: [], storageMode: 'memory_only', storageMessage: 'Security alert database storage is disabled. Recent originals are held temporarily in bounded memory; history comes from provider APIs.' };
         await hydrate(companyId);
-        const [counts] = await pool.query('SELECT Provider AS provider, COUNT(*) AS recordsStored FROM StackCTRLRawSecurityRecords WHERE CompanyID = ? GROUP BY Provider', [companyId]);
-        const sources = healthMemory(companyId);
+        const [counts] = await pool.query(`SELECT Provider AS provider, COUNT(*) AS recordsStored FROM StackCTRLRawSecurityRecords WHERE CompanyID = ? ${sourceTenantId === undefined ? '' : scopePredicate} GROUP BY Provider`, sourceTenantId === undefined ? [companyId] : [companyId, sourceTenantId]);
+        const sources = healthMemory(companyId, sourceTenantId);
         return { sources, stored: counts };
     }
-    async function history(companyId, { after = '', since = null, until = null, pageSize = 500, preview = false } = {}) {
+    const scopePredicate = `AND (Provider <> 'Microsoft Graph' OR LOWER(JSON_UNQUOTE(JSON_EXTRACT(RecordJson, '$.sourceTenantId'))) = LOWER(?))`;
+    async function history(companyId, { after = '', since = null, until = null, pageSize = 500, preview = false, sourceTenantId } = {}) {
         if (!persistenceEnabled) {
             const limit = Math.min(1000, Math.max(1, Number(pageSize) || 500));
             const available = [...recent.values()].map(entry => entry.record).filter(record => {
                 const eventTime = Date.parse(record.timestamp);
                 const time = Number.isFinite(eventTime) ? eventTime : Date.parse(record.retrievedAt);
-                return Number(record.companyId) === Number(companyId) && record.uid > after &&
+                return Number(record.companyId) === Number(companyId) && matchesScope(record, sourceTenantId) && record.uid > after &&
                     (!since || time >= Date.parse(since)) && (!until || time <= Date.parse(until));
             }).sort((a, b) => a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0);
             const records = available.slice(0, limit);
@@ -342,25 +348,29 @@ function createRawEvidenceJournal({ pool, now = () => new Date(), logger = conso
         }
         const [rows] = await pool.query(
             `SELECT RecordKey, RecordJson FROM StackCTRLRawSecurityRecords WHERE CompanyID = ? AND RecordKey > ?
-             AND (? IS NULL OR COALESCE(EventTime, LastRetrievedAt) >= ?) AND (? IS NULL OR COALESCE(EventTime, LastRetrievedAt) <= ?) ORDER BY RecordKey LIMIT ?`,
-            [companyId, after, since, since, until, until, Math.min(1000, Math.max(1, Number(pageSize) || 500))]);
+             AND (? IS NULL OR COALESCE(EventTime, LastRetrievedAt) >= ?) AND (? IS NULL OR COALESCE(EventTime, LastRetrievedAt) <= ?)
+             ${sourceTenantId === undefined ? '' : scopePredicate} ORDER BY RecordKey LIMIT ?`,
+            [companyId, after, since, since, until, until, ...(sourceTenantId === undefined ? [] : [sourceTenantId]), Math.min(1000, Math.max(1, Number(pageSize) || 500))]);
         const records = rows.map(row => parse(row.RecordJson));
         const next = rows.length ? rows[rows.length - 1].RecordKey : null;
         return preview ? securityEvidencePage(records, next, record => hash(record.uid)) : { records, next };
     }
-    async function record(companyId, uid) {
+    async function record(companyId, uid, sourceTenantId) {
         if (!Number.isInteger(companyId) || companyId <= 0 || typeof uid !== 'string' || !uid.startsWith(companyId + ':')) return null;
         const cached = recent.get(uid)?.record;
-        if (cached) return cached;
+        if (cached) return matchesScope(cached, sourceTenantId) ? cached : null;
         if (!persistenceEnabled) return null;
         const [rows] = await pool.query('SELECT RecordJson FROM StackCTRLRawSecurityRecords WHERE CompanyID = ? AND RecordKey = ? LIMIT 1', [companyId, hash(uid)]);
         const result = rows[0] ? parse(rows[0].RecordJson) : null;
-        return result && Number(result.companyId) === companyId && result.uid === uid ? result : null;
+        return result && Number(result.companyId) === companyId && result.uid === uid && matchesScope(result, sourceTenantId) ? result : null;
     }
-    function subscribe(companyId, callback) {
+    function subscribe(companyId, callback, sourceTenantId) {
+        const listener = sourceTenantId === undefined ? callback : event => {
+            if (!event.source || matchesScope(event.source, sourceTenantId)) callback(event);
+        };
         if (!listeners.has(companyId)) listeners.set(companyId, new Set());
-        listeners.get(companyId).add(callback);
-        return () => { listeners.get(companyId)?.delete(callback); if (!listeners.get(companyId)?.size) listeners.delete(companyId); };
+        listeners.get(companyId).add(listener);
+        return () => { listeners.get(companyId)?.delete(listener); if (!listeners.get(companyId)?.size) listeners.delete(companyId); };
     }
     return { ensureSchema, collection, queue, hydrate, health, history, record, subscribe, sources: healthMemory, flush: companyId => queues.get(companyId) || Promise.resolve() };
 }

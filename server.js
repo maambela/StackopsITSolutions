@@ -4,7 +4,7 @@ const { canViewSecurityDiagnostics, securityCoverage, serializeSecurityDashboard
 const { createRawEvidencePoller } = require('./services/intelligence/raw-evidence-poller');
 const { parseCloudflareLogpushPayload } = require('./services/intelligence/cloudflare-logpush');
 const { rawSecurityRecord, summarizeRawSecurityRecords } = require('./services/intelligence/raw-security-records');
-const { microsoftSourceReason } = require('./services/intelligence/microsoft-source-availability');
+const { microsoftSourceReason, sameMicrosoftTenant } = require('./services/intelligence/microsoft-source-availability');
 const bcrypt = require('bcryptjs');
 const express = require('express');
 const mysql = require('mysql2/promise');
@@ -66,7 +66,7 @@ const { buildSavedIdentityDashboard } = require('./services/intelligence/identit
 const { buildIdentityDashboardPayload } = require('./services/intelligence/identity-dashboard-processor');
 const { createIdentityEvidenceStore } = require('./services/intelligence/identity-evidence-store');
 const { identityAdapter, devicesAdapter } = require('./services/intelligence/source-adapters');
-const { runWithCollectionOwnership, withCollectionPublication, assertCollectionOwner } = require('./services/intelligence/graph-collection-ownership');
+const { runWithCollectionOwnership, withCollectionPublication, assertCollectionOwner, getCollectionTenant } = require('./services/intelligence/graph-collection-ownership');
 const { createIdentityEvidenceAutomation } = require('./services/intelligence/identity-evidence-automation');
 const { backfillPlan, nextBackfillRange, finishBackfillRange, withBackfillLock, mergeBackfillUsers } = require('./services/intelligence/identity-sign-in-backfill');
 const { buildDeviceDashboardPayload, normalizeDeviceAlertsPayload } = require('./services/intelligence/device-dashboard-processor');
@@ -601,6 +601,12 @@ async function writeMicrosoftDashboardCache(connection, table, columnList, value
     if (!complete) {
         console.warn('[Dashboard Cache] Skipped incomplete collection', { table, companyId: values[0] });
         return;
+    }
+    if (['ApplicationPayloadCache', 'BackupRecoveryPayloadCache', 'SecurityEventsPayloadCache', 'MicrosoftRoleAssignmentsCache'].includes(table)) {
+        const payload = JSON.parse(values[1]);
+        const sourceTenantId = payload.sourceTenantId || getCollectionTenant(values[0]);
+        if (!sourceTenantId) return; // A company-only cache entry cannot establish provenance.
+        values = [values[0], JSON.stringify(Array.isArray(payload) ? { sourceTenantId, assignments: payload } : { ...payload, sourceTenantId })];
     }
     const columns = columnList.split(', ');
     const placeholders = Array(columns.length + 1).fill('?').join(', ');
@@ -3693,9 +3699,14 @@ async function assertSharedGraphTenantForCompany(companyId) {
      FROM CompanyMicrosoftMapping cm
      INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
      WHERE cm.CompanyID = ? AND cm.IsActive = 1
-     LIMIT 1`,
+     LIMIT 2`,
     [numericCompanyId]
   );
+  if (rows.length > 1) {
+    throw Object.assign(new Error('Company must have exactly one active Microsoft tenant mapping.'), {
+      statusCode: 503, code: 'GRAPH_TENANT_MAPPING_AMBIGUOUS'
+    });
+  }
   const mappedTenantId = String(rows[0]?.TenantID || '').trim();
   if (!mappedTenantId) {
     const error = new Error('Microsoft Graph is not configured for this company.');
@@ -11136,8 +11147,9 @@ async function upsertRoleAssignmentsCache(companyId, roleAssignments, collection
     await writeMicrosoftDashboardCache(pool, 'MicrosoftRoleAssignmentsCache', 'CompanyID, AssignmentsPayload', [companyId, JSON.stringify(roleAssignments || [])], collectionStartedAt);
 }
 
-async function getCachedRoleAssignments(companyId) {
+async function getCachedRoleAssignments(companyId, tenantId) {
     if (!pool || !companyId) return null;
+    tenantId ||= await assertSharedGraphTenantForCompany(companyId);
     const [rows] = await pool.query(
         'SELECT AssignmentsPayload, LastUpdated FROM MicrosoftRoleAssignmentsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
         [companyId]
@@ -11145,8 +11157,10 @@ async function getCachedRoleAssignments(companyId) {
     if (!rows.length || !rows[0].AssignmentsPayload) return null;
 
     try {
+        const payload = JSON.parse(rows[0].AssignmentsPayload);
+        if (!sameMicrosoftTenant(payload?.sourceTenantId, tenantId) || !Array.isArray(payload.assignments)) return null;
         return {
-            roleAssignments: JSON.parse(rows[0].AssignmentsPayload) || [],
+            roleAssignments: payload.assignments,
             fetchedAt: rows[0].LastUpdated
         };
     } catch (error) {
@@ -11265,7 +11279,8 @@ async function fetchApplicationsPayloadFromApiUncached(tokenOverride = null, opt
 
     const processedApps = await mapWithConcurrency(servicePrincipalsRaw, 5, async (sp) => {
         const publisherName = sp.publisherName ? sp.publisherName.toLowerCase() : '';
-        const isExternal = !publisherName.includes('microsoft');
+        const isOwned = options.sourceTenantId && sameMicrosoftTenant(sp.appOwnerOrganizationId, options.sourceTenantId);
+        const isExternal = !isOwned && !publisherName.includes('microsoft');
         const scopeCount = sp.oauth2PermissionScopes ? sp.oauth2PermissionScopes.length : 0;
         const roleCount = sp.appRoles ? sp.appRoles.length : 0;
         let assignedCount = 0;
@@ -11277,11 +11292,11 @@ async function fetchApplicationsPayloadFromApiUncached(tokenOverride = null, opt
                 tenantKey: options.tenantKey,
                 forceRefresh: Boolean(options.forceRefresh)
             });
-            assignedCount = assignments.filter(assignment => assignment.principalType === 'User').length;
-            assignedGroups = assignments
-                .filter(a => a.principalType === 'Group')
-                .map(a => a.principalDisplayName)
-                .filter((value, index, array) => value && array.indexOf(value) === index);
+            assignedCount = new Set(assignments.filter(assignment => assignment.principalType === 'User')
+                .map(assignment => assignment.principalId || assignment.id).filter(Boolean)).size;
+            assignedGroups = [...new Map(assignments.filter(assignment => assignment.principalType === 'Group')
+                .map(assignment => [assignment.principalId || assignment.principalDisplayName, assignment.principalDisplayName || assignment.principalId])
+                .filter(([id]) => id)).values()];
         } catch (error) {
             console.warn(`[Applications] Failed assignments for ${sp.displayName}:`, error.message);
             return null;
@@ -11291,7 +11306,7 @@ async function fetchApplicationsPayloadFromApiUncached(tokenOverride = null, opt
             id: sp.id,
             name: sp.displayName || 'Unknown App',
             displayName: sp.displayName || 'Unknown App',
-            type: isExternal ? 'External' : 'Microsoft',
+            type: isExternal ? 'External' : isOwned ? 'Internal' : 'Microsoft',
             isExternal,
             createdDateTime: sp.createdDateTime,
             scopeCount,
@@ -11312,6 +11327,7 @@ async function fetchApplicationsPayloadFromApiUncached(tokenOverride = null, opt
 
     return {
         success: true,
+        sourceTenantId: options.sourceTenantId,
         fetchedAt: new Date().toISOString(),
         totalApplications,
         externalApplications,
@@ -11333,6 +11349,7 @@ async function fetchApplicationsPayloadFromApiUncached(tokenOverride = null, opt
 }
 
 async function fetchApplicationsPayloadFromApi(tokenOverride = null, options = {}) {
+    if (!options.sourceTenantId && options.companyId) options = { ...options, sourceTenantId: getCollectionTenant(options.companyId) };
     const token = tokenOverride || await getMicrosoftGraphToken();
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex').slice(0, 16);
     const scopeKey = `tenant:${options.tenantKey || options.companyId || 'shared'}:token:${tokenHash}:applications-payload`;
@@ -11401,7 +11418,7 @@ async function writeVerifiedEmailDashboard(companyId, payload, collectionStarted
 }
 
 function emailDashboardMatchesTenant(payload, tenantId) {
-    return Boolean(tenantId) && payload?.sourceAudit?.sourceTenantId === tenantId;
+    return sameMicrosoftTenant(payload?.sourceAudit?.sourceTenantId, tenantId);
 }
 
 function logEmailDashboardCache(event, companyId, payload, details = {}) {
@@ -11452,9 +11469,9 @@ async function fetchEmailActivityReport(token, { signal = null, collectorContext
                 userPrincipalName: row['User Principal Name'],
                 displayName: row['Display Name'] || row['User Principal Name'],
                 lastActivityDate: row['Last Activity Date'] || '',
-                sendCount: Number(row['Send Count'] || 0),
-                receiveCount: Number(row['Receive Count'] || 0),
-                readCount: Number(row['Read Count'] || 0),
+                sendCount: parseGraphReportNumber(row['Send Count']),
+                receiveCount: parseGraphReportNumber(row['Receive Count']),
+                readCount: parseGraphReportNumber(row['Read Count']),
                 reportRefreshDate: row['Report Refresh Date'] || '',
                 reportPeriod: row['Report Period'] || '7'
             }));
@@ -11477,15 +11494,17 @@ async function fetchEmailActivityReport(token, { signal = null, collectorContext
 
 function isEmailSecuritySignal(item = {}) {
     if (String(item.serviceSource || '').toLowerCase() === 'microsoftdefenderforoffice365') return true;
+    if (Array.isArray(item.evidence) && item.evidence.some(evidence => /(?:analyzedMessageEvidence|mailboxEvidence)$/i.test(evidence?.['@odata.type'] || ''))) return true;
     const text = [
         item.title,
+        item.displayName,
         item.description,
         item.category,
         item.serviceSource,
         item.detectionSource,
         item.vendorInformation?.provider
     ].filter(Boolean).join(' ').toLowerCase();
-    return /(email|mail|exchange|phish|spam|spoof|malware|attachment|safe links|safe attachments|impersonation|business email|quarantine)/.test(text);
+    return /\b(?:e-?mail|mailbox|exchange online|phish\w*|spam|safe links|safe attachments)\b/.test(text);
 }
 
 function normalizeGraphCollectionPayload(value, preferredKey = null) {
@@ -11543,7 +11562,7 @@ async function fetchEmailSecurityPayloadFromApi(tokenOverride = null, { signal =
                     recordsFetched: Number(result?.recordsFetched || 0),
                     ok: result?.ok !== false,
                     complete: result?.ok === true && !result.hasMore && !result.warnings?.length,
-                    httpStatus: result?.httpStatus ?? null, errorCode: result?.errorCode ?? null,
+                    httpStatus: result?.httpStatus ?? null, errorCode: result?.errorCode ?? null, errorDetail: result?.errorDetail,
                     sourceFunction: 'fetchSecurityAlertRows'
                 };
             }
@@ -11590,7 +11609,7 @@ async function fetchEmailSecurityPayloadFromApi(tokenOverride = null, { signal =
                     recordsFetched: Number(result?.recordsFetched || 0),
                     ok: result?.ok !== false,
                     complete: result?.ok === true && !result.hasMore && !result.warnings?.length,
-                    httpStatus: result?.httpStatus ?? null, errorCode: result?.errorCode ?? null,
+                    httpStatus: result?.httpStatus ?? null, errorCode: result?.errorCode ?? null, errorDetail: result?.errorDetail,
                     sourceFunction: 'fetchSecurityIncidentRows'
                 };
             }
@@ -11716,41 +11735,10 @@ async function fetchEmailSecurityPayloadFromApi(tokenOverride = null, { signal =
     const alerts = normalizeCollection(alertsResult.records, 'alerts');
     const incidents = normalizeCollection(incidentsResult.records, 'incidents');
 
-    const emailKeywords = [
-        'phishing',
-        'malware',
-        'spam',
-        'email',
-        'mail',
-        'exchange',
-        'attachment',
-        'suspicious mail',
-        'ransomware',
-        'spoof',
-        'impersonation',
-        'business email',
-        'bec',
-        'safe links',
-        'safe attachments',
-        'quarantine'
-    ];
-
     const emailAlerts = alerts.filter(isEmailSecuritySignal);
     const emailIncidentIds = new Set(emailAlerts.map(alert => String(alert.incidentId || '')).filter(Boolean));
 
-    const emailIncidents = incidents.filter(incident => {
-        if (emailIncidentIds.has(String(incident.id || ''))) return true;
-        const text = [
-            incident.displayName,
-            incident.title,
-            incident.description,
-            incident.category,
-            incident.classification,
-            incident.determination
-        ].filter(Boolean).join(' ').toLowerCase();
-
-        return emailKeywords.some(keyword => text.includes(keyword));
-    });
+    const emailIncidents = incidents.filter(incident => emailIncidentIds.has(String(incident.id || '')) || isEmailSecuritySignal(incident));
 
     const processedAlerts = emailAlerts.map((alert, index) => {
         const userStates = readEmailAlertTargets(alert);
@@ -11971,17 +11959,26 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
     // Fetch OneDrive usage (returns CSV)
     const oneDriveUrl = 'https://graph.microsoft.com/v1.0/reports/getOneDriveUsageAccountDetail(period=\'D7\')';
     const oneDriveCSV = await fetchGraphReportCSV(oneDriveUrl, token, 'OneDrive', { signal, collectorContext });
-    const oneDriveData = parseGraphReportCSV(oneDriveCSV, 'OneDrive', ['Owner Principal Name', 'Storage Used (Byte)']);
+    const oneDriveData = parseGraphReportCSV(oneDriveCSV, 'OneDrive', ['Owner Principal Name', 'Storage Used (Byte)'])
+        .filter(row => !/^true$/i.test(row['Is Deleted']));
 
     // Fetch SharePoint usage (returns CSV)
     const sharePointUrl = 'https://graph.microsoft.com/v1.0/reports/getSharePointSiteUsageDetail(period=\'D7\')';
     const sharePointCSV = await fetchGraphReportCSV(sharePointUrl, token, 'SharePoint', { signal, collectorContext });
-    const sharePointData = parseGraphReportCSV(sharePointCSV, 'SharePoint', ['Site URL', 'Storage Used (Byte)']);
+    const sharePointData = parseGraphReportCSV(sharePointCSV, 'SharePoint', ['Site URL', 'Storage Used (Byte)'])
+        .filter(row => !/^true$/i.test(row['Is Deleted']));
 
     // Fetch Exchange (Mailbox) usage (returns CSV)
     const exchangeUrl = 'https://graph.microsoft.com/v1.0/reports/getMailboxUsageDetail(period=\'D7\')';
     const exchangeCSV = await fetchGraphReportCSV(exchangeUrl, token, 'Exchange', { signal, collectorContext });
-    const exchangeData = parseGraphReportCSV(exchangeCSV, 'Exchange', ['User Principal Name', 'Storage Used (Byte)']);
+    const exchangeData = parseGraphReportCSV(exchangeCSV, 'Exchange', ['User Principal Name', 'Storage Used (Byte)'])
+        .filter(row => !/^true$/i.test(row['Is Deleted']));
+
+    const reportSourceDates = Object.fromEntries(Object.entries({ oneDrive: oneDriveData, sharePoint: sharePointData, exchange: exchangeData })
+        .map(([source, rows]) => [source, rows.reduce((date, row) => {
+            const value = row['Report Refresh Date'];
+            return Number.isFinite(Date.parse(value)) && (!date || value > date) ? value : date;
+        }, null)]));
 
     // Process OneDrive storage (in bytes)
     let oneDriveStorageBytes = 0;
@@ -12040,8 +12037,8 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
     const sharePointStorageGB = parseFloat((sharePointStorageBytes / (1024 ** 3)).toFixed(1));
     const exchangeStorageGB = parseFloat((exchangeStorageBytes / (1024 ** 3)).toFixed(1));
 
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - (Number(process.env.SECURITY_EVIDENCE_HISTORY_DAYS) || 15));
+    const activityReportDates = [reportSourceDates.oneDrive, reportSourceDates.exchange].filter(Boolean).sort();
+    const activityCutoff = Date.parse(activityReportDates[0] || new Date().toISOString()) - 30 * 86400000;
     const allUsers = [...oneDriveUsers, ...exchangeUsers];
     const userActivity = new Map();
     allUsers.forEach(u => {
@@ -12054,16 +12051,18 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
     const activeUserKeys = new Set();
     const inactiveUserKeys = new Set();
     userActivity.forEach((activity, key) => {
-        if (activity.latest && activity.latest >= thirtyDaysAgo.getTime()) activeUserKeys.add(key);
+        if (!activity.latest) return;
+        if (activity.latest >= activityCutoff) activeUserKeys.add(key);
         else inactiveUserKeys.add(key);
     });
     const inactiveUsers = allUsers.filter(u => inactiveUserKeys.has(String(u.user || '').toLowerCase()));
     const activeUsersCount = activeUserKeys.size;
     const inactiveUsersCount = inactiveUserKeys.size;
+    const unknownActivityUsersCount = userActivity.size - activeUsersCount - inactiveUsersCount;
     const inactiveUserStorageBytes = inactiveUsers.reduce((sum, u) => sum + u.storage, 0);
     const inactiveUserStorageGB = parseFloat((inactiveUserStorageBytes / (1024 ** 3)).toFixed(1));
 
-    const backupConfigured = false;
+    const backupConfigured = null;
 
     const summary = {
         totalStorageGB,
@@ -12072,6 +12071,7 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
         exchangeStorageGB,
         activeUsersCount,
         inactiveUsersCount,
+        unknownActivityUsersCount,
         servicesCovered: 3,
         backupConfigured
     };
@@ -12095,14 +12095,13 @@ async function fetchBackupRecoveryPayloadFromApi(tokenOverride = null, { signal 
     if (inactiveUsersCount > 0) {
         insights.push({ type: 'info', message: `${inactiveUsersCount} inactive users holding data`, detail: `${inactiveUserStorageGB}GB in inactive user accounts` });
     }
-    if (!backupConfigured) {
-        insights.push({ type: 'critical', message: 'No external backup configured', detail: 'Only Microsoft-native retention policies are protecting your data' });
-    }
+    insights.push({ type: 'info', message: 'External backup status is unverified', detail: 'Microsoft 365 usage reports do not provide backup or recovery status.' });
 
     return {
         success: true,
         fetchedAt: new Date().toISOString(),
         summary,
+        reportSourceDates,
         storage,
         insights
     };
@@ -12200,7 +12199,7 @@ async function upsertDashboardMetricCaches() {
                     const cachedAgeMs = cachedRows[0].LastUpdated
                         ? Date.now() - new Date(cachedRows[0].LastUpdated).getTime()
                         : Number.POSITIVE_INFINITY;
-                    if (cachedPayload?.success === true
+                    if (cachedPayload?.success === true && sameMicrosoftTenant(cachedPayload.sourceTenantId, tenantId)
                         && Array.isArray(cachedPayload.applications)
                         && cachedAgeMs >= 0
                         && cachedAgeMs < 15 * 60 * 1000) {
@@ -12212,11 +12211,10 @@ async function upsertDashboardMetricCaches() {
                     }
                 }
                 const collectionStartedAt = new Date();
-                const apps = await fetchApplicationMetricsFromApi();
                 const appPayload = await fetchApplicationsPayloadFromApi(null, { companyId, tenantKey: `company:${companyId}` });
                 await writeMicrosoftDashboardCache(pool,
                     'ApplicationMetricsCache', 'CompanyID, TotalApps, ExternalApps, HighRiskApps, HighAccessApps',
-                    [companyId, apps.totalApps, apps.externalApps, apps.highRiskApps, apps.highAccessApps], collectionStartedAt
+                    [companyId, appPayload.totalApplications, appPayload.externalApplications, appPayload.highRiskApps, appPayload.highAccessApps], collectionStartedAt
                 );
                 await writeMicrosoftDashboardCache(pool,
                     'ApplicationPayloadCache', 'CompanyID, Payload',
@@ -12288,8 +12286,15 @@ app.get('/api/db/identity-metrics', authenticateToken, async (req, res) => {
         const context = await getAccessContextByUser(req.user);
         if (!context?.companyId) return res.status(403).json({ success: false, message: 'Access mapping not configured' });
         const tenantId = await assertSharedGraphTenantForCompany(context.companyId);
-        const [rows] = await pool.query('SELECT * FROM IdentityMetricsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC, ID ASC LIMIT 1', [context.companyId]);
-        if (rows.length > 0) return res.json({ success: true, source: 'db', metrics: rows[0] });
+        const [rows] = await pool.query(`SELECT DashboardMetricsJson, SourceFetchedAt, CollectedAt
+            FROM StackCTRLIdentityEvidenceSnapshots WHERE CompanyID = ? AND TenantKey = 'sunbird'
+            AND IsComplete = 1 AND CollectionStatus = 'complete'
+            AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(SourceAuditJson, '$.tenantId'))) = LOWER(?)
+            ORDER BY CollectedAt DESC, ID DESC LIMIT 1`, [context.companyId, tenantId]);
+        const metrics = parseReportJson(rows[0]?.DashboardMetricsJson, null);
+        if (metrics) return res.json({ success: true, source: 'db', sourceTenantId: tenantId,
+            fetchedAt: rows[0].SourceFetchedAt || rows[0].CollectedAt,
+            metrics: { ...metrics, adminRoles: metrics.privilegedUsers } });
 
         if (req.query?.cacheOnly === '1') return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         return await runOwnedDashboardCacheMiss(res, context.companyId, 'identity', tenantId, async () => {
@@ -12315,20 +12320,12 @@ app.get('/api/db/identity-details', authenticateToken, async (req, res) => {
         if (!context?.companyId) return res.status(403).json({ success: false, message: 'Access mapping not configured' });
         const tenantId = await assertSharedGraphTenantForCompany(context.companyId);
 
-        const [rows] = await pool.query(
-            'SELECT UsersPayload, LastUpdated FROM IdentityUserDetailsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
-            [context.companyId]
-        );
-
-        if (rows.length > 0 && rows[0].UsersPayload) {
-            let users = [];
-            try {
-                users = JSON.parse(rows[0].UsersPayload) || [];
-            } catch (error) {
-                users = [];
-            }
-            if (Array.isArray(users) && users.length > 0) {
-                let cachedRoles = await getCachedRoleAssignments(context.companyId);
+        const saved = await identityAdapter({ pool, companyId: context.companyId,
+            capability: { profileKey: 'sunbird', isExpected: true, isEnabled: true, refreshMode: 'stored_only', sourceTenantId: tenantId } });
+        if (saved.sourceLineage?.isComplete) {
+            const users = saved.evidence?.find(item => item.evidenceType === 'users')?.data;
+            if (Array.isArray(users)) {
+                let cachedRoles = await getCachedRoleAssignments(context.companyId, tenantId);
                 if (req.query?.cacheOnly !== '1' && (!cachedRoles || cachedRoles.roleAssignments.length === 0)) {
                     try {
                         const liveRoles = await runOwnedDashboardCollection(context.companyId, 'identity', null, null,
@@ -12345,10 +12342,11 @@ app.get('/api/db/identity-details', authenticateToken, async (req, res) => {
                 return res.json({
                     success: true,
                     source: 'db',
+                    sourceTenantId: tenantId,
                     totalUsers: usersWithRoles.length,
                     users: usersWithRoles,
                     roleAssignments,
-                    fetchedAt: rows[0].LastUpdated
+                    fetchedAt: saved.sourceLineage.sourceFetchedAt || saved.sourceLineage.collectedAt
                 });
             }
         }
@@ -12379,8 +12377,8 @@ app.get('/api/db/device-metrics', authenticateToken, async (req, res) => {
         const context = await getAccessContextByUser(req.user);
         if (!context?.companyId) return res.status(403).json({ success: false, message: 'Access mapping not configured' });
         const tenantId = await assertSharedGraphTenantForCompany(context.companyId);
-        const [rows] = await pool.query('SELECT * FROM DeviceMetricsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC, ID ASC LIMIT 1', [context.companyId]);
-        if (rows.length > 0) return res.json({ success: true, source: 'db', metrics: rows[0] });
+        const saved = await readSavedDeviceDashboard(Number(context.companyId), tenantId, { metricsOnly: true });
+        if (saved) return res.json(saved);
         if (req.query?.cacheOnly === '1') return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         return await runOwnedDashboardCacheMiss(res, context.companyId, 'devices', tenantId, async () => {
             const collectionStartedAt = new Date();
@@ -12491,17 +12489,23 @@ app.get('/api/db/application-metrics', authenticateToken, async (req, res) => {
         const context = await getAccessContextByUser(req.user);
         if (!context?.companyId) return res.status(403).json({ success: false, message: 'Access mapping not configured' });
         const tenantId = await assertSharedGraphTenantForCompany(context.companyId);
-        const [rows] = await pool.query('SELECT * FROM ApplicationMetricsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC, ID ASC LIMIT 1', [context.companyId]);
-        if (rows.length > 0) return res.json({ success: true, source: 'db', metrics: rows[0] });
+        const [rows] = await pool.query('SELECT Payload, LastUpdated FROM ApplicationPayloadCache WHERE CompanyID = ? LIMIT 1', [context.companyId]);
+        const saved = parseReportJson(rows[0]?.Payload, null);
+        if (sameMicrosoftTenant(saved?.sourceTenantId, tenantId) && saved.success && saved.summary) {
+            const { totalApplications, externalApplications, highRiskApps, highAccessApps } = saved.summary;
+            return res.json({ success: true, source: 'db', sourceTenantId: tenantId, fetchedAt: saved.fetchedAt || rows[0].LastUpdated,
+                metrics: { totalApps: totalApplications, externalApps: externalApplications, highRiskApps, highAccessApps } });
+        }
         if (req.query?.cacheOnly === '1') return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         return await runOwnedDashboardCacheMiss(res, context.companyId, 'applications', tenantId, async () => {
             const collectionStartedAt = new Date();
-            const api = await fetchApplicationMetricsFromApi();
+            const payload = await fetchApplicationsPayloadFromApi(null, { companyId: context.companyId, sourceTenantId: tenantId });
+            const api = { totalApps: payload.totalApplications, externalApps: payload.externalApplications,
+                highRiskApps: payload.highRiskApps, highAccessApps: payload.highAccessApps };
             await writeMicrosoftDashboardCache(pool,
-                'ApplicationMetricsCache', 'CompanyID, TotalApps, ExternalApps, HighRiskApps, HighAccessApps',
-                [context.companyId, api.totalApps, api.externalApps, api.highRiskApps, api.highAccessApps], collectionStartedAt
+                'ApplicationPayloadCache', 'CompanyID, Payload', [context.companyId, JSON.stringify(payload)], collectionStartedAt
             );
-            return res.json({ success: true, source: 'api-fallback', fetchedAt: collectionStartedAt.toISOString(), metrics: api });
+            return res.json({ success: true, source: 'api-fallback', sourceTenantId: tenantId, fetchedAt: payload.fetchedAt, metrics: api });
         });
     } catch (error) {
         console.warn('[Dashboard Cache] Request failed', { route: req.path, error: error.message });
@@ -12523,7 +12527,7 @@ app.get('/api/db/applications', authenticateToken, async (req, res) => {
         if (rows.length > 0 && rows[0].Payload) {
             try {
                 const payload = JSON.parse(rows[0].Payload);
-                if (payload && payload.success && Array.isArray(payload.applications)) {
+                if (sameMicrosoftTenant(payload?.sourceTenantId, tenantId) && payload.success && Array.isArray(payload.applications)) {
                     return res.json({ ...payload, source: 'db', fetchedAt: payload.fetchedAt || rows[0].LastUpdated });
                 }
             } catch (_) {}
@@ -12567,7 +12571,7 @@ app.get('/api/db/backup-recovery', authenticateToken, async (req, res) => {
         if (rows.length > 0 && rows[0].Payload) {
             try {
                 const payload = JSON.parse(rows[0].Payload);
-                if (isBackupRecoveryPayloadComplete(payload)) {
+                if (sameMicrosoftTenant(payload?.sourceTenantId, tenantId) && isBackupRecoveryPayloadComplete(payload)) {
                     return res.json({
                         ...payload,
                         source: 'db',
@@ -12602,7 +12606,8 @@ async function serveSavedMicrosoftPayload(res, companyId, table, validate, tenan
         );
         const saved = parseReportJson(rows[0]?.Payload, null);
         const isEmail = table === 'EmailSecurityPayloadCache';
-        const payload = isEmail ? selectScopedEmailDashboard(saved, tenantId) : saved;
+        const payload = isEmail ? selectScopedEmailDashboard(saved, tenantId)
+            : sameMicrosoftTenant(saved?.sourceTenantId, tenantId) ? saved : null;
         if (!isEmail && !validate(payload)) {
             return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         }
@@ -12618,25 +12623,37 @@ async function serveSavedMicrosoftPayload(res, companyId, table, validate, tenan
     }
 }
 
-async function readSavedDeviceDashboard(companyId) {
+async function readSavedDeviceDashboard(companyId, sourceTenantId, { metricsOnly = false } = {}) {
+    if (metricsOnly) {
+        const [rows] = await pool.query(`SELECT DashboardMetricsJson, SourceFetchedAt, CollectedAt FROM StackCTRLDeviceEvidenceSnapshots
+            WHERE CompanyID = ? AND IsComplete = 1 AND CollectionStatus IN ('complete', 'completed_with_warnings')
+              AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(SourceAuditJson, '$.tenantId'))) = LOWER(?)
+            ORDER BY CollectedAt DESC, ID DESC LIMIT 1`, [companyId, sourceTenantId]);
+        const metrics = parseReportJson(rows[0]?.DashboardMetricsJson, null);
+        return metrics ? { success: true, source: 'db', sourceTenantId,
+            fetchedAt: rows[0].SourceFetchedAt || rows[0].CollectedAt, metrics } : null;
+    }
     const devices = await devicesAdapter({
         pool,
         companyId,
-        capability: { profileKey: 'sunbird', displayName: 'Device Protection', isExpected: true, isEnabled: true, refreshMode: 'stored_only' }
+        capability: { profileKey: 'sunbird', displayName: 'Device Protection', isExpected: true, isEnabled: true, refreshMode: 'stored_only', sourceTenantId }
     });
     const deviceRows = devices.evidence?.find(item => item.evidenceType === 'devices')?.data;
     if (devices.sourceLineage?.isComplete === true && Array.isArray(deviceRows)) {
         const alerts = devices.evidence.find(item => item.evidenceType === 'deviceAlerts')?.data;
-        const policies = devices.evidence.find(item => item.evidenceType === 'devicePolicies')?.data;
+        const policyEvidence = devices.evidence.find(item => item.evidenceType === 'devicePolicies');
+        const policies = policyEvidence?.data;
         return {
             success: true,
             source: 'db',
+            sourceTenantId,
             fetchedAt: devices.sourceLineage.sourceFetchedAt || devices.sourceLineage.collectedAt,
             summary: devices.metrics,
             metrics: devices.metrics,
             devices: deviceRows,
             alerts: alerts || [],
             policies: policies || [],
+            policyCount: policyEvidence?.total ?? null,
             deviceEvidenceAvailable: {
                 alerts: Array.isArray(alerts) && !devices.warnings?.some(warning => /^device_security_alerts_/.test(warning)),
                 policies: Array.isArray(policies)
@@ -12659,7 +12676,7 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
         const identity = await identityAdapter({
             pool,
             companyId,
-            capability: { profileKey: 'sunbird', displayName: 'Identity Protection', isExpected: true, isEnabled: true, refreshMode: 'stored_only' }
+            capability: { profileKey: 'sunbird', displayName: 'Identity Protection', isExpected: true, isEnabled: true, refreshMode: 'stored_only', sourceTenantId }
         });
         const identityUsers = identity.evidence?.find(item => item.evidenceType === 'users')?.data;
         if (identity.sourceLineage?.isComplete === true && Array.isArray(identityUsers)) {
@@ -12674,7 +12691,7 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
                 return null;
             });
             const dashboard = await readIdentityDashboardMetrics(companyId, sourceTenantId, identityUsers, identity.metrics, fetchedAt);
-            const cachedRoles = await getCachedRoleAssignments(companyId).catch(() => null);
+            const cachedRoles = await getCachedRoleAssignments(companyId, sourceTenantId).catch(() => null);
             snapshots.identity = {
                 success: true,
                 source: 'db',
@@ -12688,7 +12705,7 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
             };
         }
 
-        const devices = await readSavedDeviceDashboard(companyId);
+        const devices = await readSavedDeviceDashboard(companyId, sourceTenantId);
         if (devices) snapshots.devices = devices;
 
         const cacheSpecs = [
@@ -12712,8 +12729,8 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
                 `SELECT Payload, LastUpdated FROM ${table} WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1`,
                 [companyId]
             );
-            if (!rows[0]?.Payload && key !== 'email') continue;
-            const payload = key === 'email' ? parseReportJson(rows[0]?.Payload, null) : JSON.parse(rows[0].Payload);
+            const payload = parseReportJson(rows[0]?.Payload, null);
+            if (key !== 'email' && !sameMicrosoftTenant(payload?.sourceTenantId, sourceTenantId)) continue;
             const verified = await validate(payload);
             if (verified) {
                 if (key === 'email') logEmailDashboardCache('email_cache_selected', companyId, verified, { route: 'auto_refresh' });
@@ -12728,11 +12745,12 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
                 complete: key !== 'email' || (hasCompleteEmailThreatCoverage(snapshot) && snapshot.sourceAudit.mailActivityOk === true)
             }])
         );
-        return res.json({ success: true, companyId, snapshots: completeSnapshots });
+        return res.json({ success: true, companyId, sourceTenantId, snapshots: completeSnapshots });
     } catch (error) {
         console.warn('[Dashboard Snapshots] Read-only refresh failed:', error.message);
         return res.status(error.statusCode || 503).json({
             success: false, message: 'Saved dashboard data is temporarily unavailable.',
+            ...(['SECURITY_ALERTS_TENANT_MISMATCH', 'GRAPH_TENANT_MAPPING_AMBIGUOUS', 'GRAPH_TENANT_NOT_CONFIGURED'].includes(error.code) ? { microsoftScopeUnavailable: true } : {}),
             ...(error.code === 'SECURITY_ALERTS_TENANT_MISMATCH' ? { emailScopeUnavailable: true } : {})
         });
     }
@@ -12748,8 +12766,8 @@ app.get('/api/microsoft-users', authenticateToken, async (req, res) => {
         console.log(`[Microsoft Graph] Fetching users for: ${userEmail}`);
 
         // Get the tenant for this user
-        const tenant = getTenantByEmail(userEmail);
-        if (!tenant) {
+        const tenant = await getAccessContextByUser(req.user);
+        if (!tenant?.companyId) {
             console.warn(`[Microsoft Graph] User ${userEmail} does not belong to any configured tenant`);
             return res.status(403).json({ 
                 error: 'User does not have access to Microsoft Graph data',
@@ -12757,7 +12775,8 @@ app.get('/api/microsoft-users', authenticateToken, async (req, res) => {
             });
         }
 
-        console.log(`[Microsoft Graph] User belongs to tenant: ${tenant.clientId}`);
+        const sourceTenantId = await assertSharedGraphTenantForCompany(tenant.companyId);
+        console.log(`[Microsoft Graph] User belongs to tenant: ${tenant.accessType}`);
 
         // Get Microsoft Graph token
         const token = await getMicrosoftGraphToken();
@@ -12782,7 +12801,8 @@ app.get('/api/microsoft-users', authenticateToken, async (req, res) => {
 
         res.json({
           success: true,
-          tenant: tenant.clientId,
+          tenant: tenant.accessType,
+          sourceTenantId,
           totalUsers: processedUsers.length,
           users: processedUsers,
           fetchedAt: new Date().toISOString()
@@ -12798,7 +12818,7 @@ app.get('/api/microsoft-users', authenticateToken, async (req, res) => {
             });
         }
 
-        res.status(500).json({ 
+        res.status(error.statusCode || 500).json({
             error: 'Failed to fetch Microsoft Graph users',
             message: error.message
         });
@@ -12824,6 +12844,7 @@ app.get('/api/microsoft-roles', authenticateToken, async (req, res) => {
         }
 
         console.log(`[Microsoft Graph] User belongs to tenant: ${context.accessType || context.clientId || 'standard'}`);
+        const sourceTenantId = await assertSharedGraphTenantForCompany(context.companyId);
 
         let processedAssignments = [];
         let source = 'api';
@@ -12832,7 +12853,7 @@ app.get('/api/microsoft-roles', authenticateToken, async (req, res) => {
             processedAssignments = await fetchRoleAssignmentsFromApi(context.companyId);
         } catch (apiError) {
             console.warn('[Microsoft Graph] Live role fetch failed, trying DB cache:', apiError.message);
-            const cached = await getCachedRoleAssignments(context.companyId);
+            const cached = await getCachedRoleAssignments(context.companyId, sourceTenantId);
             if (!cached) throw apiError;
             processedAssignments = cached.roleAssignments;
             source = 'db-cache';
@@ -12847,6 +12868,7 @@ app.get('/api/microsoft-roles', authenticateToken, async (req, res) => {
         res.json({
             success: true,
             tenant: context.accessType || context.clientId || 'standard',
+            sourceTenantId,
             source,
             totalAssignments: processedAssignments.length,
             totalRoles: uniqueRoles.length,
@@ -12865,7 +12887,7 @@ app.get('/api/microsoft-roles', authenticateToken, async (req, res) => {
             });
         }
 
-        res.status(500).json({ 
+        res.status(error.statusCode || 500).json({
             error: 'Failed to fetch Microsoft Graph roles',
             message: error.message
         });
@@ -14265,7 +14287,7 @@ async function serveSavedSunbirdIdentity(req, res) {
         const snapshot = await identityAdapter({
             pool,
             companyId: tenant.companyId,
-            capability: { profileKey: 'sunbird', displayName: 'Identity Protection', isExpected: true, isEnabled: true, refreshMode: 'stored_only' }
+            capability: { profileKey: 'sunbird', displayName: 'Identity Protection', isExpected: true, isEnabled: true, refreshMode: 'stored_only', sourceTenantId }
         });
         const users = snapshot.evidence.find(item => item.evidenceType === 'users')?.data;
         operation.step('identity_snapshot_load_complete', {
@@ -14292,7 +14314,7 @@ async function serveSavedSunbirdIdentity(req, res) {
             privilegedUsersWithoutMFA: snapshot.metrics.adminsWithoutMfa
         };
         operation.step('role_cache_load_start');
-        const cachedRoles = await getCachedRoleAssignments(tenant.companyId).catch(() => null);
+        const cachedRoles = await getCachedRoleAssignments(tenant.companyId, sourceTenantId).catch(() => null);
         operation.step('role_cache_load_complete', {
             roleCount: Array.isArray(cachedRoles?.roleAssignments) ? cachedRoles.roleAssignments.length : 0
         });
@@ -14414,8 +14436,8 @@ app.get('/api/microsoft-devices', authenticateToken, async (req, res) => {
     try {
         const tenant = await getAccessContextByUser(req.user);
         if (!tenant?.companyId) return res.sendStatus(403);
-        await assertSharedGraphTenantForCompany(tenant.companyId);
-        const saved = await readSavedDeviceDashboard(Number(tenant.companyId));
+        const sourceTenantId = await assertSharedGraphTenantForCompany(tenant.companyId);
+        const saved = await readSavedDeviceDashboard(Number(tenant.companyId), sourceTenantId);
         if (!saved) return res.status(503).json({ success: false, status: 'unavailable', message: 'Temporarily unavailable' });
         res.set('Cache-Control', 'no-store');
         return res.json({ ...saved, tenant: tenant.accessType });
@@ -14474,11 +14496,19 @@ async function fetchGraphJsonWithTimeout({
 }) {
     try {
         console.log(`[security_alerts:${stage}:start] ${label}...`);
+        let remainingBytes = 8 * 1024 * 1024;
         const result = await (collection?.graph || fetchGraphCollectionPagesWithRetry)({
             url,
             token,
             timeoutMs,
             maxAttempts: 3,
+            maxPages: 20,
+            readJson: async response => {
+                const body = await readBoundedResponseText(response, Math.min(remainingBytes, 4 * 1024 * 1024), label);
+                remainingBytes -= Buffer.byteLength(body);
+                return JSON.parse(body);
+            },
+            readError: response => readBoundedResponseText(response, 8192, label),
             expectedUnavailableStatuses,
             optional,
             label
@@ -15079,7 +15109,7 @@ async function mergeStoredRealtimeSecurityAlerts(companyId, payload = {}) {
     );
     const realtimeAlerts = rows.map(row => {
         try { return JSON.parse(row.Payload); } catch (_) { return null; }
-    }).filter(Boolean);
+    }).filter(alert => alert && (alert.cloudflareWebhook || sameMicrosoftTenant(alert.sourceTenantId, payload.sourceTenantId)));
     const logpushEvents = cloudflareLogpushStore
         ? await cloudflareLogpushStore.recentEvents(companyId).catch(error => {
             console.warn('[Cloudflare Logpush] Could not read stored events:', error.message);
@@ -15213,12 +15243,12 @@ async function collectCompanyScopedCloudflareSecuritySummary(companyId, options 
     return getCloudflareNetworkSecuritySummary({ getSecret, securityOnly: true, ...options });
 }
 
-async function handleRealtimeSecurityAlert({ companyId, alert, provider }) {
+async function handleRealtimeSecurityAlert({ companyId, alert, provider, sourceTenantId }) {
     if (!companyId) throw new Error('SECURITY_ALERTS_WEBHOOK_COMPANY_ID is required to route real-time alerts.');
-    rawEvidenceJournal?.collection(Number(companyId)).publish(provider,
+    rawEvidenceJournal?.collection(Number(companyId), { sourceTenantId }).publish(provider,
         provider === 'Microsoft Graph' ? '/v1.0/security/alerts_v2' : '/webhooks/cloudflare-security-alerts',
         'alert', [alert.rawPayload || alert], { complete: false, status: 'receiving', recordsRetrieved: 1 });
-    await persistRealtimeSecurityAlert(companyId, alert);
+    await persistRealtimeSecurityAlert(companyId, { ...alert, ...(sourceTenantId ? { sourceTenantId } : {}) });
     if (isResolvedRealtimeSecurityAlert(alert)) {
         console.info(`[Security Webhook] Received resolved ${provider} alert without WhatsApp notification.`, { id: alert.id });
         return { stored: SECURITY_ALERT_STORAGE_ENABLED, notification: null };
@@ -15259,6 +15289,11 @@ async function runSecurityGraphSource(token, authFailure, collect, empty) {
     };
 }
 
+async function readSecurityGraphScope(companyId) {
+    try { return { sourceTenantId: await assertSharedGraphTenantForCompany(companyId) }; }
+    catch (error) { return { sourceTenantId: null, error }; }
+}
+
 async function buildSecurityEventsPayloadFromApi(options = {}) {
     const collectionStartedAt = new Date();
     console.log('[security_alerts:start] Security Alerts domain processing starting');
@@ -15273,11 +15308,13 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
     }
 
     options = { ...options, range: options.range || securityEvidenceRange() };
+    const { sourceTenantId, error: scopeError } = options.graphScope || await readSecurityGraphScope(companyId);
     const collection = options.collection || rawEvidenceJournal?.collection(companyId, {
         onEvent: options.onEvent,
         range: options.range,
         bypassGraphCache: Boolean(options.bypassGraphCache),
-        dashboardSnapshot: options.rawPreviewOnly ? readBoundedResponseText : null
+        dashboardSnapshot: options.rawPreviewOnly ? readBoundedResponseText : null,
+        sourceTenantId
     });
     const collectionOptions = { collection, range: options.range };
     const allMetrics = {
@@ -15299,7 +15336,8 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
     let graphAuthFailure;
 
     try {
-        token = options.token || await getSecurityAlertsGraphTokenForCompany(companyId);
+        if (scopeError) throw scopeError;
+        token = options.token || await getMicrosoftGraphToken({ securityAlerts: true });
         if (typeof token !== 'string' || !token.trim()) {
             throw Object.assign(new Error('Microsoft Graph access token is unavailable.'), { code: 'GRAPH_AUTH_UNAVAILABLE' });
         }
@@ -15438,7 +15476,7 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
             [riskyUsers, '/v1.0/identityProtection/riskyUsers', 'riskyUser']
         ];
         for (const [rows, endpoint, recordType] of graphGroups) {
-            const scope = { provider: 'Microsoft Graph', endpoint, recordType, companyId, retrievedAt };
+            const scope = { provider: 'Microsoft Graph', endpoint, recordType, companyId, retrievedAt, sourceTenantId };
             for (const payload of rows) yield { payload, scope };
         }
         for (const { payload, endpoint, recordType } of cloudflareResult.summary?.rawSecurityRecords || []) {
@@ -15985,6 +16023,7 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
     };
     const payload = {
         success: options.rawPreviewOnly || hasPrimaryEvidence || rawRecords.length > 0 || [alertsResult, incidentsResult, signInsResult, cloudflareResult].some(result => result.ok),
+        sourceTenantId,
         fetchedAt: new Date().toISOString(),
         collectionStartedAt: collectionStartedAt.toISOString(),
         dashboardCoverage,
@@ -16166,7 +16205,8 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
 const activeRawSecurityCollections = new Map();
 async function fetchSecurityEventsPayloadFromApi(options = {}) {
     if (options.skipFindingAiAssessment && options.skipWhatsAppAuto) {
-        const scope = String(options.companyId) + ':' + (options.rawPreviewOnly ? 'preview:' : 'full:') + (options.range?.explicit ? JSON.stringify(options.range) : 'live');
+        const scope = String(options.companyId) + ':' + (options.rawPreviewOnly ? 'preview:' : 'full:')
+            + (options.graphScope?.sourceTenantId || '') + ':' + (options.range?.explicit ? JSON.stringify(options.range) : 'live');
         if (activeRawSecurityCollections.has(scope)) return activeRawSecurityCollections.get(scope);
         if (options.rawPreviewOnly && [...activeRawSecurityCollections.keys()].filter(key => /^\d+:preview:/.test(key)).length >= 2) {
             throw Object.assign(new Error('Security monitoring is already refreshing. Try again shortly.'), { code: 'SECURITY_DASHBOARD_BUSY' });
@@ -16218,7 +16258,8 @@ app.post('/api/webhooks/microsoft-security-alerts', async (req, res) => {
         setImmediate(async () => {
             for (const { id } of notifications) {
                 try {
-                    const token = await getSecurityAlertsGraphTokenForCompany(config.companyId);
+                    const sourceTenantId = await assertSharedGraphTenantForCompany(config.companyId);
+                    const token = await getMicrosoftGraphToken({ securityAlerts: true });
                     const graphAlert = await fetchMicrosoftGraphJson(
                         `https://graph.microsoft.com/v1.0/security/alerts_v2/${encodeURIComponent(id)}`,
                         token,
@@ -16228,7 +16269,7 @@ app.post('/api/webhooks/microsoft-security-alerts', async (req, res) => {
                     await handleRealtimeSecurityAlert({
                         companyId: config.companyId,
                         alert: normalizeMicrosoftGraphWebhookAlert(graphAlert),
-                        provider: 'Microsoft Graph'
+                        provider: 'Microsoft Graph', sourceTenantId
                     });
                 } catch (error) {
                     console.error('[Microsoft Security Webhook] Background processing failed:', error.message);
@@ -16299,9 +16340,9 @@ app.get('/api/db/security-events', authenticateToken, async (req, res) => {
     try {
         const context = await getAccessContextByUser(req.user);
         if (!context?.companyId) return res.status(403).json({ success: false, message: 'Access mapping not configured' });
-        await assertSharedGraphTenantForCompany(context.companyId);
+        const graphScope = await readSecurityGraphScope(context.companyId);
         if (!SECURITY_ALERT_STORAGE_ENABLED) {
-            const payload = await fetchSecurityEventsPayloadFromApi({ companyId: Number(context.companyId), tenantKey: context.tenantId || context.accessType,
+            const payload = await fetchSecurityEventsPayloadFromApi({ companyId: Number(context.companyId), tenantKey: context.tenantId || context.accessType, graphScope,
                 rawPreviewOnly: true, skipFindingAiAssessment: true, skipWhatsAppAuto: true });
             res.set('Cache-Control', 'no-store');
             return res.type('application/json').send(serializeSecurityDashboardResponse({ ...payload, storageMode: 'memory_only' }));
@@ -16315,7 +16356,7 @@ app.get('/api/db/security-events', authenticateToken, async (req, res) => {
         if (rows.length > 0 && rows[0].Payload) {
             try {
                 const payload = JSON.parse(rows[0].Payload);
-                if (payload && typeof payload === 'object') {
+                if (sameMicrosoftTenant(payload?.sourceTenantId, graphScope.sourceTenantId)) {
                     const mergedPayload = sanitizeCachedSecurityIndicators(
                         await mergeStoredRealtimeSecurityAlerts(context.companyId, payload)
                     );
@@ -16330,7 +16371,7 @@ app.get('/api/db/security-events', authenticateToken, async (req, res) => {
 
         const collectionStartedAt = new Date();
         const api = await fetchSecurityEventsPayloadFromApi({
-            companyId: context.companyId,
+            companyId: context.companyId, graphScope,
             tenantKey: context.tenantId || context.accessType || null
         });
         if (SECURITY_ALERT_STORAGE_ENABLED) await writeMicrosoftDashboardCache(pool,
@@ -16361,22 +16402,24 @@ function securityEvidenceRange(query = {}) {
 function rawEvidenceClientPayload(payload, diagnostics = false) {
     return JSON.parse(serializeSecurityDashboardResponse(payload, { diagnostics }));
 }
-function rawEvidenceClientEvent(event, diagnostics = false, companyId) {
-    return presentSecurityEvent(event, diagnostics, rawEvidenceJournal.sources(companyId));
+function rawEvidenceClientEvent(event, diagnostics = false, companyId, sourceTenantId) {
+    return presentSecurityEvent(event, diagnostics, rawEvidenceJournal.sources(companyId, sourceTenantId));
 }
 app.get('/api/security-events/record', authenticateToken, async (req, res) => {
     const tenant = getTenantByEmail(req.user.email);
     if (!tenant?.companyId || tenant.clientId !== 'sunbird') return res.sendStatus(403);
     res.set('Cache-Control', 'no-store');
     try {
-        const record = await rawEvidenceJournal.record(Number(tenant.companyId), String(req.query.uid || ''));
+        const { sourceTenantId } = await readSecurityGraphScope(tenant.companyId);
+        const record = await rawEvidenceJournal.record(Number(tenant.companyId), String(req.query.uid || ''), sourceTenantId);
         if (!record) return res.status(404).json({ success: false, message: 'This original is no longer in temporary memory. Database storage is disabled; refresh the provider evidence to retrieve it again.' });
         return res.json({ success: true, record });
     } catch (error) { return res.status(503).json({ success: false, message: 'Original evidence storage is temporarily unavailable.' }); }
 });
-app.get('/api/security-events/live', authenticateToken, (req, res) => {
+app.get('/api/security-events/live', authenticateToken, async (req, res) => {
     const tenant = getTenantByEmail(req.user.email);
     if (!tenant?.companyId || tenant.clientId !== 'sunbird') return res.sendStatus(403);
+    const { sourceTenantId } = await readSecurityGraphScope(tenant.companyId);
     rawEvidencePoller.register(tenant.companyId);
     res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
@@ -16384,11 +16427,15 @@ app.get('/api/security-events/live', authenticateToken, (req, res) => {
     const send = event => {
         if (res.destroyed || res.writableEnded) return;
         if (res.writableLength > 4 * 1024 * 1024) return res.destroy();
-        res.write(JSON.stringify(rawEvidenceClientEvent(event, diagnostics, tenant.companyId)) + '\n');
+        res.write(JSON.stringify(rawEvidenceClientEvent(event, diagnostics, tenant.companyId, sourceTenantId)) + '\n');
     };
-    send({ type: 'start', companyId: tenant.companyId, canViewDiagnostics: diagnostics });
-    const unsubscribe = rawEvidenceJournal.subscribe(tenant.companyId, send);
-    const heartbeat = setInterval(() => send({ type: 'heartbeat' }), 15000);
+    send({ type: 'start', companyId: tenant.companyId, sourceTenantId, canViewDiagnostics: diagnostics });
+    const unsubscribe = rawEvidenceJournal.subscribe(tenant.companyId, send, sourceTenantId);
+    const heartbeat = setInterval(async () => {
+        const scope = await readSecurityGraphScope(tenant.companyId);
+        if (scope.sourceTenantId !== sourceTenantId) return res.end();
+        send({ type: 'heartbeat' });
+    }, 15000);
     res.on('close', () => { unsubscribe(); clearInterval(heartbeat); });
 });
 for (const kind of ['history', 'health']) app.get('/api/security-events/' + kind, authenticateToken, async (req, res) => {
@@ -16397,8 +16444,9 @@ for (const kind of ['history', 'health']) app.get('/api/security-events/' + kind
     res.set('Cache-Control', 'no-store');
     try {
         const range = securityEvidenceRange(req.query);
-        const data = kind === 'health' ? await rawEvidenceJournal.health(tenant.companyId)
-            : await rawEvidenceJournal.history(tenant.companyId, { after: String(req.query.after || ''), since: range.since, until: range.until, preview: true });
+        const { sourceTenantId } = await readSecurityGraphScope(tenant.companyId);
+        const data = kind === 'health' ? await rawEvidenceJournal.health(tenant.companyId, sourceTenantId)
+            : await rawEvidenceJournal.history(tenant.companyId, { after: String(req.query.after || ''), since: range.since, until: range.until, preview: true, sourceTenantId });
         if (kind === 'health' && !canViewSecurityDiagnostics(req.user)) return res.json({ success: true, canViewDiagnostics: false, coverage: securityCoverage(data.sources) });
         res.json({ success: true, ...data, ...(kind === 'health' ? { coverage: securityCoverage(data.sources) } : {}), canViewDiagnostics: canViewSecurityDiagnostics(req.user) });
     } catch (error) { res.status(503).json({ success: false, message: canViewSecurityDiagnostics(req.user) ? error.message : 'Security monitoring could not refresh. Recent activity may be missing.' }); }
@@ -16406,12 +16454,13 @@ for (const kind of ['history', 'health']) app.get('/api/security-events/' + kind
 app.get('/api/security-events', authenticateToken, async (req, res) => {
     let heartbeat, unsubscribe;
     let streamCompanyId;
+    let sourceTenantId;
     const diagnostics = canViewSecurityDiagnostics(req.user);
     const streaming = req.query.stream === '1';
     const send = event => {
         if (!streaming || res.destroyed || res.writableEnded) return;
         if (res.writableLength > 4 * 1024 * 1024) return res.destroy();
-        res.write(JSON.stringify(rawEvidenceClientEvent(event, diagnostics, streamCompanyId)) + '\n');
+        res.write(JSON.stringify(rawEvidenceClientEvent(event, diagnostics, streamCompanyId, sourceTenantId)) + '\n');
     };
     try {
         const userEmail = req.user.email;
@@ -16427,24 +16476,29 @@ app.get('/api/security-events', authenticateToken, async (req, res) => {
         }
 
         const range = securityEvidenceRange(req.query);
+        const graphScope = await readSecurityGraphScope(tenant.companyId);
+        sourceTenantId = graphScope.sourceTenantId;
         rawEvidencePoller.register(tenant.companyId);
         streamCompanyId = tenant.companyId;
         if (streaming) {
             res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
             res.flushHeaders();
-            unsubscribe = rawEvidenceJournal.subscribe(tenant.companyId, send);
-            send({ type: 'start', companyId: tenant.companyId, canViewDiagnostics: diagnostics, ...(diagnostics ? { requestedRange: range } : {}) });
+            unsubscribe = rawEvidenceJournal.subscribe(tenant.companyId, send, sourceTenantId);
+            send({ type: 'start', companyId: tenant.companyId, sourceTenantId, canViewDiagnostics: diagnostics, ...(diagnostics ? { requestedRange: range } : {}) });
             heartbeat = setInterval(() => send({ type: 'heartbeat' }), 15000);
         }
         const payload = await fetchSecurityEventsPayloadFromApi({
             companyId: tenant.companyId,
             tenantKey: tenant.tenantId || tenant.clientId,
-            range, onEvent: send,
+            range, graphScope,
             rawPreviewOnly: !SECURITY_ALERT_STORAGE_ENABLED,
             skipFindingAiAssessment: true,
             skipWhatsAppAuto: true
         });
         const payloadWithRealtimeAlerts = payload;
+        if (sourceTenantId && (await readSecurityGraphScope(tenant.companyId)).sourceTenantId !== sourceTenantId) {
+            throw Object.assign(new Error('Microsoft tenant mapping changed during the refresh.'), { code: 'SECURITY_DASHBOARD_SCOPE_CHANGED' });
+        }
         if (!res.headersSent) res.set('Cache-Control', 'no-store');
         console.log(`[Security Events] Compiled cached/live SOC payload for ${userEmail}:`, {
             alerts: payloadWithRealtimeAlerts.alerts.length,
@@ -16478,7 +16532,7 @@ app.get('/api/security-events', authenticateToken, async (req, res) => {
         console.error('[Security Events] ❌ Error:', error.message);
         
         if (streaming && res.headersSent) { send({ type: 'error', message: error.message }); res.end(); return; }
-        if (error.code === 'SECURITY_DASHBOARD_RESPONSE_TOO_LARGE' || error.code === 'SECURITY_DASHBOARD_BUSY') {
+        if (['SECURITY_DASHBOARD_RESPONSE_TOO_LARGE', 'SECURITY_DASHBOARD_BUSY', 'SECURITY_DASHBOARD_SCOPE_CHANGED'].includes(error.code)) {
             return res.status(503).json({ success: false, error: error.code, message: error.message, historyEndpoint: error.historyEndpoint });
         }
         res.status(500).json({ 
@@ -16908,8 +16962,11 @@ async function fetchGraphReportCSV(url, token, reportType = 'unknown', { signal 
 }
 
 function parseGraphReportNumber(value) {
-    const parsed = Number(String(value ?? '').replace(/[^0-9.-]/g, ''));
-    return Number.isFinite(parsed) ? parsed : 0;
+    const text = String(value ?? '').trim();
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) {
+        throw Object.assign(new Error('Microsoft Graph report contains a missing or invalid numeric value.'), { code: 'GRAPH_REPORT_SCHEMA_INVALID' });
+    }
+    return Number(text);
 }
 
 function parseGraphCSVLine(line, delimiter) {
@@ -16934,6 +16991,7 @@ function parseGraphCSVLine(line, delimiter) {
         }
     }
 
+    if (inQuotes) throw Object.assign(new Error('Microsoft Graph report contains an unterminated field'), { code: 'GRAPH_REPORT_SCHEMA_INVALID' });
     values.push(current.trim());
     return values;
 }
@@ -16960,6 +17018,9 @@ function parseGraphReportCSV(csvText, reportType = 'unknown', requiredHeaders = 
             if (!lines[i].trim()) continue;
             
             const values = parseGraphCSVLine(lines[i], delimiter);
+            if (values.length !== header.length) {
+                throw Object.assign(new Error(`${reportType} report contains an incomplete row`), { code: 'GRAPH_REPORT_SCHEMA_INVALID' });
+            }
             const row = {};
             
             header.forEach((key, index) => {
@@ -17439,7 +17500,7 @@ async function performDeviceEvidenceCollection(companyId, collectionTrigger) {
     if (!deviceEvidenceService) throw new Error('Device evidence storage is not initialized');
     const sourceEndpoint = 'Microsoft Graph processed by StackCTRL Device Protection';
     try {
-        await assertSharedGraphTenantForCompany(companyId);
+        const sourceTenantId = await assertSharedGraphTenantForCompany(companyId);
         const collectionStartedAt = new Date();
         const token = await getMicrosoftGraphToken();
         const alertsPromise = fetchSecurityAlerts(token, { withCoverage: true }).catch(error => {
@@ -17463,7 +17524,7 @@ async function performDeviceEvidenceCollection(companyId, collectionTrigger) {
         return deviceEvidenceService.persistProcessedEvidence({
             companyId,
             tenantKey: 'sunbird',
-            payload: { ...payload, ...(policies === null ? { policies: null, warnings: [...payload.warnings, 'device_compliance_policies_unavailable'] } : {}),
+            payload: { ...payload, sourceTenantId, ...(policies === null ? { policies: null, warnings: [...payload.warnings, 'device_compliance_policies_unavailable'] } : {}),
                 collectionStartedAt: collectionStartedAt.toISOString() },
             collectionTrigger,
             sourceEndpoint
@@ -18473,8 +18534,9 @@ const rawEvidencePoller = createRawEvidencePoller({
             directoryAudit: fetchSecurityDirectoryAuditRows, identityRisk: (token, options) => fetchMicrosoftIdentityRiskEvidence(token, { graph: options.collection.graph }) })
             .map(([name, collect]) => [name, async companyId => {
                 const range = securityEvidenceRange();
-                const collection = rawEvidenceJournal.collection(companyId, { range });
-                const token = await getSecurityAlertsGraphTokenForCompany(companyId);
+                const sourceTenantId = await assertSharedGraphTenantForCompany(companyId);
+                const collection = rawEvidenceJournal.collection(companyId, { range, sourceTenantId });
+                const token = await getMicrosoftGraphToken({ securityAlerts: true });
                 return collect(token, { collection, range });
             }])),
         cloudflare: companyId => {

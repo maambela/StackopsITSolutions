@@ -110,6 +110,7 @@ function buildDeviceDashboardPayload({
         devices: processedDevices,
         alerts: processedAlerts,
         policies: Array.isArray(policies) ? policies.slice(0, 10) : [],
+        policyCount: Array.isArray(policies) ? policies.length : null,
         compliance: dashboardSource.complianceBreakdown,
         osDistribution,
         managementStatus,

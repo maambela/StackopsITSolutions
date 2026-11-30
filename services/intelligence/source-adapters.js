@@ -1,6 +1,6 @@
 const { normalizeTypedSecurityIoc } = require('./security-ioc');
 const { resolveNetworkEvidenceSource } = require('./network-evidence-reference');
-const { MICROSOFT_SOURCE_KEYS, microsoftSourceReason } = require('./microsoft-source-availability');
+const { MICROSOFT_SOURCE_KEYS, microsoftSourceReason, sameMicrosoftTenant } = require('./microsoft-source-availability');
 
 function parseJsonValue(value) {
     if (value == null || typeof value !== 'string') return value;
@@ -422,10 +422,8 @@ const definitions = {
                     [companyId, capability.profileKey]
                 );
                 const currentTenantId = String(tenant[0]?.TenantID || '').trim().toLowerCase();
-                const snapshot = snapshots.find(candidate => {
-                    const sourceTenantId = String(candidate.SourceAuditJson?.tenantId || '').trim().toLowerCase();
-                    return Boolean(currentTenantId && (!sourceTenantId || sourceTenantId === currentTenantId));
-                });
+                const snapshot = snapshots.find(candidate => sameMicrosoftTenant(candidate.SourceAuditJson?.tenantId, currentTenantId)
+                    && (!capability.sourceTenantId || sameMicrosoftTenant(candidate.SourceAuditJson?.tenantId, capability.sourceTenantId)));
                 if (!snapshot) {
                     return {
                         records: [],
@@ -550,8 +548,9 @@ const definitions = {
                     pool,
                     `SELECT * FROM StackCTRLDeviceEvidenceSnapshots
                      WHERE CompanyID = ? AND IsComplete = 1 AND CollectionStatus IN ('complete', 'completed_with_warnings')
+                     ${capability.sourceTenantId ? "AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(SourceAuditJson, '$.tenantId'))) = LOWER(?)" : ''}
                      ORDER BY CollectedAt DESC, ID DESC LIMIT 1`,
-                    [companyId]
+                    capability.sourceTenantId ? [companyId, capability.sourceTenantId] : [companyId]
                 );
                 const snapshot = snapshots[0];
                 if (!snapshot) {
@@ -633,7 +632,7 @@ const definitions = {
                     evidence: [
                         { evidenceType: 'devices', data: devices },
                         ...(Array.isArray(sourceAudit?.alerts) ? [{ evidenceType: 'deviceAlerts', data: sourceAudit.alerts }] : []),
-                        ...(Array.isArray(sourceAudit?.policies) ? [{ evidenceType: 'devicePolicies', data: sourceAudit.policies }] : [])
+                        ...(Array.isArray(sourceAudit?.policies) ? [{ evidenceType: 'devicePolicies', data: sourceAudit.policies, total: sourceAudit.policyCount }] : [])
                     ],
                     warnings: [...new Set(warnings)],
                     rawReference: { table: this.table, recordId: snapshot.ID }

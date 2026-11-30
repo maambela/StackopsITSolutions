@@ -13,6 +13,7 @@ function buildBackupDashboardPayload({
         success,
         tenant: tenantKey,
         fetchedAt: collectedAt,
+        reportSourceDates: payload.reportSourceDates,
         summary: { ...payload.summary, ...dashboardSource.dashboardMetrics },
         storage: payload.storage || {},
         insights: Array.isArray(payload.insights) ? payload.insights : [],

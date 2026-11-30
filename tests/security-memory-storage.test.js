@@ -8,6 +8,27 @@ const { createSecurityEvidenceStore } = require('../services/intelligence/securi
 const { SECURITY_ALERT_STORAGE_ENABLED } = require('../services/intelligence/security-storage-policy');
 const forbiddenPool = { query() { assert.fail('Security evidence must not access the database'); }, getConnection() { assert.fail('Security evidence must not open a transaction'); } };
 
+test('a tenant remap isolates Graph records, checkpoints and the live feed while retaining independent Cloudflare evidence', async () => {
+    const journal = createRawEvidenceJournal({ pool: forbiddenPool });
+    const endpoint = '/v1.0/security/alerts_v2';
+    const oldScope = journal.collection(7, { sourceTenantId: 'tenant-a' });
+    const newScope = journal.collection(7, { sourceTenantId: 'tenant-b' });
+    const events = [];
+    const off = journal.subscribe(7, event => events.push(event), 'tenant-b');
+    const [old] = oldScope.publish('Microsoft Graph', endpoint, 'alert', [{ id: 'same-provider-id' }], { continuation: 'old-cursor' });
+    assert.equal(newScope.getState('Microsoft Graph', endpoint), undefined);
+    const [current] = newScope.publish('Microsoft Graph', endpoint, 'alert', [{ id: 'same-provider-id' }]);
+    const [cloudflare] = newScope.publish('Cloudflare', '/notifications', 'alert', [{ id: 'cf-id' }]);
+    await journal.flush(7);
+    assert.notEqual(old.uid, current.uid);
+    assert.equal(await journal.record(7, old.uid, 'tenant-b'), null);
+    assert.equal(await journal.record(8, current.uid, 'tenant-b'), null);
+    assert.equal((await journal.history(7, { sourceTenantId: null })).records[0].uid, cloudflare.uid);
+    assert.deepEqual(new Set((await journal.history(7, { sourceTenantId: 'TENANT-B' })).records.map(row => row.uid)), new Set([current.uid, cloudflare.uid]));
+    assert.ok(events.every(event => event.source?.sourceTenantId !== 'tenant-a'));
+    off();
+});
+
 test('default raw pipeline streams and retains tenant-scoped originals without any database calls', async () => {
     assert.equal(SECURITY_ALERT_STORAGE_ENABLED, false);
     const journal = createRawEvidenceJournal({ pool: forbiddenPool });

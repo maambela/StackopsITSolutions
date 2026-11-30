@@ -207,6 +207,7 @@ function createDeviceEvidenceStore({ pool, logger = console, now = () => new Dat
                     JSON.stringify(metrics), JSON.stringify({
                         source: 'stackctrl_processed_device_dashboard',
                         dashboardFetchedAt: payload?.fetchedAt || null,
+                        tenantId: payload?.sourceTenantId || null,
                         collectionTrigger,
                         sourceEndpoint,
                         warnings: evidence.warnings,
@@ -214,6 +215,7 @@ function createDeviceEvidenceStore({ pool, logger = console, now = () => new Dat
                             ['id', 'title', 'vendorInformation', 'status', 'severity', 'createdDateTime', 'eventDateTime']),
                         policies: deviceEvidencePreview(payload.policies, 10,
                             ['id', 'displayName', 'name', 'description', 'platforms', 'createdDateTime']),
+                        policyCount: payload.policyCount ?? null,
                         credentialSource: 'environment',
                         credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)'
                     }),

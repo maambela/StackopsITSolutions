@@ -182,21 +182,45 @@ test('application inventory counts direct users and rejects an incomplete assign
         '\nfetchApplicationsPayloadFromApi;', {
         crypto: require('node:crypto'),
         applicationCollectionCoordinator: { runPayload: (_scope, operation) => operation() },
-        fetchMicrosoftServicePrincipals: async () => [{ id: 'app', publisherName: 'Microsoft' }],
+        sameMicrosoftTenant: require('../services/intelligence/microsoft-source-availability').sameMicrosoftTenant,
+        fetchMicrosoftServicePrincipals: async () => [{ id: 'app', publisherName: 'Example', appOwnerOrganizationId: 'tenant-a' }],
         fetchMicrosoftUsers: async () => [],
         fetchMicrosoftGroups: async () => [],
         async fetchAppRoleAssignments() {
             if (fail) throw new Error('Graph 429');
-            return [{ principalType: 'User' }, { principalType: 'Group', principalDisplayName: 'Staff' }, { principalType: 'ServicePrincipal' }];
+            return [{ principalType: 'User', principalId: 'user-1' }, { principalType: 'User', principalId: 'user-1' },
+                { principalType: 'Group', principalDisplayName: 'Staff', principalId: 'group-1' }, { principalType: 'ServicePrincipal' }];
         },
         mapWithConcurrency: (rows, limit, callback) => Promise.all(rows.map(callback)),
         console: { warn() {} }
     });
-    const inventory = await load('fixture');
+    const inventory = await load('fixture', { sourceTenantId: 'tenant-a' });
     assert.equal(inventory.applications[0].userCount, 1);
+    assert.equal(inventory.applications[0].type, 'Internal');
     assert.equal(inventory.applications[0].assignedGroups[0], 'Staff');
     fail = true;
     await assert.rejects(load('fixture'), /access evidence is incomplete/);
+});
+
+test('direct Microsoft users and roles reject a mismatched tenant before fetching directory data', async () => {
+    for (const resource of ['users', 'roles']) {
+        let handler;
+        vm.runInNewContext(section(server, `app.get('/api/microsoft-${resource}',`, '\n});') + '\n});', {
+            app: { get(_path, _auth, route) { handler = route; } },
+            authenticateToken() {},
+            getAccessContextByUser: async () => ({ companyId: 7, accessType: 'sunbird' }),
+            assertSharedGraphTenantForCompany: async id => {
+                assert.equal(id, 7);
+                throw Object.assign(new Error('Mapped tenant mismatch'), { statusCode: 403 });
+            },
+            getMicrosoftGraphToken: () => assert.fail('mismatched tenant dispatched to Graph'),
+            fetchRoleAssignmentsFromApi: () => assert.fail('mismatched tenant fetched roles'),
+            console: { log() {}, warn() {}, error() {} }
+        });
+        const res = { status(code) { this.statusCode = code; return this; }, json() {} };
+        await handler({ user: { email: 'fixture@example.test' } }, res);
+        assert.equal(res.statusCode, 403);
+    }
 });
 
 test('Identity cache-only refresh serves the authenticated company snapshot, never the legacy list', async () => {

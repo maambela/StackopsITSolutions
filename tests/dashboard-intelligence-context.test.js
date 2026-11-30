@@ -243,6 +243,7 @@ test('Sunbird Identity adapter reads the latest complete saved StackCTRL evidenc
                     CollectionTrigger: 'scheduled_30_minute',
                     EvidenceRecordCount: 20,
                     OmittedRecordCount: 0,
+                    SourceAuditJson: JSON.stringify({ tenantId: 'tenant' }),
                     DashboardMetricsJson: JSON.stringify(dashboardMetrics)
                 }], []];
                 if (sql.includes('FROM StackCTRLIdentityUserEvidence')) return [[...Array.from({ length: 20 }, (_, index) => ({

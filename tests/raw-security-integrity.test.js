@@ -27,7 +27,7 @@ test('Graph traverses more than 25 pages without a default page cap', async () =
     let calls = 0;
     const result = await fetchGraphCollectionPagesWithRetry({ url: 'https://graph.microsoft.com/first', token: 'fixture', fetchImpl: async () => {
         calls++;
-        return { ok: true, status: 200, json: async () => ({ value: [{ id: String(calls) }], ...(calls < 30 ? { '@odata.nextLink': `https://graph.microsoft.com/page/${calls}` } : {}) }) };
+        return { ok: true, status: 200, json: async () => ({ value: [{ id: String(calls) }], ...(calls < 30 ? { '@odata.nextLink': `https://graph.microsoft.com/first?$skiptoken=${calls}` } : {}) }) };
     } });
     assert.equal(result.recordsFetched, 30);
     assert.equal(result.hasMore, false);
@@ -36,7 +36,7 @@ test('Graph traverses more than 25 pages without a default page cap', async () =
 test('Graph keeps prior pages and reports later permission failure', async () => {
     let calls = 0;
     const result = await fetchGraphCollectionPagesWithRetry({ url: 'https://graph.microsoft.com/first', token: 'fixture', fetchImpl: async () => ++calls === 1
-        ? { ok: true, status: 200, json: async () => ({ value: [{ id: 'one' }], '@odata.nextLink': 'https://graph.microsoft.com/next' }) }
+        ? { ok: true, status: 200, json: async () => ({ value: [{ id: 'one' }], '@odata.nextLink': 'https://graph.microsoft.com/first?$skiptoken=next' }) }
         : { ok: false, status: 403, text: async () => 'Forbidden' } });
     assert.equal(result.value.length, 1);
     assert.equal(result.partial, true);

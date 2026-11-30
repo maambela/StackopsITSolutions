@@ -19,13 +19,14 @@ function rawSecurityId(raw) {
     return id;
 }
 
-function rawSecurityRecord(payload, { provider, endpoint, recordType, companyId, retrievedAt }, knownId) {
+function rawSecurityRecord(payload, { provider, endpoint, recordType, companyId, retrievedAt, sourceTenantId }, knownId) {
     const raw = payload && typeof payload === 'object' ? payload : { value: payload };
     const id = knownId ?? rawSecurityId(raw);
     const timestamp = providerTimestamp( raw.ts || raw.eventDateTime || raw.firstActivityDateTime || raw.activityDateTime || raw.datetime || raw.Datetime || raw.sent || raw.createdDateTime || raw.created_at || raw.created_on || raw.timestamp || raw.time || raw.action?.time || raw.detectedDateTime || raw.riskLastUpdatedDateTime || raw.Timestamp || raw.EdgeStartTimestamp || raw.CreatedAt || null);
     const status = typeof raw.status === 'object' ? raw.status?.errorCode ?? null : raw.status ?? (typeof raw.action === 'object' ? raw.action?.type : raw.action) ?? raw.Action ?? raw.decision ?? null;
     const record = {
-        uid: `${companyId}:${provider}:${endpoint}:${id}`, id, companyId, provider, apiSource: provider,
+        uid: `${companyId}:${provider}:${sourceTenantId ? String(sourceTenantId).toLowerCase() + ':' : ''}${endpoint}:${id}`, id, companyId, provider, apiSource: provider,
+        ...(sourceTenantId ? { sourceTenantId } : {}),
         endpoint, recordType, retrievedAt, rawPayload: payload,
         providerVersion: Date.parse(raw.lastUpdateDateTime || raw.lastUpdatedDateTime || raw.lastModifiedDateTime || raw.riskLastUpdatedDateTime || raw.updated_at || raw.updated_on || '') || 0,
         originalCreatedAt: raw.createdDateTime || raw.created_at || raw.created_on || null,

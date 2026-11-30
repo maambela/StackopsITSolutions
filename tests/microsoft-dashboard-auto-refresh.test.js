@@ -189,9 +189,15 @@ test('saved snapshot route is authenticated, company-scoped, and never invokes G
             assert.deepEqual(Array.from(params), [25]);
             const table = /FROM (\w+)/.exec(sql)[1];
             checkedTables.push(table);
-            return [table === 'EmailSecurityPayloadCache' ? [{ Payload: JSON.stringify(email), LastUpdated: collectedAt }] : []];
+            const payload = {
+                EmailSecurityPayloadCache: email,
+                ApplicationPayloadCache: { success: true, sourceTenantId: 'TENANT-A', applications: [{ id: 'old-app' }] },
+                BackupRecoveryPayloadCache: { success: true, summary: {}, storage: { sites: [], users: [] } }
+            }[table];
+            return [payload ? [{ Payload: JSON.stringify(payload), LastUpdated: collectedAt }] : []];
         } },
         parseReportJson: (value, fallback) => value == null ? fallback : JSON.parse(value),
+        sameMicrosoftTenant: require('../services/intelligence/microsoft-source-availability').sameMicrosoftTenant,
         selectScopedEmailDashboard,
         logEmailDashboardCache() {},
         console: { warn() {} }
@@ -213,10 +219,13 @@ test('saved snapshot route is authenticated, company-scoped, and never invokes G
     assert.deepEqual(checkedTables, ['SecurityEventsPayloadCache', 'EmailSecurityPayloadCache', 'ApplicationPayloadCache', 'BackupRecoveryPayloadCache']);
     assert.equal(saved.body.snapshots.email.complete, true);
     assert.equal(saved.body.snapshots.email.summary.activeThreats, 7);
+    assert.equal(saved.body.snapshots.applications.applications[0].id, 'old-app');
+    assert.equal(saved.body.snapshots.microsoft365, undefined);
 
     tenant = 'tenant-b';
     const remapped = await request();
     assert.equal(remapped.statusCode, 200);
+    assert.equal(remapped.body.snapshots.applications, undefined);
     assert.equal(remapped.body.snapshots.email.complete, false);
     assert.equal(remapped.body.snapshots.email.fetchedAt, null);
     assert.equal(remapped.body.snapshots.email.summary, undefined);

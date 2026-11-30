@@ -31,6 +31,7 @@ test('large Security responses retain dashboard data and advertise paginated his
         authenticateToken() {},
         canViewSecurityDiagnostics: () => true,
         getTenantByEmail: () => ({ companyId: 7, clientId: 'sunbird' }),
+        readSecurityGraphScope: async () => ({ sourceTenantId: 'tenant-original' }),
         rawEvidencePoller: { register() {} },
         securityEvidenceRange: () => range,
         fetchSecurityEventsPayloadFromApi: async options => {

@@ -15,6 +15,7 @@ function section(start, end) {
 
 function emailActivity(fetchGraphResponseWithDeadline, rows = [], context = {}) {
     return vm.runInNewContext([
+        section('function parseGraphReportNumber', 'function parseGraphCSVLine'),
         section('async function fetchEmailActivityReport', 'function isEmailSecuritySignal'),
         section('    async function fetchEmailActivitySafe', '    const [alertsSettled'),
         'fetchEmailActivitySafe;'
@@ -32,7 +33,8 @@ function emailActivity(fetchGraphResponseWithDeadline, rows = [], context = {}) 
 
 test('equivalent five-minute refreshes reuse the Exchange report for the verified company and tenant', async () => {
     const start = Date.parse('2026-11-25T01:00:00Z');
-    const rows = [{ 'User Principal Name': 'fixture@example.test', 'Report Refresh Date': '2026-11-24' }];
+    const rows = [{ 'User Principal Name': 'fixture@example.test', 'Report Refresh Date': '2026-11-24',
+        'Send Count': '0', 'Receive Count': '0', 'Read Count': '0' }];
     let baselineDownloads = 0;
     let newDownloads = 0;
     let saved;
@@ -78,10 +80,34 @@ test('Email Activity keeps successful empty and populated reports healthy', asyn
     const empty = await emailActivity(request)();
     assert.equal(empty.ok, true);
     assert.equal(empty.recordsFetched, 0);
-    const populated = await emailActivity(request, [{ 'User Principal Name': 'fixture@example.test', 'Send Count': '5' }])();
+    const populated = await emailActivity(request, [{ 'User Principal Name': 'fixture@example.test', 'Send Count': '5', 'Receive Count': '0', 'Read Count': '0' }])();
     assert.equal(populated.ok, true);
     assert.equal(populated.recordsFetched, 1);
     assert.equal(populated.summary.totalMailActivity, 5);
+    const malformed = await emailActivity(request, [{ 'User Principal Name': 'fixture@example.test', 'Send Count': 'invalid' }])();
+    assert.equal(malformed.ok, false);
+    assert.match(malformed.warnings[0], /invalid numeric value/);
+});
+
+test('Microsoft 365 separates unknown activity and dates the window to the underlying report', async () => {
+    const report = vm.runInNewContext([
+        section('async function fetchBackupRecoveryPayloadFromApi', 'async function runOwnedDashboardCollection'),
+        section('function parseGraphReportNumber', "app.get('/api/backup-recovery',"),
+        'fetchBackupRecoveryPayloadFromApi;'
+    ].join('\n'), {
+        fetchGraphReportCSV: async (_url, _token, name) => {
+            const header = `${name === 'OneDrive' ? 'Owner Principal Name' : name === 'SharePoint' ? 'Site URL' : 'User Principal Name'},Storage Used (Byte),Last Activity Date,Report Refresh Date,Is Deleted`;
+            return name === 'OneDrive' ? `${header}\nactive,10,2026-10-20,2026-11-01,false\nblank,20,,2026-11-01,false\ndeleted,30,2026-10-20,2026-11-01,true` : header;
+        },
+        console: { log() {}, error() {} }
+    });
+    const result = await report('fixture');
+    assert.equal(result.summary.activeUsersCount, 1);
+    assert.equal(result.summary.inactiveUsersCount, 0);
+    assert.equal(result.summary.unknownActivityUsersCount, 1);
+    assert.equal(result.summary.backupConfigured, null);
+    assert.equal(result.reportSourceDates.oneDrive, '2026-11-01');
+    assert.deepEqual(Array.from(result.storage.users, row => row.user).sort(), ['active', 'blank']);
 });
 
 test('the report HTTP completion log records the actual status without logging its body', async () => {

@@ -66,8 +66,8 @@ function buildBackupRecommendations(summary, evidence) {
     if (evidence.staleRows > 0) {
         recs.push({ priority: 'warn', title: 'Stale backup activity detected', detail: `${evidence.staleRows} row(s) have not been active in 90+ days.` });
     }
-    if (!summary.backupConfigured) {
-        recs.push({ priority: 'critical', title: 'No external backup configured', detail: 'Only Microsoft-native retention policies are protecting tenant data.' });
+    if (summary.backupConfigured !== true) {
+        recs.push({ priority: 'medium', title: 'Verify external backup coverage', detail: 'Microsoft 365 usage reports do not verify backup or recovery status.' });
     }
     if (!recs.length) {
         recs.push({ priority: 'low', title: 'Maintain backup monitoring baseline', detail: 'No urgent backup recommendations from current evidence.' });
@@ -80,8 +80,8 @@ function buildBackupDashboardSource({ payload = {}, summary = {}, storage = {} }
     const mergedStorage = { ...(payload.storage || {}), ...storage };
     const rows = buildBackupRows({ storage: mergedStorage });
     const userRows = rows.filter(row => row.service !== 'SharePoint');
-    const inactiveRows = userRows.filter(row => row.activityAge > 30 || !row.lastActivity);
-    const staleRows = rows.filter(row => row.activityAge > 90 || !row.lastActivity);
+    const inactiveRows = userRows.filter(row => row.lastActivity && row.activityAge > 30);
+    const staleRows = rows.filter(row => row.lastActivity && row.activityAge > 90);
     const highStorageRows = rows.filter(row => row.storageGB >= 20);
     const backupCoverageScore = Math.round((numberValue(mergedSummary.servicesCovered, 3) / 3) * 100);
     const dataExposureRiskScore = Math.min(100, Math.round((inactiveRows.length * 3) + (highStorageRows.length * 5) + numberValue(mergedStorage.inactiveUserStorageGB) / 10));
@@ -95,7 +95,7 @@ function buildBackupDashboardSource({ payload = {}, summary = {}, storage = {} }
         inactiveUsersCount: numberValue(mergedSummary.inactiveUsersCount, inactiveRows.length),
         servicesCovered: numberValue(mergedSummary.servicesCovered, 3),
         inactiveUserStorageGB: numberValue(mergedStorage.inactiveUserStorageGB),
-        backupConfigured: Boolean(mergedSummary.backupConfigured),
+        backupConfigured: mergedSummary.backupConfigured ?? null,
         backupCoverageScore,
         dataExposureRiskScore,
         staleRowCount: staleRows.length,

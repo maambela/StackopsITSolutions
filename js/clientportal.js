@@ -3828,7 +3828,7 @@ function renderSunbirdDevicesInsights(model) {
         { title: 'Stale devices', value: model.evidence.staleDevices.length || model.summary.staleDevices || 0, evidence: 'staleDevices', tone: 'warn', sort: 'lastSync' },
         { title: 'Dead 30+ days', value: model.evidence.deadDevices.length || model.activityBreakdown.dead30days || 0, evidence: 'deadDevices', tone: 'bad', sort: 'lastSync' },
         { title: 'Unmanaged', value: model.evidence.unmanagedDevices.length, evidence: 'unmanagedDevices', tone: 'warn' },
-        { title: 'Security alerts', value: model.alerts.length || (model.deviceEvidenceAvailable?.alerts ? 0 : 'Unavailable'), evidence: 'securityAlerts', tone: model.alerts.length ? 'bad' : 'neutral' }
+        { title: 'Security alerts', value: model.deviceEvidenceAvailable?.alerts ? model.alerts.length : (model.alerts.length ? `${model.alerts.length} observed` : 'Unavailable'), evidence: 'securityAlerts', tone: model.alerts.length ? 'bad' : 'neutral' }
     ];
 
     el.innerHTML = insights.map((item, index) => `
@@ -4018,7 +4018,7 @@ function renderSunbirdDevicePolicyPanel(model) {
                 </div>
                 <div>
                     <span>Policies</span>
-                    <strong>${model.deviceEvidenceAvailable?.policies ? policies.length : 'Unavailable'}</strong>
+                    <strong>${model.policyCount ?? (policies.length ? `${policies.length} shown` : model.deviceEvidenceAvailable?.policies ? '0' : 'Unavailable')}</strong>
                 </div>
             </div>
             <div class="sunbird-id-signin-list sunbird-device-policy-list">
@@ -7396,7 +7396,7 @@ function normalizeSunbirdBackupData(data = {}) {
     const inactiveUsers = Array.isArray(storage.inactiveUsers) ? storage.inactiveUsers : [];
     const inactiveUsersCount = inactiveUsers.length
         ? new Set(inactiveUsers.map(user => String(user.user || '').toLowerCase()).filter(Boolean)).size
-        : (summary.inactiveUsersCount ?? users.filter(user => !user.lastActivity || getSunbirdBackupActivityAge(user.lastActivity) > 30).length);
+        : (summary.inactiveUsersCount ?? users.filter(user => user.lastActivity && getSunbirdBackupActivityAge(user.lastActivity) > 30).length);
     const totalStorageGB = summary.totalStorageGB ?? Number(((byService.onedrive || 0) + (byService.sharepoint || 0) + (byService.exchange || 0)).toFixed(1));
     return {
         ...payload,
@@ -7409,7 +7409,7 @@ function normalizeSunbirdBackupData(data = {}) {
             activeUsersCount: summary.activeUsersCount ?? users.filter(user => user.lastActivity).length,
             inactiveUsersCount,
             servicesCovered: summary.servicesCovered ?? 3,
-            backupConfigured: Boolean(summary.backupConfigured)
+            backupConfigured: summary.backupConfigured ?? null
         },
         storage: {
             ...storage,
@@ -8021,7 +8021,7 @@ function normalizeSunbirdApplicationsData(data = {}) {
             id: app.id || app.spId || app.appId || app.servicePrincipalId || '',
             name: app.name || app.displayName || 'Unknown App',
             displayName: app.displayName || app.name || 'Unknown App',
-            type: isExternal ? 'External' : 'Microsoft',
+            type: isExternal ? 'External' : explicitType === 'internal' ? 'Internal' : 'Microsoft',
             isExternal,
             assignedGroups,
             scopeCount,
@@ -10764,6 +10764,7 @@ let microsoftDashboardRefreshRequest = null;
 let microsoftDashboardRefreshController = null;
 let microsoftDashboardRefreshScope = null;
 let microsoftDashboardRefreshCompanyId = null;
+let microsoftDashboardEvidenceScope = null;
 let microsoftDashboardRefreshHandlersInstalled = false;
 let microsoftDashboardBatchUpdate = false;
 let microsoftDashboardCardsNeedRender = false;
@@ -10893,6 +10894,9 @@ async function refreshMicrosoftDashboardSnapshots() {
             });
             const data = await response.json();
             if (!response.ok || !data.success || !Number.isInteger(Number(data.companyId))) {
+                if (data.microsoftScopeUnavailable && token === localStorage.getItem('authToken') && scope === microsoftDashboardRefreshScopeKey()) {
+                    setMicrosoftDashboardEvidenceScope(null);
+                }
                 if (response.status === 401 || response.status === 403) {
                     if (data.emailScopeUnavailable && token === localStorage.getItem('authToken') &&
                         scope === microsoftDashboardRefreshScopeKey() && isSessionValid()) {
@@ -10921,9 +10925,11 @@ async function refreshMicrosoftDashboardSnapshots() {
             if (microsoftDashboardRefreshCompanyId !== null
                 && microsoftDashboardRefreshCompanyId !== Number(data.companyId)) {
                 microsoftDashboardRefreshCompanyId = Number(data.companyId);
+                if (data.sourceTenantId) setMicrosoftDashboardEvidenceScope(`${Number(data.companyId)}:${String(data.sourceTenantId).toLowerCase()}`);
                 return;
             }
             microsoftDashboardRefreshCompanyId = Number(data.companyId);
+            if (data.sourceTenantId) setMicrosoftDashboardEvidenceScope(`${Number(data.companyId)}:${String(data.sourceTenantId).toLowerCase()}`);
             microsoftDashboardRefreshFailureCount = 0;
             applyMicrosoftDashboardSnapshots(data.snapshots || {});
 
@@ -10958,11 +10964,52 @@ async function refreshMicrosoftDashboardSnapshots() {
     return microsoftDashboardRefreshRequest;
 }
 
+function setMicrosoftDashboardEvidenceScope(next) {
+    if (next === microsoftDashboardEvidenceScope) return;
+    microsoftDashboardEvidenceScope = next;
+    sunbirdDashboardData = sunbirdDevicesDashboardData = sunbirdEmailDashboardData = null;
+    cachedSunbirdBackupData = sunbirdApplicationsPayload = latestDevicesCardData = latestEmailCardData = null;
+    const keepSecurity = next && String(sunbirdSecurityDashboardData?.sourceTenantId || '').toLowerCase() === next.split(':')[1];
+    if (!keepSecurity) {
+        sunbirdSecurityDashboardData = normalizeSunbirdSecurityData({ success: false, rawRecords: [], findingLoadState: next ? 'loading' : 'error' });
+        cachedSunbirdSecurityData = null;
+        sunbirdSecurityFeedController?.abort();
+    }
+    microsoftUsersData = []; microsoftRolesData = []; userRolesMap = {}; applicationsData = []; lastIdentityMetrics = null;
+    const cards = readProjectCardCache();
+    for (const project of mockProjects) {
+        if (![2, 3, 4, 5, 7, 8].includes(project.id)) continue;
+        delete cards[project.id];
+        project.cardMetrics = [];
+        project.cardFooter = project.lastUpdate = 'Temporarily unavailable';
+        project.dashboardFetchedAt = null;
+        project.identityVerifiedCounts = null;
+        project.securityScore = null;
+    }
+    writeMicrosoftDashboardCache(PROJECT_CARD_CACHE_KEY, cards);
+    for (const domain of ['identity', 'devices', 'email', 'security', 'applications', 'backup']) {
+        if (domain === 'security' && keepSecurity) continue;
+        const dashboard = document.getElementById(`sunbird-${domain}-dashboard`);
+        if (!dashboard) continue;
+        dashboard.querySelectorAll('tbody, .sunbird-id-metrics, .sunbird-id-insights, .sunbird-id-charts, .sunbird-id-signins').forEach(node => { node.replaceChildren(); });
+        setMicrosoftDashboardUpdate(`sunbird-${domain}-dashboard`, null, Boolean(next));
+    }
+    for (const modal of document.querySelectorAll('#dashboard-view .sunbird-id-modal.open')) {
+        modal.replaceChildren();
+        modal.classList.remove('open');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+    const projectsView = document.getElementById('projects-view');
+    if (projectsView && projectsView.style.display !== 'none') displayCurrentProject();
+}
+
 function readMicrosoftDashboardCache(key) {
     const scope = microsoftDashboardSession();
     if (!scope) return null;
     try {
         const cached = JSON.parse(sessionStorage.getItem(key) || 'null');
+        const microsoftScoped = /^sunbird(?:Identity|Devices|EmailSecurity|SecurityEvents|Applications|BackupRecovery)DashboardSnapshot/.test(key);
+        if (microsoftScoped && (!microsoftDashboardEvidenceScope || cached?.evidenceScope !== microsoftDashboardEvidenceScope)) return null;
         return cached?.scope === scope ? cached.data : null;
     } catch (_) {
         return null;
@@ -10983,7 +11030,10 @@ function writeMicrosoftDashboardCache(key, data) {
     const scope = microsoftDashboardSession();
     if (!scope || isOlderMicrosoftDashboardData(data, readMicrosoftDashboardCache(key))) return;
     try {
-        sessionStorage.setItem(key, JSON.stringify({ scope, data }));
+        const microsoftScoped = /^sunbird(?:Identity|Devices|EmailSecurity|SecurityEvents|Applications|BackupRecovery)DashboardSnapshot/.test(key);
+        if (microsoftScoped && (!microsoftDashboardEvidenceScope ||
+            String(data.sourceTenantId || data.sourceAudit?.sourceTenantId || '').toLowerCase() !== microsoftDashboardEvidenceScope.split(':')[1])) return;
+        sessionStorage.setItem(key, JSON.stringify({ scope, ...(microsoftScoped ? { evidenceScope: microsoftDashboardEvidenceScope } : {}), data }));
     } catch (_) {
         // Large snapshots remain usable in memory if the browser storage quota is full.
     }
@@ -11261,6 +11311,7 @@ function saveProjectCardToCache(project) {
     }
     const snapshot = readProjectCardCache();
     snapshot[project.id] = {
+        ...([2, 3, 4, 5, 7, 8].includes(project.id) ? { microsoftScope: microsoftDashboardEvidenceScope } : {}),
         ...(project.id === 5 ? { emailCoverageAware: 3 } : {}),
         status: project.status,
         securityScore: project.securityScore,
@@ -11280,6 +11331,7 @@ function applyCachedProjectCards() {
     mockProjects.forEach(project => {
         const cached = snapshot[project.id];
         if (!cached || !Array.isArray(cached.cardMetrics)) return;
+        if ([2, 3, 4, 5, 7, 8].includes(project.id) && (!microsoftDashboardEvidenceScope || cached.microsoftScope !== microsoftDashboardEvidenceScope)) return;
         if (project.id === 5 && cached.emailCoverageAware !== 3) return;
         if (hasRealProjectMetrics(project)) return;
 

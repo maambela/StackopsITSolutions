@@ -251,7 +251,7 @@ async function fetchGraphCollectionPagesWithRetry({
     const identifiers = new Set();
     const providerWarnings = [];
 
-    const origin = new URL(options.url).origin;
+    const sourceUrl = new URL(options.url);
     while (nextUrl && pageCount < pageLimit) {
         visited.add(new URL(nextUrl).href);
         const remainingMs = deadline - now();
@@ -312,7 +312,8 @@ async function fetchGraphCollectionPagesWithRetry({
         }
         nextUrl = page.nextLink;
         const parsedNext = nextUrl && URL.parse(nextUrl);
-        if (nextUrl && (!parsedNext || parsedNext.origin !== origin || visited.has(parsedNext.href))) {
+        if (nextUrl && (!parsedNext || parsedNext.origin !== sourceUrl.origin ||
+            parsedNext.pathname.toLowerCase() !== sourceUrl.pathname.toLowerCase() || visited.has(parsedNext.href))) {
             const warnings = [...providerWarnings, 'Graph pagination returned a repeated or invalid next link.'];
             options.onPage?.({ ...page, nextLink: null, value: page.value, pageCount, recordsFetched: rows.length, failedRequests, rateLimits });
             return { ...page, ok: false, partial: true, value: rows, recordsFetched: rows.length, attempts, pageCount,

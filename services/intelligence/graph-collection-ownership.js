@@ -58,7 +58,7 @@ async function runWithCollectionOwnership(pool, { companyId, tenantId, source, s
     const claim = await acquireClaim(pool, claimKey(companyId, tenantId, source), companyId, source, ttlMs, randomUUID());
     if (!claim) return { companyId, source, status: 'already_running' };
     const deadline = performance.now() + maxMs;
-    const realClaim = { ...claim, signal, deadline };
+    const realClaim = { ...claim, tenantId, signal, deadline };
     let renewal;
     const timer = setInterval(() => {
         if (renewal || signal?.aborted || performance.now() >= deadline) return;
@@ -117,4 +117,9 @@ async function withCollectionPublication(database, companyId, write, { transacti
     }
 }
 
-module.exports = { acquireClaim, claimKey, renewClaim, releaseClaim, runWithCollectionOwnership, assertCollectionOwner, withCollectionPublication };
+function getCollectionTenant(companyId) {
+    const claim = ownership.getStore();
+    return claim?.companyId === Number(companyId) ? claim.tenantId : null;
+}
+
+module.exports = { acquireClaim, claimKey, renewClaim, releaseClaim, runWithCollectionOwnership, assertCollectionOwner, withCollectionPublication, getCollectionTenant };

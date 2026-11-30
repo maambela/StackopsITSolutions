@@ -25,6 +25,8 @@ test('only an explicitly complete Microsoft source with a measured zero is verif
         [{ status: 'disabled' }, 'disabled'],
         [{ errorCode: 'GRAPH_HTTP_403' }, 'permission_or_entitlement'],
         [{ httpStatus: 403, errorDetail: 'Your tenant is not licensed for this feature' }, 'license_required'],
+        [{ httpStatus: 403, errorDetail: 'Insufficient privileges to complete the operation.' }, 'permission_required'],
+        [{ code: 'GRAPH_TENANT_MAPPING_AMBIGUOUS' }, 'tenant_scope_mismatch'],
         [{ statusCode: 401 }, 'authentication_failed'],
         [{ statusCode: 400, code: 'GRAPH_TOKEN_INVALID_CLIENT' }, 'authentication_failed'],
         [{ errorCode: 'GRAPH_QUEUE_TIMEOUT' }, 'local_capacity'],
