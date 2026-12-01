@@ -11687,7 +11687,8 @@ function updateIdentityProjectCardFromDashboard(data) {
         ? 'unavailable' : `${scoreRisk?.directoryCoveragePercent ?? 'unavailable'}%`;
     const scoreDetails = scoreComponents
         ? [
-            `Assessment: ${String(scoreStatus || 'unavailable').replaceAll('_', ' ')}`,
+            scoreStatus === 'partially_assessed'
+                ? null : `Assessment: ${String(scoreStatus || 'unavailable').replaceAll('_', ' ')}`,
             `Workforce MFA: ${scoreMfa?.assessedUsers ?? 0}/${scoreMfa?.population ?? 0} known; ${scoreMfa?.unknownUsers ?? 0} unknown`,
             `Privileged role evidence: ${scorePrivileged?.roleEvidenceAssessedUsers ?? 0}/${scorePrivileged?.roleEvidencePopulation ?? 0}; privileged MFA: ${scorePrivileged?.assessedUsers ?? 0}/${scorePrivileged?.population ?? 0}; ${scorePrivileged?.unknownUsers ?? 0} unknown`,
             `Sign-in risk: ${scoreRisk?.assessedUsers ?? 0}/${scoreRisk?.eligibleUsers ?? 0} eligible assessed; ${scoreRisk?.unknownEligibleUsers ?? 0} eligible unknown; ${directoryRiskCoverageLabel} of directory; ${scoreRisk?.unknownRiskUsers ?? 0} unknown risk overall; ${scoreRisk?.usersWithoutWindowActivity ?? 'unavailable'} without window activity`,
@@ -11697,9 +11698,7 @@ function updateIdentityProjectCardFromDashboard(data) {
                 : null
         ].join(' · ')
         : null;
-    const scoreStatusLabel = scoreStatus === 'partially_assessed'
-        ? ' (partially assessed)'
-        : scoreStatus === 'fully_assessed' ? ' (fully assessed)'
+    const scoreStatusLabel = scoreStatus === 'fully_assessed' ? ' (fully assessed)'
             : scoreStatus === 'unavailable' ? ' (unavailable)' : '';
     const directoryRiskCoverage = scoreRisk?.directoryCoveragePercent;
     const scoreRiskSummary = scoreRisk

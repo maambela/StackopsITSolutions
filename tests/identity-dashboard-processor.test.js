@@ -294,11 +294,12 @@ test('Identity card labels partial scores and exposes score evidence coverage', 
     });
 
     const scoreCard = project.cardMetrics.find(metric => metric.label.startsWith('Security Score'));
-    assert.equal(scoreCard.label, 'Security Score (partially assessed)');
+    assert.equal(scoreCard.label, 'Security Score');
     assert.match(scoreCard.value, /94/);
     assert.match(scoreCard.title, /61\/61 known/);
     assert.match(scoreCard.title, /29.7% of directory/);
     assert.match(scoreCard.title, /101 unknown risk overall/);
+    assert.doesNotMatch(`${scoreCard.label} ${scoreCard.value} ${scoreCard.title} ${project.cardFooter}`, /partially assessed/i);
     assert.match(project.cardFooter, /Risk evidence: 43\/43 eligible, 29.7% directory/);
 });
 
