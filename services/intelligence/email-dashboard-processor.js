@@ -21,6 +21,7 @@ function buildEmailDashboardPayload({
         incidentsRows: payload.incidents || [],
         mailActivity: payload.mailActivity || {},
         summary: payload.summary || {},
+        sourceAudit: payload.sourceAudit || {},
         threats: payload.threats || null,
         affectedUsers: payload.affectedUsers || {}
     });

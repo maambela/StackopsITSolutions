@@ -10,6 +10,13 @@ function booleanValue(value) {
     return ['1', 'true', 'yes', 'enabled'].includes(String(value || '').trim().toLowerCase());
 }
 
+function nullableBoolean(value) {
+    if (typeof value === 'boolean') return value;
+    if (value === 1 || value === '1' || ['true', 'yes', 'enabled'].includes(String(value ?? '').trim().toLowerCase())) return true;
+    if (value === 0 || value === '0' || ['false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())) return false;
+    return null;
+}
+
 function normalizeCompliance(device) {
     const value = String(device?.complianceState || 'unknown').toLowerCase().replace(/[_\s-]/g, '');
     if (value === 'noncompliant') return 'noncompliant';
@@ -19,17 +26,19 @@ function normalizeCompliance(device) {
 
 function lastSyncTime(device) {
     const raw = device?.lastSyncDateTime || device?.lastSync || device?.lastSeenDateTime;
-    const time = raw ? new Date(raw).getTime() : 0;
-    return Number.isFinite(time) ? time : 0;
+    if (!raw) return null;
+    const time = new Date(raw).getTime();
+    return Number.isFinite(time) && time <= Date.now() ? time : null;
 }
 
 function daysSinceLastSync(device) {
     const time = lastSyncTime(device);
-    if (!time) return 999;
+    if (time === null) return null;
     return Math.floor((Date.now() - time) / (24 * 60 * 60 * 1000));
 }
 
 function normalizeDeviceRow(row = {}) {
+    const isEncrypted = nullableBoolean(row.isEncrypted ?? row.is_encrypted ?? row.encryptionStatus);
     return {
         id: row.id || row.ID || null,
         deviceName: row.deviceName || row.device_name || 'Unknown Device',
@@ -37,8 +46,8 @@ function normalizeDeviceRow(row = {}) {
         operatingSystem: row.operatingSystem || row.operating_system || 'Unknown',
         osVersion: row.osVersion || row.os_version || 'N/A',
         complianceState: normalizeCompliance(row),
-        isEncrypted: booleanValue(row.isEncrypted ?? row.is_encrypted),
-        encryptionStatus: booleanValue(row.isEncrypted ?? row.is_encrypted) ? 'Encrypted' : 'Not Encrypted',
+        isEncrypted,
+        encryptionStatus: isEncrypted === null ? 'Unknown' : isEncrypted ? 'Encrypted' : 'Not Encrypted',
         managementAgent: row.managementAgent || row.management_agent || 'Unknown',
         lastSyncDateTime: row.lastSyncDateTime || row.last_sync_datetime || null,
         azureADRegistered: booleanValue(row.azureADRegistered ?? row.azure_ad_registered),
@@ -55,9 +64,11 @@ function getDeviceIssueReasons(device) {
     const compliance = normalizeCompliance(device);
     const days = daysSinceLastSync(device);
     if (compliance !== 'compliant') reasons.push(compliance === 'unknown' ? 'Unknown compliance' : 'Non-compliant');
-    if (!device.isEncrypted) reasons.push('Not encrypted');
-    if (days > 30) reasons.push('Dead 30+ days');
-    else if (days > 7) reasons.push('Stale 7+ days');
+    if (device.isEncrypted === false) reasons.push('Not encrypted');
+    else if (device.isEncrypted === null || device.isEncrypted === undefined) reasons.push('Encryption status unknown');
+    if (days !== null && days > 30) reasons.push('Dead 30+ days');
+    else if (days !== null && days > 7) reasons.push('Stale 7+ days');
+    if (days === null) reasons.push('Sync status unknown');
     if (!String(device.managementAgent || '').trim() || /unknown|none/i.test(String(device.managementAgent || ''))) {
         reasons.push('Unmanaged');
     }
@@ -67,18 +78,20 @@ function getDeviceIssueReasons(device) {
 
 function getDeviceRiskLevel(device) {
     const reasons = getDeviceIssueReasons(device);
-    if ((!device.isEncrypted && normalizeCompliance(device) !== 'compliant') || reasons.includes('Dead 30+ days')) {
+    if ((device.isEncrypted === false && normalizeCompliance(device) === 'noncompliant') || reasons.includes('Dead 30+ days')) {
         return 'high';
     }
-    if (reasons.length > 0) return 'medium';
+    const confirmedIssue = reasons.some(reason => !/unknown/i.test(reason));
+    if (confirmedIssue) return 'medium';
+    if (reasons.some(reason => /unknown/i.test(reason))) return 'unknown';
     return 'safe';
 }
 
-function calculateDeviceSecurityScore(totalDevices, compliantDevices, encryptedDevices, active24h) {
-    if (!totalDevices) return 0;
-    const compliance = compliantDevices / totalDevices;
-    const encryption = encryptedDevices / totalDevices;
-    const activity = active24h / totalDevices;
+function calculateDeviceSecurityScore(compliantDevices, assessedComplianceDevices, encryptedDevices, assessedEncryptionDevices, active24h, devicesWithSyncEvidence) {
+    if (!assessedComplianceDevices || !assessedEncryptionDevices || !devicesWithSyncEvidence) return null;
+    const compliance = compliantDevices / assessedComplianceDevices;
+    const encryption = encryptedDevices / assessedEncryptionDevices;
+    const activity = active24h / devicesWithSyncEvidence;
     return Math.round(((compliance + encryption + activity) / 3) * 100);
 }
 
@@ -96,20 +109,38 @@ function buildDeviceDashboardSource({ devicesRows = [], alertsRows = [], metrics
     const unknownDevices = hasDevices
         ? devices.filter(device => normalizeCompliance(device) === 'unknown').length
         : numberValue(summary.unknownDevices ?? metricsRow.unknownDevices);
+    const assessedComplianceDevices = hasDevices
+        ? compliantDevices + nonCompliantDevices
+        : numberValue(summary.assessedComplianceDevices ?? metricsRow.assessedComplianceDevices, null);
     const encryptedDevices = hasDevices
         ? devices.filter(device => device.isEncrypted).length
         : numberValue(summary.encryptedDevices ?? metricsRow.encryptedDevices);
     const notEncryptedDevices = hasDevices
-        ? devices.filter(device => !device.isEncrypted).length
-        : Math.max(0, totalDevices - encryptedDevices);
+        ? devices.filter(device => device.isEncrypted === false).length
+        : numberValue(summary.notEncryptedDevices ?? metricsRow.notEncryptedDevices, null);
+    const assessedEncryptionDevices = hasDevices
+        ? encryptedDevices + notEncryptedDevices
+        : numberValue(summary.assessedEncryptionDevices ?? metricsRow.assessedEncryptionDevices,
+            encryptedDevices !== null && notEncryptedDevices !== null ? encryptedDevices + notEncryptedDevices : null);
+    const unknownEncryptionDevices = hasDevices
+        ? totalDevices - assessedEncryptionDevices
+        : numberValue(summary.unknownEncryptionDevices ?? metricsRow.unknownEncryptionDevices, null);
+    const devicesWithSyncEvidence = hasDevices
+        ? devices.filter(device => daysSinceLastSync(device) !== null).length
+        : numberValue(summary.devicesWithSyncEvidence ?? metricsRow.devicesWithSyncEvidence, null);
+    const unknownSyncDevices = hasDevices
+        ? totalDevices - devicesWithSyncEvidence
+        : numberValue(summary.unknownSyncDevices ?? metricsRow.unknownSyncDevices, null);
     const staleDevices = hasDevices
-        ? devices.filter(device => daysSinceLastSync(device) > 7 && daysSinceLastSync(device) <= 30).length
+        ? devices.filter(device => daysSinceLastSync(device) !== null && daysSinceLastSync(device) > 7 && daysSinceLastSync(device) <= 30).length
         : numberValue(summary.staleDevices ?? metricsRow.staleDevices ?? metricsRow.StaleDevices);
     const dead30Days = hasDevices
-        ? devices.filter(device => daysSinceLastSync(device) > 30).length
+        ? devices.filter(device => daysSinceLastSync(device) !== null && daysSinceLastSync(device) > 30).length
         : numberValue(summary.dead30Days ?? summary.dead30days ?? metricsRow.dead30Days);
     const activeDevices24h = hasDevices
-        ? devices.filter(device => daysSinceLastSync(device) <= 1).length
+        ? devicesWithSyncEvidence
+            ? devices.filter(device => daysSinceLastSync(device) !== null && daysSinceLastSync(device) <= 1).length
+            : null
         : numberValue(summary.active24h ?? summary.activeDevices24h ?? metricsRow.activeDevices24h);
     const highRiskDevices = hasDevices
         ? devices.filter(device => getDeviceRiskLevel(device) === 'high').length
@@ -121,13 +152,20 @@ function buildDeviceDashboardSource({ devicesRows = [], alertsRows = [], metrics
         ? devices.filter(device => !String(device.managementAgent || '').trim() || /unknown|none/i.test(String(device.managementAgent || ''))).length
         : numberValue(summary.unmanagedDevices ?? metricsRow.unmanagedDevices);
     const securityAlerts = alerts.length || numberValue(summary.securityAlerts ?? metricsRow.securityAlerts);
-    const complianceRate = totalDevices ? Math.round((compliantDevices / totalDevices) * 100) : 0;
-    const encryptionRate = totalDevices ? Math.round((encryptedDevices / totalDevices) * 100) : 0;
-    const deviceSecurityScore = calculateDeviceSecurityScore(totalDevices, compliantDevices, encryptedDevices, activeDevices24h);
+    const complianceRate = assessedComplianceDevices
+        ? Math.round((compliantDevices / assessedComplianceDevices) * 100) : null;
+    const encryptionRate = assessedEncryptionDevices
+        ? Math.round((encryptedDevices / assessedEncryptionDevices) * 100) : null;
+    const deviceSecurityScore = calculateDeviceSecurityScore(
+        compliantDevices, assessedComplianceDevices, encryptedDevices, assessedEncryptionDevices,
+        activeDevices24h, devicesWithSyncEvidence
+    );
+    const unknownRiskDevices = devices.filter(device => getDeviceRiskLevel(device) === 'unknown').length;
     const riskDistribution = {
-        safe: Math.max(0, totalDevices - highRiskDevices - mediumRiskDevices),
+        safe: hasDevices ? devices.filter(device => getDeviceRiskLevel(device) === 'safe').length : null,
         medium: mediumRiskDevices,
-        high: highRiskDevices
+        high: highRiskDevices,
+        unknown: unknownRiskDevices
     };
     const activityBreakdown = {
         active24h: activeDevices24h,
@@ -146,6 +184,11 @@ function buildDeviceDashboardSource({ devicesRows = [], alertsRows = [], metrics
         unknownDevices,
         encryptedDevices,
         notEncryptedDevices,
+        assessedComplianceDevices,
+        assessedEncryptionDevices,
+        unknownEncryptionDevices,
+        devicesWithSyncEvidence,
+        unknownSyncDevices,
         complianceRate,
         encryptionRate,
         activeDevices24h,

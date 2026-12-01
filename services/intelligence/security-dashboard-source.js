@@ -6,6 +6,12 @@ function numberValue(value, fallback = 0) {
     return Number.isFinite(number) ? number : fallback;
 }
 
+function nullableNumber(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
 function arrayValue(value) {
     return Array.isArray(value) ? value : [];
 }
@@ -235,7 +241,7 @@ function buildSecurityDashboardSource({
         activeIncidents: numberValue(summary.activeIncidents, activeIncidents),
         threatIndicators: numberValue(summary.threatIndicators, threats.length),
         usersUnderAttack,
-        securityScore: numberValue(summary.securityScore),
+        securityScore: nullableNumber(summary.securityScore),
         suspiciousSignIns: numberValue(summary.suspiciousSignIns, suspiciousSignIns.length),
         securityFindings: findings.length,
         recommendationsCount: recommendations.length

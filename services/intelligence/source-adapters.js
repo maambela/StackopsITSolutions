@@ -1,6 +1,7 @@
 const { normalizeTypedSecurityIoc } = require('./security-ioc');
 const { resolveNetworkEvidenceSource } = require('./network-evidence-reference');
 const { MICROSOFT_SOURCE_KEYS, microsoftSourceReason, sameMicrosoftTenant } = require('./microsoft-source-availability');
+const { normalizeDeviceRow } = require('./device-dashboard-source');
 
 function parseJsonValue(value) {
     if (value == null || typeof value !== 'string') return value;
@@ -594,22 +595,42 @@ const definitions = {
                         rawReference: { table: this.table, recordId: snapshot.ID }
                     };
                 }
-                const dashboardMetrics = snapshot.DashboardMetricsJson || {};
                 const sourceAudit = parseJsonValue(snapshot.SourceAuditJson, {});
                 const warnings = [
                     ...(Array.isArray(sourceAudit?.warnings) ? sourceAudit.warnings : []),
                     ...(snapshot.CollectionStatus === 'completed_with_warnings' && snapshot.IncompleteReason ? [snapshot.IncompleteReason] : [])
                 ];
-                const devices = deviceRows.map(row => row.ProcessedEvidenceJson || ({
-                    id: row.DeviceSourceID,
-                    deviceName: row.DeviceName,
-                    operatingSystem: row.OperatingSystem,
-                    complianceState: row.ComplianceState,
-                    isEncrypted: Boolean(Number(row.IsEncrypted)),
-                    managementAgent: row.ManagementAgent,
-                    lastSyncDateTime: row.LastSyncAt,
-                    riskLevel: row.RiskLevel
-                }));
+                const devices = deviceRows.map(row => {
+                    const processedEvidence = parseJsonValue(row.ProcessedEvidenceJson);
+                    if (processedEvidence && typeof processedEvidence === 'object' && !Array.isArray(processedEvidence)) {
+                        return processedEvidence;
+                    }
+                    return {
+                        id: row.DeviceSourceID,
+                        deviceName: row.DeviceName,
+                        operatingSystem: row.OperatingSystem,
+                        complianceState: row.ComplianceState,
+                        isEncrypted: Number(row.IsEncrypted) === 1 ? true : null,
+                        managementAgent: row.ManagementAgent,
+                        lastSyncDateTime: row.LastSyncAt,
+                        riskLevel: row.RiskLevel
+                    };
+                });
+                const storedDashboardMetrics = snapshot.DashboardMetricsJson || {};
+                const encryptionStates = devices.map(device => normalizeDeviceRow(device).isEncrypted);
+                const encryptedDevices = encryptionStates.filter(value => value === true).length;
+                const notEncryptedDevices = encryptionStates.filter(value => value === false).length;
+                const assessedEncryptionDevices = encryptedDevices + notEncryptedDevices;
+                const dashboardMetrics = devices.length ? {
+                    ...storedDashboardMetrics,
+                    encryptedDevices,
+                    notEncryptedDevices,
+                    assessedEncryptionDevices,
+                    unknownEncryptionDevices: devices.length - assessedEncryptionDevices,
+                    encryptionRate: assessedEncryptionDevices
+                        ? Math.round((encryptedDevices / assessedEncryptionDevices) * 100)
+                        : null
+                } : storedDashboardMetrics;
                 return {
                     records: snapshots,
                     notConfigured: !tenant.length,

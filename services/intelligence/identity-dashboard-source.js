@@ -41,6 +41,13 @@ function normalizeIdentityDashboardUser(row = {}) {
     const daysSince = rawDaysSince === null || rawDaysSince === undefined || rawDaysSince === ''
         ? (rawDateTime ? daysSinceValue(rawDateTime) : null)
         : numberValue(rawDaysSince, null);
+    const rawRiskLevel = String(row.riskLevel || row.risk_level || '').trim().toUpperCase();
+    const hasObservedSignIn = Boolean(rawDateTime && Number.isFinite(Date.parse(rawDateTime)) &&
+        (row.lastSignIn?.observationStatus || (rawDateTime ? 'observed' : 'unavailable')) === 'observed');
+    const riskInputsVerified = row.rolesStatus === 'complete' && typeof mfaEnabled === 'boolean' && hasObservedSignIn;
+    const riskLevel = ['HIGH', 'MEDIUM'].includes(rawRiskLevel)
+        ? rawRiskLevel
+        : rawRiskLevel === 'SAFE' && riskInputsVerified ? 'SAFE' : 'UNKNOWN';
     return {
         ...row,
         id: row.id || row.ID || null,
@@ -56,7 +63,7 @@ function normalizeIdentityDashboardUser(row = {}) {
         authMethodCount: row.authMethodCount === null || row.authMethodCount === undefined
             ? (row.auth_method_count === undefined ? null : numberValue(row.auth_method_count, null))
             : numberValue(row.authMethodCount, null),
-        riskLevel: row.riskLevel || row.risk_level || 'SAFE',
+        riskLevel,
         isExternal: row.isExternal ?? (userType === 'Guest'),
         isWorkforce: row.isWorkforce ?? (userType === 'Member'),
         accountEnabled: row.accountEnabled ?? row.account_enabled ?? true,
@@ -122,6 +129,9 @@ function buildIdentityDashboardSource({ metricsRow = {}, usersRows = [], riskRow
     const privilegedUsersList = workforceUsers.filter(user => privilegedRoleNames(user).length > 0);
     const privilegedUsers = hasUsers ? privilegedUsersList.length : numberValue(metricsRow.admin_users);
     const highRiskUsers = hasUsers ? users.filter(user => String(user.riskLevel).toUpperCase() === 'HIGH').length : numberValue(metricsRow.high_risk_users);
+    const mediumRiskUsers = hasUsers ? users.filter(user => String(user.riskLevel).toUpperCase() === 'MEDIUM').length : numberValue(metricsRow.medium_risk_users);
+    const unknownRiskUsers = hasUsers ? users.filter(user => String(user.riskLevel).toUpperCase() === 'UNKNOWN').length : numberValue(metricsRow.unknown_risk_users);
+    const riskAssessmentComplete = hasUsers && unknownRiskUsers === 0;
     const unknownDevices = hasUsers
         ? users.filter(user => user.lastSignIn.dateTime && (!user.lastSignIn.device || /unknown|n\/a/i.test(user.lastSignIn.device))).length
         : numberValue(riskRow.device_unknown);
@@ -138,7 +148,8 @@ function buildIdentityDashboardSource({ metricsRow = {}, usersRows = [], riskRow
     const activeUsers = signInCollectionStatus === 'complete'
         ? numberValue(metricsRow.active_users_24h, users.filter(user => user.lastSignIn.daysSince !== null && user.lastSignIn.daysSince <= 1).length)
         : null;
-    const securityScore = mfaCoverage === null ? null : Math.round(
+    const securityScore = mfaCoverage === null || !riskAssessmentComplete ||
+        users.some(user => user.rolesStatus !== 'complete') ? null : Math.round(
         (mfaCoverage * 0.4) +
         ((100 - (totalUsers > 0 ? (highRiskUsers / totalUsers) * 100 : 0)) * 0.3) +
         ((privilegedUsers <= 5 ? 100 : 50) * 0.3)
@@ -158,6 +169,13 @@ function buildIdentityDashboardSource({ metricsRow = {}, usersRows = [], riskRow
         privilegedUsers,
         adminsWithoutMfa,
         highRiskUsers,
+        mediumRiskUsers,
+        safeRiskUsers: hasUsers ? users.filter(user => user.riskLevel === 'SAFE').length : numberValue(metricsRow.safe_risk_users),
+        unknownRiskUsers,
+        riskAssessmentComplete,
+        totalUserDenominator: totalUsers,
+        workforceUserDenominator: workforceUsers.length,
+        mfaDenominator: workforceUsers.length,
         signInIssues,
         unknownDevices,
         multiplePrivilegedRoles,
@@ -172,11 +190,17 @@ function buildIdentityDashboardSource({ metricsRow = {}, usersRows = [], riskRow
             mfaEnabledUsers: mfaEnabled,
             mfaPercentage: mfaCoverage,
             highRiskUsers,
-            mediumRiskUsers: numberValue(metricsRow.medium_risk_users),
+            mediumRiskUsers,
             activeUsers24h: numberValue(metricsRow.active_users_24h),
             usersWithCompleteProfile: numberValue(metricsRow.users_with_complete_profile),
             privilegedUsersWithoutMFA: dashboardMetrics.adminsWithoutMfa,
-            identityRiskScore: numberValue(metricsRow.identity_risk_score)
+            identityRiskScore: riskAssessmentComplete ? numberValue(metricsRow.identity_risk_score) : null,
+            riskDistribution: {
+                HIGH: highRiskUsers,
+                MEDIUM: mediumRiskUsers,
+                SAFE: hasUsers ? users.filter(user => user.riskLevel === 'SAFE').length : 0,
+                UNKNOWN: unknownRiskUsers
+            }
         }
     };
 }
@@ -206,7 +230,8 @@ function buildSavedIdentityDashboard(users, metrics, tenantId, now = Date.now())
         (oldest !== null && now - oldest >= 30 * 60000));
     const enabled = workforce.filter(user => user.mfaEnabled === true).length;
     const mfaCoverage = complete ? Math.round(enabled / workforce.length * 100) : null;
-    const derived = buildIdentityDashboardSource({ usersRows: displayUsers }).dashboardMetrics;
+    const derivedSource = buildIdentityDashboardSource({ usersRows: displayUsers });
+    const derived = derivedSource.dashboardMetrics;
     const rolesComplete = displayUsers.length > 0 && displayUsers.every(user => user.rolesStatus === 'complete');
     const privileged = workforce.filter(user => privilegedRoleNames(user).length > 0);
     const privilegedPopulationKnown = rolesComplete && displayUsers.every(user =>
@@ -225,7 +250,8 @@ function buildSavedIdentityDashboard(users, metrics, tenantId, now = Date.now())
     const privilegedMfaMinimum = privilegedMfaStatus === 'partial' && privilegedWithMfa &&
         privilegedWithKnownMfa.every(user => user.mfaStatus === 'complete')
         ? Math.floor(privilegedWithMfa / privileged.length * 100) : null;
-    const scoreInputsVerified = complete && displayUsers.every(user => user.rolesStatus === 'complete');
+    const scoreInputsVerified = complete && derivedSource.users.length > 0 &&
+        derivedSource.users.every(user => user.rolesStatus === 'complete' && user.riskLevel !== 'UNKNOWN');
     const highRiskUsers = displayUsers.filter(user => String(user.riskLevel).toUpperCase() === 'HIGH' ||
         (user.mfaStatus === 'stale' && user.mfaEnabled === false && user.hasAdminRole === true)).length;
     const securityScore = scoreInputsVerified ? Math.round(
@@ -236,6 +262,9 @@ function buildSavedIdentityDashboard(users, metrics, tenantId, now = Date.now())
         users: displayUsers,
         metrics: {
             ...metrics, mfaCoverage, privilegedMfaCoverage, privilegedMfaStatus, privilegedMfaMinimum,
+            totalUserDenominator: displayUsers.length,
+            workforceUserDenominator: workforce.length,
+            mfaDenominator: workforce.length,
             securityScore, mfaOutdated,
             privilegedUsers: displayUsers.every(user => user.rolesStatus === 'complete') ? derived.privilegedUsers : null,
             mfaObservedAt: oldest === null ? null : new Date(oldest).toISOString(),

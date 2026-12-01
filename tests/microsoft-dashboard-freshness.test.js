@@ -65,9 +65,12 @@ test('dashboard freshness follows each collector cadence rather than the browser
     assert.equal(getLimit('identity'), 45 * 60000);
     assert.equal(getLimit('devices'), 30 * 60000);
     assert.equal(getLimit('email'), 60 * 60000);
-    assert.equal(getLimit('security'), 30000);
+    assert.equal(getLimit('security'), 60 * 60000);
     assert.equal(getLimit('applications'), 60 * 60000);
     assert.equal(getLimit('backup'), 6 * 60 * 60000);
+    const configured = vm.runInNewContext(section(client, 'function microsoftDashboardFreshnessLimit', 'function updateMicrosoftDashboardCardTimestamp') +
+        '\nmicrosoftDashboardFreshnessLimit;', { microsoftDashboardCollectionIntervals: { security: 75 * 60000 } });
+    assert.equal(configured('security'), 75 * 60000);
 });
 
 test('Microsoft project card footer shows only the last updated timestamp when data is available', () => {

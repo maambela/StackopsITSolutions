@@ -405,6 +405,7 @@ test('saved Identity display restores scoped, verified MFA with its original tim
     const observedAt = '2026-11-24T17:00:00Z';
     const now = Date.parse('2026-11-24T18:00:00Z');
     const saved = { id: 'a', isWorkforce: true, userType: 'Member', rolesStatus: 'complete', roles: [],
+        riskLevel: 'SAFE', lastSignIn: { dateTime: '2020-11-23T12:00:00Z', observationStatus: 'observed' },
         mfaStatus: 'unavailable', lastVerifiedMfa: { enabled: true, count: 2, observedAt, tenantId: 'tenant-a' } };
     const dashboard = buildSavedIdentityDashboard([saved], { activeUsers: null }, 'tenant-a', now);
     assert.equal(dashboard.metrics.mfaCoverage, 100);
@@ -419,12 +420,39 @@ test('saved Identity display restores scoped, verified MFA with its original tim
     assert.equal(buildSavedIdentityDashboard([{ ...saved, rolesStatus: 'unavailable' }], {}, 'tenant-a', now).metrics.securityScore, null);
 });
 
+test('Identity client normalization keeps unverified risk classifications unknown', () => {
+    const normalize = vm.runInNewContext(
+        section(client, 'function normalizeSunbirdIdentityUser', 'function getIdentityDaysSinceSignIn') +
+        '\nnormalizeSunbirdIdentityUser;'
+    );
+    assert.equal(normalize({ riskLevel: 'SAFE', mfaEnabled: null }).riskLevel, 'UNKNOWN');
+    assert.equal(normalize({
+        riskLevel: 'SAFE',
+        mfaEnabled: true,
+        rolesStatus: 'complete',
+        lastSignIn: { dateTime: '2026-11-23T12:00:00Z', observationStatus: 'observed' }
+    }).riskLevel, 'SAFE');
+});
+
+test('Device client does not turn unknown encryption or sync into confirmed issues', () => {
+    const helpers = vm.runInNewContext(
+        section(client, 'function calculateSunbirdDeviceSecurityScore', 'function getSunbirdDeviceRiskRank') +
+        '\n({ normalizeEncryption: normalizeSunbirdDeviceEncryption, days: getSunbirdDeviceDaysSinceSync, reasons: getSunbirdDeviceIssueReasons, risk: getSunbirdDeviceRiskLevel });'
+    );
+    const device = { isEncrypted: null, complianceState: 'compliant', lastSyncDateTime: 'invalid-date', managementAgent: 'mdm' };
+    assert.equal(helpers.normalizeEncryption(device), null);
+    assert.equal(helpers.days(device), null);
+    assert.equal(helpers.reasons(device).includes('Not encrypted'), false);
+    assert.equal(helpers.reasons(device).some(reason => /stale|dead/i.test(reason)), false);
+    assert.equal(helpers.risk(device), 'unknown');
+});
+
 test('incomplete Identity snapshots keep earlier verified aggregates and their original timestamps', async () => {
     const previousAt = '2026-11-23T12:00:00.000Z';
     const fetchedAt = '2026-11-24T12:00:00.000Z';
     const user = { id: 'a', userType: 'Member', isWorkforce: true, roles: ['Global Administrator'], rolesStatus: 'complete',
-        mfaEnabled: true, mfaStatus: 'complete', mfaObservedAt: previousAt,
-        lastSignIn: { observationStatus: 'no_recorded_sign_in' } };
+        riskLevel: 'SAFE', mfaEnabled: true, mfaStatus: 'complete', mfaObservedAt: previousAt,
+        lastSignIn: { dateTime: '2020-11-23T11:00:00Z', observationStatus: 'observed' } };
     const read = vm.runInNewContext(section(server, 'async function readIdentityDashboardMetrics', 'async function collectIdentityDashboardPayload') +
         '\nreadIdentityDashboardMetrics;', {
         buildSavedIdentityDashboard,
@@ -736,4 +764,23 @@ test('Email card displays zero only for covered sources and keeps mailbox activi
     assert.deepEqual(values(), [': 12', ': 0', ': 0', ': 0']);
     assert.match(project.cardFooter, /3 malware.*18 spam.*2 impersonation/);
     assert.deepEqual(calls, Array(6).fill('/api/db/email-security?cacheOnly=1'));
+});
+
+test('Security client keeps a missing score unavailable instead of deriving one from empty evidence', () => {
+    const ui = vm.runInNewContext([
+        section(client, 'function normalizeSunbirdSecurityData', 'function normalizeSunbirdSecurityIndicator'),
+        section(client, 'function getSecurityDashboardMetrics', 'function getObservedSecurityCount'),
+        '({ normalize: normalizeSunbirdSecurityData, metrics: getSecurityDashboardMetrics });'
+    ].join('\n'), {
+        augmentSunbirdSecurityDataWithCloudflare: data => data,
+        normalizeSunbirdSecurityIndicator: () => null,
+        buildSunbirdSecurityMitre: () => [],
+        buildSunbirdSecurityTargetedUsers: () => [],
+        countSunbirdSecurityBy: () => [],
+        buildSunbirdSecurityTimeline: () => [],
+        buildSunbirdSecurityRecommendations: () => []
+    });
+    const normalized = ui.normalize({ summary: {}, alerts: [], incidents: [] });
+    assert.equal(normalized.summary.securityScore, null);
+    assert.equal(ui.metrics(normalized).securityScore, 'Temporarily unavailable');
 });

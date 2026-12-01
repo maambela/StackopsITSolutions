@@ -38,6 +38,8 @@ function buildIdentityDashboardContext(source) {
     const usersWithUnknownMfa = workforceUsers.filter(user => !hasMfaEvidence(user));
     const highRiskUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'HIGH');
     const mediumRiskUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'MEDIUM');
+    const safeRiskUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'SAFE');
+    const unknownRiskUsers = users.filter(user => String(user.riskLevel || 'UNKNOWN').toUpperCase() === 'UNKNOWN');
     const externalUsers = users.filter(user => Boolean(user.isExternal) || String(user.userType || '').toLowerCase() === 'guest');
     const inactiveUsers = users.filter(user => {
         const days = getLastSignInDays(user);
@@ -52,8 +54,12 @@ function buildIdentityDashboardContext(source) {
         return status.includes('fail');
     });
     const adminsWithoutMfa = privilegedUsers.filter(user => usersWithoutMfa.includes(user));
-    const mfaEnabled = workforceUsers.length ? workforceUsers.length - usersWithoutMfa.length : numberFrom(stored, ['MFAEnabled', 'mfaEnabled']);
-    const mfaMissing = workforceUsers.length ? usersWithoutMfa.length : Math.max(0, totalUsers - mfaEnabled);
+    const mfaEnabled = workforceUsers.length
+        ? workforceUsers.length - usersWithoutMfa.length - usersWithUnknownMfa.length
+        : numberFrom(stored, ['MFAEnabled', 'mfaEnabled'], null);
+    const mfaMissing = workforceUsers.length
+        ? usersWithoutMfa.length
+        : numberFrom(stored, ['UsersWithoutMFA', 'mfaMissing'], null);
     const mfaCoverage = workforceUsers.length && !usersWithUnknownMfa.length
         ? Math.round((mfaEnabled / workforceUsers.length) * 100)
         : null;
@@ -61,6 +67,9 @@ function buildIdentityDashboardContext(source) {
     const dashboardMetrics = {
         totalUsers: numberFrom(dashboardSource, ['totalUsers'], totalUsers),
         workforceUsers: numberFrom(dashboardSource, ['workforceUsers'], workforceUsers.length),
+        totalUserDenominator: numberFrom(dashboardSource, ['totalUserDenominator'], totalUsers),
+        workforceUserDenominator: numberFrom(dashboardSource, ['workforceUserDenominator'], workforceUsers.length || null),
+        mfaDenominator: numberFrom(dashboardSource, ['mfaDenominator'], workforceUsers.length || null),
         externalUsers: numberFrom(dashboardSource, ['externalUsers'], externalUsers.length),
         unknownUserTypes: numberFrom(dashboardSource, ['unknownUserTypes'], users.filter(user => String(user.userType || '').toLowerCase() === 'unknown').length),
         activeUsers: dashboardSource.signInCollectionStatus && dashboardSource.signInCollectionStatus !== 'complete'
@@ -77,6 +86,8 @@ function buildIdentityDashboardContext(source) {
         privilegedUsers: numberFrom(dashboardSource, ['privilegedUsers'], workforceUsers.length ? privilegedUsers.length : numberFrom(stored, ['AdminRoles', 'adminRoles'])),
         highRiskUsers: numberFrom(dashboardSource, ['highRiskUsers'], highRiskUsers.length),
         mediumRiskUsers: numberFrom(dashboardSource, ['mediumRiskUsers'], mediumRiskUsers.length),
+        safeRiskUsers: numberFrom(dashboardSource, ['safeRiskUsers'], safeRiskUsers.length),
+        unknownRiskUsers: numberFrom(dashboardSource, ['unknownRiskUsers'], unknownRiskUsers.length),
         inactiveUsers: numberFrom(dashboardSource, ['inactiveUsers'], inactiveUsers.length),
         signInIssues: numberFrom(dashboardSource, ['signInIssues'], failedSignInUsers.length),
         unknownDevices: numberFrom(dashboardSource, ['unknownDevices'], unknownDeviceUsers.length),
@@ -84,7 +95,7 @@ function buildIdentityDashboardContext(source) {
         multiplePrivilegedRoles: numberFrom(dashboardSource, ['multiplePrivilegedRoles'], users.filter(user =>
             getRoleNames(user).filter(role => /(admin|global|privileged|security|directory)/i.test(role)).length > 1
         ).length),
-        securityScore: numberFrom(dashboardSource, ['securityScore'], numberFrom(stored, ['SecurityScore', 'securityScore']))
+        securityScore: dashboardSource.securityScore ?? stored.SecurityScore ?? stored.securityScore ?? null
     };
 
     return buildContext(source, {
@@ -112,7 +123,8 @@ function buildIdentityDashboardContext(source) {
             riskDistribution: {
                 high: dashboardMetrics.highRiskUsers,
                 medium: dashboardMetrics.mediumRiskUsers,
-                safe: Math.max(0, dashboardMetrics.totalUsers - dashboardMetrics.highRiskUsers - dashboardMetrics.mediumRiskUsers)
+                safe: dashboardMetrics.safeRiskUsers,
+                unknown: dashboardMetrics.unknownRiskUsers
             },
             privilegeDistribution: {
                 privileged: dashboardMetrics.privilegedUsers,

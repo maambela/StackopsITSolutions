@@ -295,11 +295,28 @@ test('optional MFA and sign-in failures preserve the complete user inventory as 
     assert.equal(payload.users.length, 1);
     assert.equal(payload.users[0].mfaEnabled, null);
     assert.equal(payload.users[0].mfaStatus, 'unavailable');
-    assert.equal(payload.users[0].riskLevel, 'SAFE');
+    assert.equal(payload.users[0].riskLevel, 'UNKNOWN');
     assert.equal(payload.summary.mfaEnabledPercentage, null);
     assert.equal(payload.summary.mfaUnknownUsers, 1);
     assert.equal(payload.summary.activeUsers24h, null);
     assert.equal(payload.users[0].lastSignIn.observationStatus, 'unavailable');
+});
+
+test('empty Identity inventory and incomplete risk evidence do not produce security scores', async () => {
+    const empty = await build([]);
+    assert.equal(empty.summary.totalUsers, 0);
+    assert.equal(empty.summary.securityScore, null);
+    assert.equal(empty.summary.identityRiskScore, null);
+    assert.deepEqual(empty.riskDistribution, { HIGH: 0, MEDIUM: 0, SAFE: 0, UNKNOWN: 0 });
+
+    const unknown = await build([{ id: 'user-1', userType: 'Member' }], {
+        signInCollectionStatus: 'unavailable',
+        loadAuthMethods: async () => { throw new Error('MFA evidence unavailable'); }
+    });
+    assert.equal(unknown.users[0].riskLevel, 'UNKNOWN');
+    assert.equal(unknown.summary.unknownRiskUsers, 1);
+    assert.equal(unknown.summary.securityScore, null);
+    assert.equal(unknown.summary.identityRiskScore, null);
 });
 
 test('partial sign-in collection retains only dated prior evidence and does not report complete activity metrics', async () => {

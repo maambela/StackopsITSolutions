@@ -45,15 +45,16 @@ function buildEmailThreatBreakdown(alerts = []) {
     return { byType, bySeverity };
 }
 
-function calculateEmailResolutionRate(alerts = []) {
+function calculateEmailResolutionRate(alerts = [], evidenceComplete = false) {
     alerts = normalizeEmailAlertsPayload(alerts);
-    if (!alerts.length) return 100;
+    if (!evidenceComplete || !alerts.length) return null;
     const resolved = alerts.filter(alert => /resolved|dismissed|closed/i.test(String(alert.status || ''))).length;
     return Math.round((resolved / alerts.length) * 100);
 }
 
-function calculateEmailSecurityScore(alerts = [], summaryScore) {
+function calculateEmailSecurityScore(alerts = [], summaryScore, evidenceComplete = false) {
     alerts = normalizeEmailAlertsPayload(alerts);
+    if (!evidenceComplete || !alerts.length) return null;
     if (summaryScore != null && Number.isFinite(Number(summaryScore))) return Number(summaryScore);
     let score = 100;
     alerts.slice(0, 30).forEach(alert => {
@@ -99,10 +100,13 @@ function buildEmailDashboardSource({
     incidentsRows = [],
     mailActivity = {},
     summary = {},
+    sourceAudit = {},
     threats = null,
     affectedUsers = {}
 } = {}) {
     const alerts = normalizeEmailAlertsPayload(alertsRows);
+    const alertsComplete = sourceAudit.alertsComplete === true ||
+        (sourceAudit.alertsComplete !== false && alerts.length > 0);
     const incidents = Array.isArray(incidentsRows) ? incidentsRows : [];
     const mailUsers = Array.isArray(mailActivity.users) ? mailActivity.users : [];
     const mailSummary = mailActivity.summary || summary.mailActivity || {};
@@ -120,8 +124,10 @@ function buildEmailDashboardSource({
         summary.affectedUsersCount,
         Array.isArray(affectedUsers.all) ? affectedUsers.all.length : 0
     );
-    const threatResolutionRate = numberValue(summary.threatResolutionRate, calculateEmailResolutionRate(alerts));
-    const securityScore = calculateEmailSecurityScore(alerts, summary.securityScore);
+    const threatResolutionRate = alertsComplete && alerts.length
+        ? numberValue(summary.threatResolutionRate, calculateEmailResolutionRate(alerts, true))
+        : null;
+    const securityScore = calculateEmailSecurityScore(alerts, summary.securityScore, alertsComplete);
     const phishingCount = alerts.filter(alert => getEmailThreatType(alert) === 'phishing').length;
     const malwareCount = alerts.filter(alert => getEmailThreatType(alert) === 'malware').length;
     const spamCount = alerts.filter(alert => getEmailThreatType(alert) === 'spam').length;

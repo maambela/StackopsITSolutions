@@ -102,11 +102,14 @@ function deriveIdentityEvidence(payload = {}) {
     });
     const users = dashboardSource.users;
     const mediumRiskUsers = users.filter(user => String(user.riskLevel).toUpperCase() === 'MEDIUM').length;
+    const unknownRiskUsers = users.filter(user => String(user.riskLevel).toUpperCase() === 'UNKNOWN').length;
+    const safeRiskUsers = users.filter(user => String(user.riskLevel).toUpperCase() === 'SAFE').length;
     const inactiveUsers = users.filter(user => Number.isFinite(user.lastSignIn?.daysSince) && user.lastSignIn.daysSince > 30).length;
     const riskDistribution = {
-        safe: Math.max(0, users.length - dashboardSource.dashboardMetrics.highRiskUsers - mediumRiskUsers),
+        safe: safeRiskUsers,
         medium: mediumRiskUsers,
-        high: dashboardSource.dashboardMetrics.highRiskUsers
+        high: dashboardSource.dashboardMetrics.highRiskUsers,
+        unknown: unknownRiskUsers
     };
     const accessLevelCounts = {
         privileged: dashboardSource.dashboardMetrics.privilegedUsers,
@@ -114,10 +117,13 @@ function deriveIdentityEvidence(payload = {}) {
     };
     const identityHealthScores = {
         mfa: dashboardSource.dashboardMetrics.mfaCoverage,
-        riskPosture: users.length
+        riskPosture: users.length && unknownRiskUsers === 0
             ? Math.round(((riskDistribution.safe + (riskDistribution.medium * 0.5)) / users.length) * 100)
-            : 0,
-        recentActivity: users.length ? Math.round(((users.length - inactiveUsers) / users.length) * 100) : 0
+            : null,
+        recentActivity: users.length && payload.signInCollection?.status === 'complete' &&
+            users.every(user => user.lastSignIn?.observationStatus === 'observed' || user.lastSignIn?.observationStatus === 'no_recorded_sign_in')
+            ? Math.round(((users.length - inactiveUsers) / users.length) * 100)
+            : null
     };
     const riskEngine = buildRiskEngine({
         sources: [{

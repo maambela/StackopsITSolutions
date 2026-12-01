@@ -24,7 +24,7 @@ function buildSecurityAlertsDashboardContext(source) {
             suspiciousSignIns: numberFrom(summary, ['suspiciousSignIns'], suspiciousSignIns.length),
             threatIndicators: numberFrom(summary, ['threatIndicators'], asArray(payload.threats).length),
             usersUnderAttack: numberFrom(summary, ['usersUnderAttack'], asArray(payload.signIns?.usersUnderAttack).length),
-            securityScore: numberFrom(summary, ['securityScore']),
+            securityScore: summary.securityScore ?? null,
             recommendationsCount: numberFrom(summary, ['recommendationsCount'], asArray(payload.recommendations).length)
         },
         calculatedIndicators: {

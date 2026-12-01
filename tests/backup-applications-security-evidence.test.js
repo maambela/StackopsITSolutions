@@ -107,6 +107,27 @@ test('security evidence stores alerts, incidents, sign-ins, and indicators', () 
     assert.equal(evidence.isComplete, true);
 });
 
+test('Security Alerts does not synthesize a score when the source provides none', () => {
+    const payload = buildSecurityDashboardPayload({
+        payload: {
+            success: true,
+            alerts: [{ id: 'a1', title: 'Alert', severity: 'high' }],
+            incidents: [],
+            threats: [],
+            signIns: { suspicious: [] },
+            summary: { totalAlerts: 1 }
+        }
+    });
+    const evidence = deriveSecurityEvidence(payload);
+    assert.equal(payload.summary.securityScore, null);
+    assert.equal(evidence.dashboardMetrics.securityScore, null);
+
+    const empty = buildSecurityDashboardPayload({
+        payload: { success: true, alerts: [], incidents: [], threats: [], signIns: { suspicious: [] }, summary: {} }
+    });
+    assert.equal(empty.summary.securityScore, null);
+});
+
 test('partial Security Alerts collection preserves rows and exposes auditable omissions', () => {
     const evidence = deriveSecurityEvidence({
         success: true,
@@ -136,4 +157,5 @@ test('partial Security Alerts collection preserves rows and exposes auditable om
     assert.match(evidence.warnings.join(' '), /incidents timed out/i);
     assert.equal(evidence.isComplete, true);
     assert.equal(evidence.completenessPercent, 42.86);
+    assert.equal(evidence.dashboardMetrics.securityScore, null);
 });

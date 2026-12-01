@@ -1,4 +1,4 @@
-const { buildDeviceDashboardSource, normalizeCompliance, getDeviceRiskLevel } = require('./device-dashboard-source');
+const { buildDeviceDashboardSource, normalizeCompliance, normalizeDeviceRow, getDeviceRiskLevel } = require('./device-dashboard-source');
 
 function alertPayloadKeys(value) {
     if (!value || typeof value !== 'object') return [];
@@ -45,17 +45,23 @@ function buildDeviceDashboardPayload({
     const collectedAt = fetchedAt || now().toISOString();
     const normalizedAlertPayload = normalizeDeviceAlertsPayload(alerts, { logger });
     const alertRows = normalizedAlertPayload.alerts;
-    const processedDevices = devices.map(device => ({
+    const processedDevices = devices.map(device => {
+        const normalized = normalizeDeviceRow(device);
+        const rawLastSync = device.lastSyncDateTime ?? null;
+        const lastSyncTime = rawLastSync ? new Date(rawLastSync).getTime() : null;
+        return {
         id: device.id,
         deviceName: device.deviceName || 'Unknown Device',
         userPrincipalName: device.userPrincipalName || 'N/A',
         operatingSystem: device.operatingSystem || 'Unknown',
         osVersion: device.osVersion || 'N/A',
         complianceState: normalizeCompliance(device),
-        isEncrypted: Boolean(device.isEncrypted),
-        encryptionStatus: device.isEncrypted ? 'Encrypted' : 'Not Encrypted',
+        isEncrypted: normalized.isEncrypted,
+        encryptionStatus: normalized.encryptionStatus,
         managementAgent: device.managementAgent || 'Unknown',
-        lastSyncDateTime: device.lastSyncDateTime ? new Date(device.lastSyncDateTime) : null,
+        lastSyncDateTime: Number.isFinite(lastSyncTime) && lastSyncTime <= Date.now()
+            ? new Date(lastSyncTime).toISOString()
+            : rawLastSync,
         azureADRegistered: Boolean(device.azureADRegistered),
         deviceEnrollmentType: device.deviceEnrollmentType || 'Unknown',
         deviceType: device.deviceType || 'Unknown',
@@ -64,7 +70,8 @@ function buildDeviceDashboardPayload({
         physicalIds: device.physicalIds || [],
         hasPendingActions: Boolean(device.hasPendingActions),
         complianceGracePeriodExpirationDateTime: device.complianceGracePeriodExpirationDateTime || null
-    }));
+    };
+    });
     const processedAlerts = alertRows.slice(0, 50).map(alert => ({
         id: alert.id,
         title: alert.title || 'Unknown Alert',
@@ -98,7 +105,16 @@ function buildDeviceDashboardPayload({
         summary: {
             totalDevices: dashboardSource.dashboardMetrics.totalDevices,
             compliantDevices: dashboardSource.dashboardMetrics.compliantDevices,
+            nonCompliantDevices: dashboardSource.dashboardMetrics.nonCompliantDevices,
+            unknownDevices: dashboardSource.dashboardMetrics.unknownDevices,
             encryptedDevices: dashboardSource.dashboardMetrics.encryptedDevices,
+            notEncryptedDevices: dashboardSource.dashboardMetrics.notEncryptedDevices,
+            assessedComplianceDevices: dashboardSource.dashboardMetrics.assessedComplianceDevices,
+            assessedEncryptionDevices: dashboardSource.dashboardMetrics.assessedEncryptionDevices,
+            unknownEncryptionDevices: dashboardSource.dashboardMetrics.unknownEncryptionDevices,
+            devicesWithSyncEvidence: dashboardSource.dashboardMetrics.devicesWithSyncEvidence,
+            unknownSyncDevices: dashboardSource.dashboardMetrics.unknownSyncDevices,
+            activeDevices24h: dashboardSource.dashboardMetrics.activeDevices24h,
             registeredDevices: managementStatus.aadRegistered,
             staleDevices: dashboardSource.dashboardMetrics.staleDevices,
             highRiskDevices: dashboardSource.dashboardMetrics.highRiskDevices,

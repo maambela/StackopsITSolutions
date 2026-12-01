@@ -11,6 +11,8 @@ const {
     createDeviceEvidenceAutomation
 } = require('../services/intelligence/device-evidence-automation');
 const { buildDeviceDashboardPayload } = require('../services/intelligence/device-dashboard-processor');
+const { buildDeviceDashboardSource } = require('../services/intelligence/device-dashboard-source');
+const buildDevicesDashboardContext = require('../services/intelligence/dashboard-context/devicesDashboardContext');
 const { devicesAdapter } = require('../services/intelligence/source-adapters');
 
 const NOW = new Date();
@@ -91,7 +93,7 @@ const EXPECTED_METRICS = {
     compliantDevices: 13,
     nonCompliantDevices: 3,
     unknownDevices: 1,
-    complianceRate: 76,
+    complianceRate: 81,
     encryptedDevices: 17,
     encryptionRate: 100,
     activeDevices24h: 12,
@@ -113,7 +115,69 @@ test('saved Device evidence metrics match the visible dashboard device model', (
     assert.equal(evidence.omittedRecordCount, 0);
     assert.equal(evidence.completenessPercent, 100);
     assert.equal(evidence.isComplete, true);
-    assert.equal(evidence.dashboardMetrics.deviceSecurityScore, 82);
+    assert.equal(evidence.dashboardMetrics.deviceSecurityScore, 84);
+});
+
+test('Device percentages use verified denominators and unknown encryption or sync stays unknown', () => {
+    const payload = buildDeviceDashboardPayload({
+        devices: [
+            { id: 'known-encrypted', complianceState: 'compliant', isEncrypted: true, managementAgent: 'mdm', lastSyncDateTime: NOW.toISOString() },
+            { id: 'known-unencrypted', complianceState: 'noncompliant', isEncrypted: false, managementAgent: 'mdm', lastSyncDateTime: 'invalid-date' },
+            { id: 'unknown-encryption', complianceState: 'compliant', isEncrypted: null, managementAgent: 'mdm', lastSyncDateTime: null },
+            { id: 'future-sync', complianceState: 'compliant', isEncrypted: true, managementAgent: 'mdm', lastSyncDateTime: new Date(Date.now() + 3600000).toISOString() }
+        ],
+        now: () => NOW
+    });
+    const evidence = deriveDeviceEvidence(payload);
+    const metrics = evidence.dashboardMetrics;
+
+    assert.equal(payload.devices[2].isEncrypted, null);
+    assert.equal(payload.devices[1].lastSyncDateTime, 'invalid-date');
+    assert.equal(metrics.complianceRate, 75);
+    assert.equal(metrics.assessedComplianceDevices, 4);
+    assert.equal(metrics.encryptionRate, 67);
+    assert.equal(metrics.assessedEncryptionDevices, 3);
+    assert.equal(metrics.unknownEncryptionDevices, 1);
+    assert.equal(metrics.devicesWithSyncEvidence, 1);
+    assert.equal(metrics.unknownSyncDevices, 3);
+    assert.equal(metrics.activeDevices24h, 1);
+    assert.equal(metrics.staleDevices, 0);
+    assert.equal(metrics.dead30Days, 0);
+    assert.equal(metrics.riskDistribution.unknown, 2);
+
+    const empty = buildDeviceDashboardSource({ devicesRows: [] }).dashboardMetrics;
+    assert.equal(empty.deviceSecurityScore, null);
+    assert.equal(empty.complianceRate, null);
+    assert.equal(empty.encryptionRate, null);
+});
+
+test('Device persistence keeps unknown fields in the readable evidence JSON', async () => {
+    const calls = [];
+    const connection = {
+        async beginTransaction() {},
+        async commit() {},
+        async rollback() {},
+        release() {},
+        async query(sql, params = []) {
+            calls.push({ sql, params });
+            if (sql.includes('INSERT INTO StackCTRLDeviceEvidenceSnapshots')) return [{ insertId: 903 }, []];
+            return [{ affectedRows: 1 }, []];
+        }
+    };
+    const pool = { async query() { return [[], []]; }, async getConnection() { return connection; } };
+    const store = createDeviceEvidenceStore({ pool, logger: { log() {} }, now: () => NOW });
+    const payload = buildDeviceDashboardPayload({
+        devices: [{ id: 'unknown', complianceState: 'compliant', isEncrypted: null, lastSyncDateTime: 'invalid-date' }],
+        now: () => NOW
+    });
+    await store.persistProcessedEvidence({ companyId: 1, tenantKey: 'sunbird', payload });
+    const deviceWrite = calls.find(call => /INSERT INTO StackCTRLDeviceEvidence\s*\(/.test(call.sql));
+    const stored = JSON.parse(deviceWrite.params[12]);
+
+    assert.equal(stored.isEncrypted, null);
+    assert.equal(stored.lastSyncDateTime, 'invalid-date');
+    const snapshotWrite = calls.find(call => call.sql.includes('INSERT INTO StackCTRLDeviceEvidenceSnapshots'));
+    assert.equal(JSON.parse(snapshotWrite.params[32]).deviceSecurityScore, null);
 });
 
 test('Device dashboard payload normalizes supported alert shapes without breaking device rows', () => {
@@ -281,6 +345,81 @@ test('Device evidence storage writes one readable device row per displayed recor
     assert.equal(deviceWrites[0].params[4], 'Compliant Active 1');
     assert.equal(deviceWrites[0].params[6], 'compliant');
     assert.equal(deviceWrites[0].params[7], 1);
+});
+
+test('Device source adapter prefers valid processed encryption evidence and preserves unknown legacy defaults', async () => {
+    const deviceRows = [
+        {
+            DeviceSourceID: 'canonical-encrypted',
+            IsEncrypted: 0,
+            ProcessedEvidenceJson: JSON.stringify({ id: 'canonical-encrypted', isEncrypted: true })
+        },
+        {
+            DeviceSourceID: 'canonical-unencrypted',
+            IsEncrypted: 1,
+            ProcessedEvidenceJson: JSON.stringify({ id: 'canonical-unencrypted', isEncrypted: false })
+        },
+        {
+            DeviceSourceID: 'canonical-unknown',
+            IsEncrypted: 1,
+            ProcessedEvidenceJson: JSON.stringify({ id: 'canonical-unknown', isEncrypted: null })
+        },
+        { DeviceSourceID: 'missing-json', IsEncrypted: 0, ProcessedEvidenceJson: null },
+        { DeviceSourceID: 'malformed-json', IsEncrypted: 0, ProcessedEvidenceJson: '{invalid json' },
+        { DeviceSourceID: 'legacy-encrypted', IsEncrypted: 1, ProcessedEvidenceJson: null }
+    ].map(row => ({
+        ...row,
+        DeviceName: row.DeviceSourceID,
+        OperatingSystem: 'Windows',
+        ComplianceState: 'compliant',
+        ManagementAgent: 'mdm',
+        LastSyncAt: null
+    }));
+    const pool = {
+        async query(sql) {
+            if (sql.includes('CompanyMicrosoftMapping')) return [[{ MicrosoftTenantID: 1 }], []];
+            if (sql.includes('StackCTRLDeviceEvidenceSnapshots')) return [[{
+                ID: 901,
+                IsComplete: 1,
+                EvidenceRecordCount: deviceRows.length,
+                CollectionStatus: 'complete',
+                SourceAuditJson: { tenantId: 'tenant-a' },
+                DashboardMetricsJson: {
+                    encryptedDevices: 6,
+                    notEncryptedDevices: 0,
+                    assessedEncryptionDevices: 6,
+                    unknownEncryptionDevices: 0,
+                    encryptionRate: 100
+                }
+            }], []];
+            assert.match(sql, /FROM StackCTRLDeviceEvidence/);
+            return [deviceRows, []];
+        }
+    };
+
+    const saved = await devicesAdapter({
+        pool,
+        companyId: 1,
+        capability: { profileKey: 'sunbird', isExpected: true, isEnabled: true, refreshMode: 'stored_only' }
+    });
+    const devices = saved.evidence.find(item => item.evidenceType === 'devices').data;
+    assert.deepEqual(devices.map(device => device.isEncrypted), [true, false, null, null, null, true]);
+
+    const metrics = buildDeviceDashboardSource({ devicesRows: devices }).dashboardMetrics;
+    assert.equal(metrics.encryptedDevices, 2);
+    assert.equal(metrics.notEncryptedDevices, 1);
+    assert.equal(metrics.unknownEncryptionDevices, 3);
+    assert.equal(metrics.encryptionRate, 67);
+    const intelligence = buildDevicesDashboardContext({
+        sourceKey: 'devices',
+        status: 'available',
+        evidence: saved.evidence,
+        metrics: saved.metrics,
+        dashboardSourceMetrics: saved.dashboardSourceMetrics
+    });
+    assert.equal(intelligence.dashboardMetrics.notEncryptedDevices, 1);
+    assert.equal(intelligence.dashboardMetrics.unknownEncryptionDevices, 3);
+    assert.equal(intelligence.dashboardMetrics.encryptionRate, 67);
 });
 
 test('Device evidence schema uses explicit human-readable snapshot and device fields', () => {

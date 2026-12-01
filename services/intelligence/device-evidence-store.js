@@ -182,6 +182,7 @@ function createDeviceEvidenceStore({ pool, logger = console, now = () => new Dat
             if (typeof connection.beginTransaction === 'function') await connection.beginTransaction();
             await assertCollectionOwner(connection, companyId);
             const metrics = evidence.dashboardMetrics;
+            // Legacy scalar columns are non-nullable; DashboardMetricsJson retains unknown values as null.
             const [snapshotResult] = await connection.query(
                 `INSERT INTO StackCTRLDeviceEvidenceSnapshots
                  (CompanyID, TenantKey, CollectionTrigger, SourceEndpoint, CollectionStatus, IsComplete,
@@ -199,9 +200,9 @@ function createDeviceEvidenceStore({ pool, logger = console, now = () => new Dat
                     mysqlDateTime(collectedAt), mysqlDateTime(sourceFetchedAt), evidence.devices.length,
                     evidence.expectedRecordCount, evidence.omittedRecordCount, evidence.completenessPercent,
                     metrics.totalDevices, metrics.compliantDevices, metrics.nonCompliantDevices, metrics.unknownDevices,
-                    metrics.encryptedDevices, metrics.notEncryptedDevices, metrics.complianceRate, metrics.encryptionRate,
-                    metrics.activeDevices24h, metrics.staleDevices, metrics.dead30Days, metrics.highRiskDevices,
-                    metrics.unmanagedDevices, metrics.securityAlerts, metrics.deviceSecurityScore,
+                    metrics.encryptedDevices, metrics.notEncryptedDevices, metrics.complianceRate ?? 0, metrics.encryptionRate ?? 0,
+                    metrics.activeDevices24h ?? 0, metrics.staleDevices, metrics.dead30Days, metrics.highRiskDevices,
+                    metrics.unmanagedDevices, metrics.securityAlerts, metrics.deviceSecurityScore ?? 0,
                     JSON.stringify(evidence.activityBreakdown), JSON.stringify(evidence.complianceBreakdown),
                     JSON.stringify(evidence.riskDistribution), evidence.stackctrlRiskScore, evidence.stackctrlHealthScore,
                     JSON.stringify(metrics), JSON.stringify({

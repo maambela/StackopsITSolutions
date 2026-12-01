@@ -11,6 +11,7 @@ const {
     createEmailEvidenceAutomation
 } = require('../services/intelligence/email-evidence-automation');
 const { buildEmailDashboardPayload } = require('../services/intelligence/email-dashboard-processor');
+const { buildEmailDashboardSource } = require('../services/intelligence/email-dashboard-source');
 
 const NOW = new Date('2026-06-23T08:00:00.000Z');
 
@@ -94,6 +95,48 @@ test('saved Email evidence metrics match the visible dashboard email model', () 
     assert.equal(evidence.dashboardMetrics.totalMailActivity, 11867);
     assert.equal(evidence.evidenceRows.length, 6 + 36);
     assert.equal(evidence.isComplete, true);
+});
+
+test('Email scores remain unassessable for verified zero, missing, or partial alert evidence', () => {
+    const verifiedZero = buildEmailDashboardPayload({
+        payload: {
+            success: true,
+            sourceAudit: {
+                alertsComplete: true,
+                incidentsComplete: true,
+                mailActivityOk: false,
+                sourceTimestamps: { alerts: NOW.toISOString() }
+            },
+            summary: { securityScore: 100, threatResolutionRate: 100 },
+            alerts: [],
+            incidents: []
+        },
+        now: () => NOW
+    });
+    assert.equal(verifiedZero.summary.activeThreats, 0);
+    assert.equal(verifiedZero.summary.securityScore, null);
+    assert.equal(verifiedZero.summary.threatResolutionRate, null);
+    assert.equal(verifiedZero.sourceAudit.alertsComplete, true);
+    assert.equal(verifiedZero.sourceAudit.sourceTimestamps.alerts, NOW.toISOString());
+
+    const unavailable = buildEmailDashboardSource({ alertsRows: [], summary: { securityScore: 100, threatResolutionRate: 100 } });
+    assert.equal(unavailable.dashboardMetrics.securityScore, null);
+    assert.equal(unavailable.dashboardMetrics.threatResolutionRate, null);
+
+    const partial = buildEmailDashboardSource({
+        alertsRows: [{ severity: 'high', status: 'resolved' }],
+        summary: { securityScore: 100, threatResolutionRate: 100 },
+        sourceAudit: { alertsComplete: false }
+    });
+    assert.equal(partial.dashboardMetrics.securityScore, null);
+    assert.equal(partial.dashboardMetrics.threatResolutionRate, null);
+
+    const legacy = buildEmailDashboardSource({
+        alertsRows: [{ severity: 'high', status: 'resolved' }],
+        summary: { securityScore: 88, threatResolutionRate: 100 }
+    });
+    assert.equal(legacy.dashboardMetrics.securityScore, 88);
+    assert.equal(legacy.dashboardMetrics.threatResolutionRate, 100);
 });
 
 test('an incomplete threat collection is saved for diagnostics without becoming a verified Email snapshot', () => {

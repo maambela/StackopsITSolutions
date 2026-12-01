@@ -2453,8 +2453,15 @@ function normalizeSunbirdIdentityUser(user = {}) {
             : mfaValue === 0 || ['false', 'no', 'disabled', '0'].includes(mfaString) ? false
                 : null;
     const hasMfaValue = normalizedMfa !== null;
+    const rawRisk = String(user.riskLevel || user.risk_level || '').toUpperCase();
+    const hasVerifiedRiskInputs = user.rolesStatus === 'complete' && hasMfaValue &&
+        dateTime && Number.isFinite(lastSignInTime) &&
+        (rawSignIn.observationStatus || 'observed') === 'observed';
+    const riskLevel = ['HIGH', 'MEDIUM'].includes(rawRisk) ? rawRisk
+        : rawRisk === 'SAFE' && hasVerifiedRiskInputs ? 'SAFE' : 'UNKNOWN';
     return {
         ...user,
+        riskLevel,
         mfaEnabled: normalizedMfa,
         mfaStatus: user.mfaStatus || (hasMfaValue ? 'complete' : 'unavailable'),
         signInActivity: {
@@ -2498,10 +2505,11 @@ function formatIdentityDate(user) {
 }
 
 function getIdentityRiskRank(user) {
-    const risk = String(user?.riskLevel || 'SAFE').toUpperCase();
+    const risk = String(user?.riskLevel || 'UNKNOWN').toUpperCase();
     if (risk === 'HIGH') return 3;
     if (risk === 'MEDIUM') return 2;
-    return 1;
+    if (risk === 'SAFE') return 1;
+    return 0;
 }
 
 function getSunbirdIdentityUsers(data = sunbirdDashboardData) {
@@ -2566,7 +2574,8 @@ function buildSunbirdIdentityModel(data = sunbirdDashboardData) {
     const mfaUnknownUsers = workforceUsers.filter(user => user.mfaEnabled !== true && user.mfaEnabled !== false);
     const highRiskUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'HIGH');
     const mediumRiskUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'MEDIUM');
-    const safeUsers = Math.max(0, totalUsers - highRiskUsers.length - mediumRiskUsers.length);
+    const safeUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'SAFE');
+    const unknownRiskUsers = users.filter(user => String(user.riskLevel || 'UNKNOWN').toUpperCase() === 'UNKNOWN');
     const externalUsers = users.filter(user => user.isExternal);
     const inactiveUsers = users.filter(user => {
         const days = getIdentityDaysSinceSignIn(user);
@@ -2613,7 +2622,11 @@ function buildSunbirdIdentityModel(data = sunbirdDashboardData) {
             activityComplete,
             highRiskUsers: highRiskUsers.length,
             mediumRiskUsers: mediumRiskUsers.length,
-            safeUsers,
+            safeUsers: safeUsers.length,
+            unknownRiskUsers: unknownRiskUsers.length,
+            totalUserDenominator: totalUsers,
+            workforceUserDenominator: workforceUsers.length,
+            mfaDenominator: workforceUsers.length,
             externalUsers: externalUsers.length,
             inactiveUsers: inactiveUsers.length,
             failedSignIns: failedSignInUsers.length,
@@ -2631,6 +2644,7 @@ function buildSunbirdIdentityModel(data = sunbirdDashboardData) {
             mfaMissingUsers,
             privilegedUsers,
             highRiskUsers,
+            unknownRiskUsers,
             adminsWithoutMfa,
             usersWithoutMfa: mfaMissingUsers,
             inactiveUsers,
@@ -2728,6 +2742,7 @@ function renderSunbirdIdentityShell() {
                         <option value="safe">Safe</option>
                         <option value="medium">Medium</option>
                         <option value="high">High</option>
+                        <option value="unknown">Unknown</option>
                     </select>
                     <select id="sunbird-id-mfa-filter" class="sunbird-id-select">
                         <option value="all">All MFA</option>
@@ -3293,7 +3308,7 @@ function getFilteredSunbirdIdentityUsers(model = buildSunbirdIdentityModel()) {
     const typeFilter = sunbirdIdentityTableState.type;
 
     return model.users.filter(user => {
-        const risk = String(user.riskLevel || 'SAFE').toLowerCase();
+        const risk = String(user.riskLevel || 'UNKNOWN').toLowerCase();
         const roles = getIdentityRoleNames(user).join(' ');
         const haystack = [
             user.displayName,
@@ -3329,7 +3344,7 @@ function renderSunbirdIdentityTable(model = buildSunbirdIdentityModel()) {
 
     body.innerHTML = users.map(user => {
         const roles = getIdentityRoleNames(user);
-        const risk = String(user.riskLevel || 'SAFE').toLowerCase();
+        const risk = String(user.riskLevel || 'UNKNOWN').toLowerCase();
         const mfaStatus = user.mfaEnabled === true ? 'Yes' : user.mfaEnabled === false ? 'No' : 'Unknown';
         return `
             <tr>
@@ -3419,7 +3434,7 @@ function openSunbirdIdentityEvidence(evidenceKey) {
                     <div class="sunbird-id-evidence-user">
                         <strong>${escapeIdentityText(user.displayName || 'Unknown')}</strong>
                         <span>${escapeIdentityText(user.mail || user.userPrincipalName || 'N/A')}</span>
-                        <small>${escapeIdentityText(getIdentityRoleNames(user).join(', ') || user.riskLevel || 'SAFE')}</small>
+                        <small>${escapeIdentityText(getIdentityRoleNames(user).join(', ') || user.riskLevel || 'UNKNOWN')}</small>
                     </div>
                 `).join('') : '<div class="sunbird-id-empty">No evidence found for this item.</div>'}
             </div>
@@ -3519,6 +3534,7 @@ function renderSunbirdDevicesShell() {
                         <option value="safe">Safe</option>
                         <option value="medium">Medium</option>
                         <option value="high">High</option>
+                        <option value="unknown">Unknown</option>
                     </select>
                     <select id="sunbird-devices-compliance-filter" class="sunbird-id-select">
                         <option value="all">All compliance</option>
@@ -3530,6 +3546,7 @@ function renderSunbirdDevicesShell() {
                         <option value="all">All encryption</option>
                         <option value="yes">Encrypted</option>
                         <option value="no">Not encrypted</option>
+                        <option value="unknown">Unknown</option>
                     </select>
                     <select id="sunbird-devices-sort" class="sunbird-id-select">
                         <option value="risk">Sort risk</option>
@@ -3627,38 +3644,84 @@ function getSunbirdMetricNumber(metrics, keys, fallback = 0) {
 }
 
 function normalizeSunbirdDevicesData(data = {}) {
-    const devices = Array.isArray(data.devices) ? data.devices : [];
+    const devices = Array.isArray(data.devices) ? data.devices.map(device => ({
+        ...device,
+        isEncrypted: normalizeSunbirdDeviceEncryption(device),
+        lastSyncDateTime: device.lastSyncDateTime ?? device.last_sync_datetime ?? null
+    })) : [];
     const hasDeviceEvidence = devices.length > 0;
     const metrics = data.metrics || {};
     const summary = data.summary || {};
-    const totalDevices = hasDeviceEvidence ? devices.length : summary.totalDevices ?? getSunbirdMetricNumber(metrics, ['TotalDevices', 'totalDevices'], 0);
+    const totalDevices = hasDeviceEvidence ? devices.length : summary.totalDevices ?? getSunbirdMetricNumber(metrics, ['TotalDevices', 'totalDevices'], null);
     const nonCompliantDevices = hasDeviceEvidence
         ? devices.filter(d => normalizeSunbirdDeviceCompliance(d) === 'noncompliant').length
-        : summary.nonCompliantDevices ?? summary.nonCompliant ?? getSunbirdMetricNumber(metrics, ['NonCompliant', 'nonCompliant'], 0);
+        : summary.nonCompliantDevices ?? summary.nonCompliant ?? getSunbirdMetricNumber(metrics, ['NonCompliant', 'nonCompliant'], null);
+    const unknownComplianceDevices = hasDeviceEvidence
+        ? devices.filter(d => normalizeSunbirdDeviceCompliance(d) === 'unknown').length
+        : summary.unknownDevices ?? getSunbirdMetricNumber(metrics, ['UnknownDevices', 'unknownDevices'], null);
     const notEncryptedDevices = hasDeviceEvidence
-        ? devices.filter(d => !d.isEncrypted).length
-        : summary.notEncryptedDevices ?? getSunbirdMetricNumber(metrics, ['NotEncrypted', 'notEncrypted'], 0);
-    const staleDeviceEvidenceCount = devices.filter(d => getSunbirdDeviceDaysSinceSync(d) > 7 && getSunbirdDeviceDaysSinceSync(d) <= 30).length;
-    const deadDeviceEvidenceCount = devices.filter(d => getSunbirdDeviceDaysSinceSync(d) > 30).length;
+        ? devices.filter(d => d.isEncrypted === false).length
+        : summary.notEncryptedDevices ?? getSunbirdMetricNumber(metrics, ['NotEncrypted', 'notEncrypted'], null);
+    const encryptedDevices = hasDeviceEvidence
+        ? devices.filter(d => d.isEncrypted === true).length
+        : summary.encryptedDevices ?? null;
+    const assessedEncryptionDevices = hasDeviceEvidence
+        ? encryptedDevices + notEncryptedDevices
+        : summary.assessedEncryptionDevices ?? (encryptedDevices !== null && notEncryptedDevices !== null
+            ? encryptedDevices + notEncryptedDevices : null);
+    const unknownEncryptionDevices = hasDeviceEvidence
+        ? totalDevices - assessedEncryptionDevices
+        : summary.unknownEncryptionDevices ?? (assessedEncryptionDevices !== null ? totalDevices - assessedEncryptionDevices : null);
+    const knownSyncDevices = devices.filter(d => getSunbirdDeviceDaysSinceSync(d) !== null).length;
+    const unknownSyncDevices = hasDeviceEvidence ? totalDevices - knownSyncDevices : summary.unknownSyncDevices ?? null;
+    const staleDeviceEvidenceCount = devices.filter(d => {
+        const days = getSunbirdDeviceDaysSinceSync(d);
+        return days !== null && days > 7 && days <= 30;
+    }).length;
+    const deadDeviceEvidenceCount = devices.filter(d => {
+        const days = getSunbirdDeviceDaysSinceSync(d);
+        return days !== null && days > 30;
+    }).length;
     const staleDevices = hasDeviceEvidence
         ? staleDeviceEvidenceCount
-        : summary.staleDevices ?? getSunbirdMetricNumber(metrics, ['StaleDevices', 'staleDevices'], 0);
+        : summary.staleDevices ?? getSunbirdMetricNumber(metrics, ['StaleDevices', 'staleDevices'], null);
     const compliantDevices = hasDeviceEvidence
         ? devices.filter(d => normalizeSunbirdDeviceCompliance(d) === 'compliant').length
-        : summary.compliantDevices ?? Math.max(0, totalDevices - nonCompliantDevices);
-    const encryptedDevices = hasDeviceEvidence
-        ? devices.filter(d => d.isEncrypted).length
-        : summary.encryptedDevices ?? Math.max(0, totalDevices - notEncryptedDevices);
+        : summary.compliantDevices ?? (Number.isFinite(totalDevices) && Number.isFinite(nonCompliantDevices) &&
+            Number.isFinite(unknownComplianceDevices)
+            ? Math.max(0, totalDevices - nonCompliantDevices - unknownComplianceDevices) : null);
+    const assessedComplianceDevices = hasDeviceEvidence
+        ? devices.filter(d => ['compliant', 'noncompliant'].includes(normalizeSunbirdDeviceCompliance(d))).length
+        : summary.assessedComplianceDevices ?? (Number.isFinite(totalDevices) && Number.isFinite(unknownComplianceDevices)
+            ? totalDevices - unknownComplianceDevices : null);
+    const syncActivity = devices.filter(d => getSunbirdDeviceDaysSinceSync(d) !== null);
+    const active24h = syncActivity.length
+        ? syncActivity.filter(d => getSunbirdDeviceDaysSinceSync(d) <= 1).length
+        : hasDeviceEvidence ? null : summary.activeDevices24h ?? null;
     const activityBreakdown = { ...(data.activityBreakdown || summary.activityBreakdown || {
-        active24h: devices.filter(d => getSunbirdDeviceDaysSinceSync(d) <= 1).length,
+        active24h,
         stale7days: staleDeviceEvidenceCount,
         dead30days: deadDeviceEvidenceCount
     }) };
     if (hasDeviceEvidence) {
-        activityBreakdown.active24h = devices.filter(d => getSunbirdDeviceDaysSinceSync(d) <= 1).length;
+        activityBreakdown.active24h = active24h;
         activityBreakdown.stale7days = staleDeviceEvidenceCount;
         activityBreakdown.dead30days = deadDeviceEvidenceCount;
     }
+    const compliancePercentage = assessedComplianceDevices
+        ? Math.round((compliantDevices / assessedComplianceDevices) * 100) : null;
+    const encryptionPercentage = assessedEncryptionDevices
+        ? Math.round((encryptedDevices / assessedEncryptionDevices) * 100) : null;
+    const deviceSecurityScore = calculateSunbirdDeviceSecurityScore(
+        compliantDevices, assessedComplianceDevices, encryptedDevices, assessedEncryptionDevices,
+        active24h, hasDeviceEvidence ? knownSyncDevices : summary.devicesWithSyncEvidence ?? null
+    );
+    const riskDistribution = {
+        high: hasDeviceEvidence ? devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'high').length : summary.riskDistribution?.high ?? null,
+        medium: hasDeviceEvidence ? devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'medium').length : summary.riskDistribution?.medium ?? null,
+        safe: hasDeviceEvidence ? devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'safe').length : summary.riskDistribution?.safe ?? null,
+        unknown: hasDeviceEvidence ? devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'unknown').length : summary.riskDistribution?.unknown ?? null
+    };
 
     return {
         ...data,
@@ -3668,23 +3731,30 @@ function normalizeSunbirdDevicesData(data = {}) {
         compliance: data.compliance || {
             compliant: compliantDevices,
             nonCompliant: nonCompliantDevices,
-            unknown: devices.filter(d => normalizeSunbirdDeviceCompliance(d) === 'unknown').length
+            unknown: unknownComplianceDevices
         },
         osDistribution: data.osDistribution || buildSunbirdDeviceOsDistribution(devices),
         managementStatus: data.managementStatus || buildSunbirdDeviceManagementStatus(devices),
         activityBreakdown,
+        riskDistribution,
         summary: {
             ...summary,
             totalDevices,
             nonCompliantDevices,
             notEncryptedDevices,
+            unknownComplianceDevices,
+            assessedComplianceDevices,
+            assessedEncryptionDevices,
+            unknownEncryptionDevices,
+            devicesWithSyncEvidence: hasDeviceEvidence ? knownSyncDevices : summary.devicesWithSyncEvidence ?? null,
+            unknownSyncDevices,
             compliantDevices,
             encryptedDevices,
             staleDevices,
             highRiskDevices: hasDeviceEvidence ? devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'high').length : summary.highRiskDevices ?? 0,
-            compliancePercentage: summary.compliancePercentage ?? (totalDevices ? Math.round((compliantDevices / totalDevices) * 100) : 0),
-            encryptionPercentage: summary.encryptionPercentage ?? (totalDevices ? Math.round((encryptedDevices / totalDevices) * 100) : 0),
-            deviceSecurityScore: summary.deviceSecurityScore ?? calculateSunbirdDeviceSecurityScore(totalDevices, compliantDevices, encryptedDevices, activityBreakdown.active24h)
+            compliancePercentage: hasDeviceEvidence ? compliancePercentage : summary.compliancePercentage ?? compliancePercentage,
+            encryptionPercentage: hasDeviceEvidence ? encryptionPercentage : summary.encryptionPercentage ?? encryptionPercentage,
+            deviceSecurityScore: hasDeviceEvidence ? deviceSecurityScore : summary.deviceSecurityScore ?? deviceSecurityScore
         }
     };
 }
@@ -3756,12 +3826,21 @@ function buildSunbirdDevicesModel(data = sunbirdDevicesDashboardData) {
     const normalized = normalizeSunbirdDevicesData(data || {});
     const devices = normalized.devices;
     const nonCompliantDevices = devices.filter(d => normalizeSunbirdDeviceCompliance(d) === 'noncompliant');
-    const notEncryptedDevices = devices.filter(d => !d.isEncrypted);
-    const staleDevices = devices.filter(d => getSunbirdDeviceDaysSinceSync(d) > 7 && getSunbirdDeviceDaysSinceSync(d) <= 30);
-    const deadDevices = devices.filter(d => getSunbirdDeviceDaysSinceSync(d) > 30);
+    const notEncryptedDevices = devices.filter(d => d.isEncrypted === false);
+    const unknownEncryptionDevices = devices.filter(d => d.isEncrypted !== true && d.isEncrypted !== false);
+    const unknownSyncDevices = devices.filter(d => getSunbirdDeviceDaysSinceSync(d) === null);
+    const staleDevices = devices.filter(d => {
+        const days = getSunbirdDeviceDaysSinceSync(d);
+        return days !== null && days > 7 && days <= 30;
+    });
+    const deadDevices = devices.filter(d => {
+        const days = getSunbirdDeviceDaysSinceSync(d);
+        return days !== null && days > 30;
+    });
     const highRiskDevices = devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'high');
     const mediumRiskDevices = devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'medium');
     const safeDevices = devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'safe');
+    const unknownRiskDevices = devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'unknown');
     const unmanagedDevices = devices.filter(d => !String(d.managementAgent || '').trim() || /unknown|none/i.test(String(d.managementAgent || '')));
     const aadRegisteredDevices = devices.filter(d => d.azureADRegistered);
 
@@ -3778,8 +3857,11 @@ function buildSunbirdDevicesModel(data = sunbirdDevicesDashboardData) {
             highRiskDevices,
             mediumRiskDevices,
             safeDevices,
-            active24hDevices: devices.filter(d => getSunbirdDeviceDaysSinceSync(d) <= 1),
+            unknownRiskDevices,
+            active24hDevices: devices.filter(d => getSunbirdDeviceDaysSinceSync(d) !== null && getSunbirdDeviceDaysSinceSync(d) <= 1),
             unmanagedDevices,
+            unknownEncryptionDevices,
+            unknownSyncDevices,
             aadRegisteredDevices,
             securityAlerts: normalized.alerts,
             policies: normalized.policies
@@ -3805,10 +3887,10 @@ function renderSunbirdDevicesMetrics(model) {
     if (!el) return;
     const summary = model.summary;
     const metrics = [
-        { key: 'total-devices', label: 'Total Devices', value: summary.totalDevices, tone: 'neutral', evidence: 'allDevices' },
-        { key: 'compliant-devices', label: 'Compliant', value: `${summary.compliancePercentage}%`, tone: summary.compliancePercentage >= 85 ? 'good' : summary.compliancePercentage >= 65 ? 'warn' : 'bad', evidence: 'nonCompliantDevices' },
-        { key: 'encrypted-devices', label: 'Encrypted', value: `${summary.encryptionPercentage}%`, tone: summary.encryptionPercentage >= 90 ? 'good' : summary.encryptionPercentage >= 70 ? 'warn' : 'bad', evidence: 'notEncryptedDevices' },
-        { key: 'active-devices', label: 'Active (24h)', value: model.activityBreakdown.active24h || 0, tone: 'neutral', evidence: 'active24hDevices' }
+        { key: 'total-devices', label: 'Total Devices', value: summary.totalDevices ?? 'Unavailable', tone: 'neutral', evidence: 'allDevices' },
+        { key: 'compliant-devices', label: 'Compliance', value: summary.compliancePercentage == null ? 'Unavailable' : `${summary.compliancePercentage}%`, tone: summary.compliancePercentage == null ? 'neutral' : summary.compliancePercentage >= 85 ? 'good' : summary.compliancePercentage >= 65 ? 'warn' : 'bad', evidence: 'nonCompliantDevices' },
+        { key: 'encrypted-devices', label: 'Encryption', value: summary.encryptionPercentage == null ? 'Unavailable' : `${summary.encryptionPercentage}%`, tone: summary.encryptionPercentage == null ? 'neutral' : summary.encryptionPercentage >= 90 ? 'good' : summary.encryptionPercentage >= 70 ? 'warn' : 'bad', evidence: 'notEncryptedDevices' },
+        { key: 'active-devices', label: 'Active (24h)', value: model.activityBreakdown.active24h ?? 'Unavailable', tone: 'neutral', evidence: 'active24hDevices' }
     ];
 
     el.innerHTML = metrics.map(metric => `
@@ -3824,11 +3906,13 @@ function renderSunbirdDevicesInsights(model) {
     const el = document.getElementById('sunbird-devices-insights');
     if (!el) return;
     const insights = [
-        { title: 'High risk devices', value: model.evidence.highRiskDevices.length || model.summary.highRiskDevices || 0, evidence: 'highRiskDevices', tone: 'bad', filter: { risk: 'high' } },
-        { title: 'Non-compliant', value: model.evidence.nonCompliantDevices.length || Math.max(0, model.summary.totalDevices - model.summary.compliantDevices), evidence: 'nonCompliantDevices', tone: 'bad', filter: { compliance: 'noncompliant' } },
-        { title: 'Not encrypted', value: model.evidence.notEncryptedDevices.length || Math.max(0, model.summary.totalDevices - model.summary.encryptedDevices), evidence: 'notEncryptedDevices', tone: 'warn', filter: { encryption: 'no' } },
-        { title: 'Stale devices', value: model.evidence.staleDevices.length || model.summary.staleDevices || 0, evidence: 'staleDevices', tone: 'warn', sort: 'lastSync' },
-        { title: 'Dead 30+ days', value: model.evidence.deadDevices.length || model.activityBreakdown.dead30days || 0, evidence: 'deadDevices', tone: 'bad', sort: 'lastSync' },
+        { title: 'High risk devices', value: model.summary.highRiskDevices ?? model.evidence.highRiskDevices.length, evidence: 'highRiskDevices', tone: 'bad', filter: { risk: 'high' } },
+        { title: 'Non-compliant', value: model.summary.nonCompliantDevices ?? model.evidence.nonCompliantDevices.length, evidence: 'nonCompliantDevices', tone: 'bad', filter: { compliance: 'noncompliant' } },
+        { title: 'Not encrypted', value: model.summary.notEncryptedDevices ?? model.evidence.notEncryptedDevices.length, evidence: 'notEncryptedDevices', tone: 'warn', filter: { encryption: 'no' } },
+        { title: 'Encryption unknown', value: model.summary.unknownEncryptionDevices ?? model.evidence.unknownEncryptionDevices.length, evidence: 'unknownEncryptionDevices', tone: 'neutral', filter: { encryption: 'unknown' } },
+        { title: 'Sync status unknown', value: model.summary.unknownSyncDevices ?? model.evidence.unknownSyncDevices.length, evidence: 'unknownSyncDevices', tone: 'neutral' },
+        { title: 'Stale devices', value: model.summary.staleDevices ?? model.evidence.staleDevices.length, evidence: 'staleDevices', tone: 'warn', sort: 'lastSync' },
+        { title: 'Dead 30+ days', value: model.activityBreakdown.dead30days ?? model.evidence.deadDevices.length, evidence: 'deadDevices', tone: 'bad', sort: 'lastSync' },
         { title: 'Unmanaged', value: model.evidence.unmanagedDevices.length, evidence: 'unmanagedDevices', tone: 'warn' },
         { title: 'Security alerts', value: model.deviceEvidenceAvailable?.alerts ? model.alerts.length : (model.alerts.length ? `${model.alerts.length} observed` : 'Unavailable'), evidence: 'securityAlerts', tone: model.alerts.length ? 'bad' : 'neutral' }
     ];
@@ -3964,11 +4048,12 @@ function renderSunbirdDeviceAlertPanel(title, alerts) {
 
 function renderSunbirdDeviceActivityPanel(model) {
     const activity = model.activityBreakdown || {};
+    const unavailable = model.deviceInventoryComplete ? 0 : 'Unavailable';
     const rows = [
-        { title: 'Active (24h)', value: model.evidence.active24hDevices.length || activity.active24h || 0, tone: 'good', evidence: 'active24hDevices' },
-        { title: 'Stale (7+ days)', value: model.evidence.stale7daysDevices.length || activity.stale7days || 0, tone: 'warn', evidence: 'stale7daysDevices' },
-        { title: 'Dead (30+ days)', value: model.evidence.deadDevices.length || activity.dead30days || 0, tone: 'bad', evidence: 'deadDevices' },
-        { title: 'Security score', value: `${model.summary.deviceSecurityScore || 0}%`, tone: model.summary.deviceSecurityScore >= 80 ? 'good' : model.summary.deviceSecurityScore >= 60 ? 'warn' : 'bad', evidence: 'allDevices' }
+        { title: 'Active (24h)', value: model.summary.activeDevices24h ?? activity.active24h ?? unavailable, tone: 'good', evidence: 'active24hDevices' },
+        { title: 'Stale (7+ days)', value: model.summary.staleDevices ?? activity.stale7days ?? unavailable, tone: 'warn', evidence: 'stale7daysDevices' },
+        { title: 'Dead (30+ days)', value: model.summary.dead30Days ?? activity.dead30days ?? unavailable, tone: 'bad', evidence: 'deadDevices' },
+        { title: 'Security score', value: model.summary.deviceSecurityScore == null ? 'Unavailable' : `${model.summary.deviceSecurityScore}%`, tone: model.summary.deviceSecurityScore >= 80 ? 'good' : model.summary.deviceSecurityScore >= 60 ? 'warn' : 'bad', evidence: 'allDevices' }
     ];
     return `
         <article class="sunbird-id-signin-card">
@@ -4009,14 +4094,14 @@ function renderSunbirdDeviceMiniStatEvidence(row, model) {
 
 function renderSunbirdDevicePolicyPanel(model) {
     const policies = model.policies || [];
-    const coverage = model.summary.totalDevices ? model.summary.compliancePercentage : 0;
+    const coverage = model.summary.compliancePercentage == null ? 'Unavailable' : `${model.summary.compliancePercentage}%`;
     return `
         <article class="sunbird-id-signin-card">
             <h3>Policy coverage</h3>
             <div class="sunbird-device-policy-summary">
                 <div>
                     <span>Coverage</span>
-                    <strong>${coverage}%</strong>
+                    <strong>${coverage}</strong>
                 </div>
                 <div>
                     <span>Policies</span>
@@ -4059,7 +4144,7 @@ function renderSunbirdDevicesTable(model = buildSunbirdDevicesModel()) {
                 <td data-label="OS">${escapeIdentityText(device.operatingSystem || 'Unknown')}</td>
                 <td data-label="Version">${escapeIdentityText(device.osVersion || 'N/A')}</td>
                 <td data-label="Compliance"><span class="sunbird-id-pill ${normalizeSunbirdDeviceCompliance(device) === 'compliant' ? 'ok' : 'bad'}">${escapeIdentityText(normalizeSunbirdDeviceCompliance(device))}</span></td>
-                <td data-label="Encryption"><span class="sunbird-id-pill ${device.isEncrypted ? 'ok' : 'bad'}">${device.isEncrypted ? 'Encrypted' : 'Not encrypted'}</span></td>
+                <td data-label="Encryption"><span class="sunbird-id-pill ${device.isEncrypted === true ? 'ok' : device.isEncrypted === false ? 'bad' : ''}">${device.isEncrypted === true ? 'Encrypted' : device.isEncrypted === false ? 'Not encrypted' : 'Unknown'}</span></td>
                 <td data-label="Management">${escapeIdentityText(device.managementAgent || 'Unknown')}</td>
                 <td data-label="Last Sync">${escapeIdentityText(formatSunbirdDeviceDate(device.lastSyncDateTime))}</td>
                 <td data-label="Registration"><span class="sunbird-id-pill ${device.azureADRegistered ? 'ok' : ''}">${device.azureADRegistered ? 'AAD registered' : 'Not registered'}</span></td>
@@ -4092,10 +4177,11 @@ function getFilteredSunbirdDevices(model = buildSunbirdDevicesModel()) {
         if (search && !haystack.includes(search)) return false;
         if (sunbirdDevicesTableState.risk !== 'all' && risk !== sunbirdDevicesTableState.risk) return false;
         if (sunbirdDevicesTableState.compliance !== 'all' && compliance !== sunbirdDevicesTableState.compliance) return false;
-        if (sunbirdDevicesTableState.encryption !== 'all' && (device.isEncrypted ? 'yes' : 'no') !== sunbirdDevicesTableState.encryption) return false;
+        const encryption = device.isEncrypted === true ? 'yes' : device.isEncrypted === false ? 'no' : 'unknown';
+        if (sunbirdDevicesTableState.encryption !== 'all' && encryption !== sunbirdDevicesTableState.encryption) return false;
         return true;
     }).sort((a, b) => {
-        if (sunbirdDevicesTableState.sort === 'lastSync') return getSunbirdDeviceLastSyncTime(b) - getSunbirdDeviceLastSyncTime(a);
+        if (sunbirdDevicesTableState.sort === 'lastSync') return (getSunbirdDeviceLastSyncTime(b) || 0) - (getSunbirdDeviceLastSyncTime(a) || 0);
         if (sunbirdDevicesTableState.sort === 'name') return String(a.deviceName || '').localeCompare(String(b.deviceName || ''));
         return getSunbirdDeviceRiskRank(b) - getSunbirdDeviceRiskRank(a);
     });
@@ -4127,6 +4213,9 @@ function openSunbirdDeviceEvidence(evidenceKey) {
         compliantDevices: 'Compliant Devices',
         nonCompliantDevices: 'Non-compliant Devices',
         notEncryptedDevices: 'Devices Without Encryption',
+        unknownEncryptionDevices: 'Devices With Unknown Encryption',
+        unknownSyncDevices: 'Devices With Unknown Sync Status',
+        unknownRiskDevices: 'Devices With Unknown Risk',
         staleDevices: 'Stale Devices',
         stale7daysDevices: 'Stale 7+ Day Devices',
         deadDevices: 'Dead 30+ Day Devices',
@@ -4140,6 +4229,8 @@ function openSunbirdDeviceEvidence(evidenceKey) {
     const filterMap = {
         nonCompliantDevices: { compliance: 'noncompliant' },
         notEncryptedDevices: { encryption: 'no' },
+        unknownEncryptionDevices: { encryption: 'unknown' },
+        unknownRiskDevices: { risk: 'unknown' },
         highRiskDevices: { risk: 'high' },
         staleDevices: { sort: 'lastSync' },
         stale7daysDevices: { sort: 'lastSync' },
@@ -4213,7 +4304,8 @@ function getSunbirdDeviceEvidenceRows(evidenceKey, model = buildSunbirdDevicesMo
     return (model.evidence?.[evidenceKey] || []).map(device => ({
         title: device.deviceName || 'Unknown device',
         subtitle: device.userPrincipalName || device.operatingSystem || 'N/A',
-        meta: getSunbirdDeviceIssueReasons(device).join(', ') || `${normalizeSunbirdDeviceCompliance(device)} | ${device.isEncrypted ? 'Encrypted' : 'Not encrypted'}`
+        meta: getSunbirdDeviceIssueReasons(device).join(', ') ||
+            `${normalizeSunbirdDeviceCompliance(device)} | ${device.isEncrypted === true ? 'Encrypted' : device.isEncrypted === false ? 'Not encrypted' : 'Encryption unknown'}`
     }));
 }
 
@@ -4249,11 +4341,12 @@ function buildSunbirdDeviceManagementStatus(devices) {
     };
 }
 
-function calculateSunbirdDeviceSecurityScore(total, compliant, encrypted, active24h) {
-    if (!total) return 0;
-    const compliance = compliant / total;
-    const encryption = encrypted / total;
-    const activity = active24h / total;
+function calculateSunbirdDeviceSecurityScore(compliant, assessedCompliance, encrypted, assessedEncryption, active24h, devicesWithSyncEvidence) {
+    if (![compliant, assessedCompliance, encrypted, assessedEncryption, active24h, devicesWithSyncEvidence].every(Number.isFinite) ||
+        assessedCompliance <= 0 || assessedEncryption <= 0 || devicesWithSyncEvidence <= 0) return null;
+    const compliance = compliant / assessedCompliance;
+    const encryption = encrypted / assessedEncryption;
+    const activity = active24h / devicesWithSyncEvidence;
     return Math.round(((compliance + encryption + activity) / 3) * 100);
 }
 
@@ -4264,22 +4357,31 @@ function normalizeSunbirdDeviceCompliance(device) {
     return 'unknown';
 }
 
+function normalizeSunbirdDeviceEncryption(device) {
+    const value = device?.isEncrypted ?? device?.is_encrypted ?? device?.encryptionStatus;
+    if (typeof value === 'boolean') return value;
+    if (value === 1 || value === '1' || /^(encrypted|true|yes|enabled)$/i.test(String(value ?? '').trim())) return true;
+    if (value === 0 || value === '0' || /^(not encrypted|unencrypted|false|no|disabled)$/i.test(String(value ?? '').trim())) return false;
+    return null;
+}
+
 function getSunbirdDeviceLastSyncTime(device) {
     const raw = device?.lastSyncDateTime;
-    const time = raw ? new Date(raw).getTime() : 0;
-    return Number.isFinite(time) ? time : 0;
+    if (!raw) return null;
+    const time = new Date(raw).getTime();
+    return Number.isFinite(time) && time <= Date.now() ? time : null;
 }
 
 function getSunbirdDeviceDaysSinceSync(device) {
     const time = getSunbirdDeviceLastSyncTime(device);
-    if (!time) return 999;
+    if (time === null) return null;
     return Math.floor((Date.now() - time) / (24 * 60 * 60 * 1000));
 }
 
 function formatSunbirdDeviceDate(value) {
-    if (!value) return 'Never';
+    if (!value) return 'Unknown';
     const date = new Date(value);
-    if (!Number.isFinite(date.getTime())) return 'Never';
+    if (!Number.isFinite(date.getTime()) || date.getTime() > Date.now()) return 'Unknown';
     return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
@@ -4288,9 +4390,11 @@ function getSunbirdDeviceIssueReasons(device) {
     const compliance = normalizeSunbirdDeviceCompliance(device);
     const days = getSunbirdDeviceDaysSinceSync(device);
     if (compliance !== 'compliant') reasons.push(compliance === 'unknown' ? 'Unknown compliance' : 'Non-compliant');
-    if (!device.isEncrypted) reasons.push('Not encrypted');
-    if (days > 30) reasons.push('Dead 30+ days');
-    else if (days > 7) reasons.push('Stale 7+ days');
+    if (device.isEncrypted === false) reasons.push('Not encrypted');
+    else if (device.isEncrypted !== true) reasons.push('Encryption status unknown');
+    if (days !== null && days > 30) reasons.push('Dead 30+ days');
+    else if (days !== null && days > 7) reasons.push('Stale 7+ days');
+    if (days === null) reasons.push('Sync status unknown');
     if (!String(device.managementAgent || '').trim() || /unknown|none/i.test(String(device.managementAgent || ''))) reasons.push('Unmanaged');
     if (device.hasPendingActions) reasons.push('Pending actions');
     return reasons;
@@ -4298,8 +4402,9 @@ function getSunbirdDeviceIssueReasons(device) {
 
 function getSunbirdDeviceRiskLevel(device) {
     const reasons = getSunbirdDeviceIssueReasons(device);
-    if ((!device.isEncrypted && normalizeSunbirdDeviceCompliance(device) !== 'compliant') || reasons.includes('Dead 30+ days')) return 'high';
-    if (reasons.length > 0) return 'medium';
+    if ((device.isEncrypted === false && normalizeSunbirdDeviceCompliance(device) === 'noncompliant') || reasons.includes('Dead 30+ days')) return 'high';
+    if (reasons.some(reason => !/unknown/i.test(reason))) return 'medium';
+    if (reasons.some(reason => /unknown/i.test(reason))) return 'unknown';
     return 'safe';
 }
 
@@ -4307,7 +4412,8 @@ function getSunbirdDeviceRiskRank(device) {
     const risk = getSunbirdDeviceRiskLevel(device);
     if (risk === 'high') return 3;
     if (risk === 'medium') return 2;
-    return 1;
+    if (risk === 'safe') return 1;
+    return 0;
 }
 
 window.openSunbirdDeviceEvidence = openSunbirdDeviceEvidence;
@@ -5896,7 +6002,9 @@ function normalizeSunbirdSecurityData(data = {}) {
     const highSeverityAlerts = summary.highSeverityAlerts ?? alerts.filter(a => ['critical', 'high'].includes(String(a.severity || '').toLowerCase())).length;
     const activeIncidents = summary.activeIncidents ?? incidents.filter(i => ['active', 'inprogress', 'newalert'].includes(String(i.status || '').toLowerCase())).length;
     const totalAlerts = summary.totalAlerts ?? alerts.length;
-    const securityScore = summary.securityScore ?? calculateSunbirdSecurityScore({ alerts, incidents, threats, suspiciousSignIns });
+    const rawSecurityScore = summary.securityScore;
+    const securityScore = rawSecurityScore !== null && rawSecurityScore !== undefined &&
+        Number.isFinite(Number(rawSecurityScore)) ? Number(rawSecurityScore) : null;
     const cloudflareCollection = payload.rawEvidence?.cloudflare || payload.collection?.sources?.cloudflare || {};
     const rawEvidence = {
         ...(payload.rawEvidence && typeof payload.rawEvidence === 'object' ? payload.rawEvidence : {}),
@@ -6038,7 +6146,7 @@ function buildSunbirdSecurityModel(data = sunbirdSecurityDashboardData) {
 }
 
 function renderSunbirdSecurityDashboard() {
-    setMicrosoftDashboardUpdate('sunbird-security-dashboard', sunbirdSecurityDashboardData, sunbirdSecurityDashboardData?.findingLoadState === 'loading', 30000);
+    setMicrosoftDashboardUpdate('sunbird-security-dashboard', sunbirdSecurityDashboardData, sunbirdSecurityDashboardData?.findingLoadState === 'loading');
     const model = buildSunbirdSecurityModel();
     renderSunbirdSecurityMetrics(model);
     renderSunbirdSecurityInvestigation(model);
@@ -9415,8 +9523,14 @@ function renderSunbirdSummaryCards() {
     const summaryCardsDiv = document.getElementById('sunbird-summary-cards');
     if (!summaryCardsDiv || !sunbirdDashboardData || !sunbirdDashboardData.summary) return;
 
-    const securityScore = Math.round(sunbirdDashboardData.summary.securityScore || 0);
-    const identityRiskScore = Math.round(sunbirdDashboardData.summary.identityRiskScore || 0);
+    const securityScore = sunbirdDashboardData.summary.securityScore !== null &&
+        sunbirdDashboardData.summary.securityScore !== undefined &&
+        Number.isFinite(Number(sunbirdDashboardData.summary.securityScore))
+        ? Math.round(Number(sunbirdDashboardData.summary.securityScore)) : 'Unavailable';
+    const identityRiskScore = sunbirdDashboardData.summary.identityRiskScore !== null &&
+        sunbirdDashboardData.summary.identityRiskScore !== undefined &&
+        Number.isFinite(Number(sunbirdDashboardData.summary.identityRiskScore))
+        ? Math.round(Number(sunbirdDashboardData.summary.identityRiskScore)) : 'Unavailable';
     const activeUsers = sunbirdDashboardData.summary.activeUsers24h || 0;
     const activeUsersPercentage = sunbirdDashboardData.summary.activeUsersPercentage || 0;
     const highRiskUsers = sunbirdDashboardData.summary.highRiskUsers || 0;
@@ -9736,9 +9850,10 @@ function renderRiskDistributionPie() {
     if (!canvasElement || !sunbirdDashboardData) return;
 
     const riskDist = sunbirdDashboardData.riskDistribution || {};
-    const highRisk = riskDist.HIGH || 0;
-    const mediumRisk = riskDist.MEDIUM || 0;
-    const safeRisk = riskDist.SAFE || 0;
+    const highRisk = riskDist.HIGH ?? null;
+    const mediumRisk = riskDist.MEDIUM ?? null;
+    const safeRisk = riskDist.SAFE ?? null;
+    const unknownRisk = riskDist.UNKNOWN ?? null;
 
     // Set canvas dimensions
     canvasElement.width = 300;
@@ -9754,19 +9869,16 @@ function renderRiskDistributionPie() {
     window.riskDistributionPieInstance = new Chart(ctx, {
         type: 'doughnut',
         data: {
-            labels: ['🔴 High Risk', '🟡 Medium Risk', '🟢 Safe'],
+            labels: ['🔴 High Risk', '🟡 Medium Risk', '🟢 Safe', '⚪ Unknown'],
             datasets: [{
-                data: [highRisk, mediumRisk, safeRisk],
+                data: [highRisk, mediumRisk, safeRisk, unknownRisk],
                 backgroundColor: [
                     'rgba(220, 53, 69, 0.7)',
                     'rgba(249, 115, 22, 0.7)',
-                    'rgba(34, 197, 94, 0.7)'
+                    'rgba(34, 197, 94, 0.7)',
+                    'rgba(148, 163, 184, 0.7)'
                 ],
-                borderColor: [
-                    'rgba(220, 53, 69, 1)',
-                    'rgba(249, 115, 22, 1)',
-                    'rgba(34, 197, 94, 1)'
-                ],
+                borderColor: ['rgba(220, 53, 69, 1)', 'rgba(249, 115, 22, 1)', 'rgba(34, 197, 94, 1)', 'rgba(148, 163, 184, 1)'],
                 borderWidth: 2
             }]
         },
@@ -11124,7 +11236,7 @@ function setMicrosoftDashboardUpdate(id, data, refreshing = false, maxAgeMs) {
 }
 
 function microsoftDashboardFreshnessLimit(domain) {
-    const defaultMinutes = { identity: 30, devices: 30, security: 0.5, email: 60, applications: 60, backup: 360 };
+    const defaultMinutes = { identity: 30, devices: 30, security: 60, email: 60, applications: 60, backup: 360 };
     return microsoftDashboardCollectionIntervals[domain] || (defaultMinutes[domain] || 5) * 60000;
 }
 
@@ -11433,17 +11545,21 @@ function normalizeSunbirdDashboardData(data) {
     
     // Calculate analytics from users array if not provided by API
     const calculateRiskDistribution = () => {
-        if (data.riskDistribution && (data.riskDistribution.HIGH || data.riskDistribution.MEDIUM || data.riskDistribution.SAFE)) {
-            return data.riskDistribution;
-        }
-        const distribution = { HIGH: 0, MEDIUM: 0, SAFE: 0 };
+        const distribution = { HIGH: 0, MEDIUM: 0, SAFE: 0, UNKNOWN: 0 };
         users.forEach(user => {
-            const risk = user.riskLevel || 'SAFE';
+            const risk = user.riskLevel || 'UNKNOWN';
             if (distribution.hasOwnProperty(risk)) {
                 distribution[risk]++;
             }
         });
-        return distribution;
+        if (users.length || !data.riskDistribution) return distribution;
+        if (Object.hasOwn(data.riskDistribution, 'UNKNOWN')) return data.riskDistribution;
+        return {
+            HIGH: data.riskDistribution.HIGH ?? null,
+            MEDIUM: data.riskDistribution.MEDIUM ?? null,
+            SAFE: null,
+            UNKNOWN: null
+        };
     };
     
     const calculateAuthenticationStrength = () => {
@@ -11640,7 +11756,7 @@ async function fetchIdentityAccessData() {
                 roles: user.roles || [],
                 mfaEnabled: toBooleanMfa(user.mfaEnabled),
                 authMethodCount: user.authMethodCount || 0,
-                riskLevel: user.riskLevel || 'SAFE',
+                riskLevel: user.riskLevel || 'UNKNOWN',
                 isExternal: user.isExternal,
                 accountEnabled: user.accountEnabled !== false,
                 ...normalizeSunbirdIdentityUser(user)
@@ -11743,7 +11859,7 @@ function updateIdentityDashboardValuesSmootly() {
             { selector: '[data-stat="mediumRiskUsers"]', value: metrics.mediumRiskUsers || 0 },
             { selector: '[data-stat="activeUsers24h"]', value: metrics.activeUsers24h || 0 },
             { selector: '[data-stat="completeProfiles"]', value: metrics.usersWithCompleteProfile || 0 },
-            { selector: '[data-stat="identityRiskScore"]', value: metrics.identityRiskScore || 0 },
+            { selector: '[data-stat="identityRiskScore"]', value: metrics.identityRiskScore ?? 'Unavailable' },
             { selector: '[data-stat="privilegedWithoutMFA"]', value: metrics.privilegedUsersWithoutMFA || 0 },
             
             // Inactivity breakdown
@@ -12431,7 +12547,7 @@ function populateIdentityTable() {
                     ? `❌ No (${authMethodCount})`
                     : 'Unknown';
             
-            const riskLevel = user.riskLevel || 'SAFE';
+            const riskLevel = user.riskLevel || 'UNKNOWN';
             const riskBadgeClass = riskLevel === 'HIGH' ? 'risk-badge-high' : 
                                   riskLevel === 'MEDIUM' ? 'risk-badge-medium' : 
                                   'risk-badge-safe';
@@ -13343,13 +13459,12 @@ function augmentSunbirdSecurityDataWithCloudflare(data = {}) {
     const baseHigh = baseAlerts.filter(alert => ['critical', 'high'].includes(String(alert.severity || '').toLowerCase())).length;
     const baseActive = baseIncidents.filter(incident => ['active', 'inprogress', 'newalert'].includes(String(incident.status || '').toLowerCase())).length;
     const baseTotal = baseAlerts.length;
-    const calculatedBaseScore = calculateSunbirdSecurityScore({
-        alerts: baseAlerts,
-        incidents: baseIncidents,
-        threats: payload.threats || [],
-        suspiciousSignIns: payload.signIns?.suspicious || []
-    });
-    const securityScore = Number(baseSummary.cloudflareIntegrated ? calculatedBaseScore : baseSummary.securityScore ?? calculatedBaseScore);
+    const rawSecurityScore = baseSummary.securityScore;
+    const securityScore = rawSecurityScore !== null && rawSecurityScore !== undefined &&
+        Number.isFinite(Number(rawSecurityScore)) ? Number(rawSecurityScore) : null;
+    const adjustedSecurityScore = securityScore === null
+        ? null
+        : Math.max(0, Math.min(100, securityScore - (polledCloudflareCategories.size ? 0 : signals.scorePenalty)));
     const mergedPayload = {
         ...payload,
         alerts,
@@ -13369,7 +13484,7 @@ function augmentSunbirdSecurityDataWithCloudflare(data = {}) {
                 highSeverityAlerts: baseHigh + generatedCloudflareAlerts.filter(alert => ['critical', 'high'].includes(String(alert.severity || '').toLowerCase())).length,
                 activeIncidents: baseActive + generatedCloudflareIncidents.filter(incident => ['active', 'inprogress', 'newalert'].includes(String(incident.status || '').toLowerCase())).length,
                 totalAlerts: baseTotal + generatedCloudflareAlerts.length,
-                securityScore: Math.max(0, Math.min(100, securityScore - (polledCloudflareCategories.size ? 0 : signals.scorePenalty)))
+                securityScore: adjustedSecurityScore
             }),
             cloudflareAlerts: alerts.filter(alert => /cloudflare/i.test(String(alert.source || alert.vendor || ''))).length,
             cloudflareIncidents: incidents.filter(incident => /cloudflare/i.test(String(incident.source || incident.vendor || ''))).length,
@@ -15636,8 +15751,9 @@ function buildIdentityPreviewModel() {
     }).length;
     const highRiskUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'HIGH').length;
     const adminWithoutMfa = users.filter(user => adminSet.has(user.id) && user.mfaEnabled === false).length;
-    const mediumRiskUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'MEDIUM').length + Math.max(0, inactiveUsers - highRiskUsers);
-    const safeUsers = Math.max(0, users.length - highRiskUsers - mediumRiskUsers);
+    const mediumRiskUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'MEDIUM').length;
+    const safeUsers = users.filter(user => String(user.riskLevel || '').toUpperCase() === 'SAFE').length;
+    const unknownRiskUsers = users.filter(user => String(user.riskLevel || 'UNKNOWN').toUpperCase() === 'UNKNOWN').length;
 
     const recentSignIns = users
         .filter(user => getIdentityLastSignInTime(user) > 0)
@@ -15654,6 +15770,8 @@ function buildIdentityPreviewModel() {
         ? `${adminWithoutMfa} admins do not have MFA enabled`
         : inactiveUsers > 0
             ? `${inactiveUsers} users have not signed in within 30 days`
+            : unknownRiskUsers > 0
+                ? `${unknownRiskUsers} users have insufficient evidence for risk classification`
             : 'Identity posture is stable across active users';
 
     return {
@@ -15666,7 +15784,8 @@ function buildIdentityPreviewModel() {
         riskBreakdown: [
             { label: 'High', value: highRiskUsers + adminWithoutMfa, tone: 'critical' },
             { label: 'Medium', value: mediumRiskUsers, tone: 'high' },
-            { label: 'Safe', value: safeUsers, tone: 'medium' }
+            { label: 'Safe', value: safeUsers, tone: 'medium' },
+            { label: 'Unknown', value: unknownRiskUsers, tone: 'info' }
         ],
         keyInsight,
         miniFeed: recentSignIns
@@ -15681,10 +15800,11 @@ function buildDevicesPreviewModel() {
     const totalDevices = summary.totalDevices ?? getSunbirdMetricNumber(metrics, ['TotalDevices', 'totalDevices'], devices.length);
     const compliantDevices = summary.compliantDevices ?? devices.filter(d => normalizeSunbirdDeviceCompliance(d) === 'compliant').length;
     const graceDevices = devices.filter(d => String(d.complianceState || '').toLowerCase() === 'ingraceperiod').length;
-    const encryptedDevices = summary.encryptedDevices ?? devices.filter(d => d.isEncrypted).length;
+    const encryptedDevices = summary.encryptedDevices ?? devices.filter(d => d.isEncrypted === true).length;
     const nonCompliant = summary.nonCompliantDevices ?? getSunbirdMetricNumber(metrics, ['NonCompliant', 'nonCompliant'], devices.filter(d => normalizeSunbirdDeviceCompliance(d) === 'noncompliant').length);
-    const notEncrypted = Math.max(0, totalDevices - encryptedDevices);
-    const staleDevices = data.activityBreakdown?.stale7days ?? summary.staleDevices ?? 0;
+    const notEncrypted = summary.notEncryptedDevices ?? devices.filter(d => d.isEncrypted === false).length;
+    const unknownEncryption = summary.unknownEncryptionDevices ?? devices.filter(d => d.isEncrypted !== true && d.isEncrypted !== false).length;
+    const staleDevices = data.activityBreakdown?.stale7days ?? summary.staleDevices ?? null;
     const highRisk = summary.highRiskDevices ?? devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'high').length;
     const mediumRisk = devices.length ? devices.filter(d => getSunbirdDeviceRiskLevel(d) === 'medium').length : graceDevices + staleDevices;
     const healthy = compliantDevices;
@@ -15696,7 +15816,9 @@ function buildDevicesPreviewModel() {
             ? `${graceDevices} devices are in grace period`
             : staleDevices > 0
             ? `${staleDevices} devices have stale sync status`
-            : 'Device security posture is healthy';
+            : unknownEncryption > 0
+                ? `${unknownEncryption} devices have unknown encryption status`
+                : 'Device security posture is healthy';
     const feed = (data.alerts || []).slice(0, 3).map(alert => ({
         icon: 'fas fa-laptop-medical',
         text: alert.title || alert.message || 'Device compliance updated'
@@ -15871,17 +15993,19 @@ async function fetchIdentityData(project) {
         }
         
         const metrics = data.metrics || {};
-        const totalUsers = metrics.TotalUsers || metrics.totalUsers || 0;
-        const activeUsers = metrics.ActiveUsers || metrics.activeUsers || 0;
-        const adminRoles = metrics.AdminRoles || metrics.adminRoles || 0;
-        const securityScore = metrics.SecurityScore || metrics.securityScore || 0;
+        const totalUsers = metrics.TotalUsers ?? metrics.totalUsers ?? 'Unavailable';
+        const activeUsers = metrics.ActiveUsers ?? metrics.activeUsers ?? 'Unavailable';
+        const adminRoles = metrics.AdminRoles ?? metrics.adminRoles ?? 'Unavailable';
+        const rawSecurityScore = metrics.SecurityScore ?? metrics.securityScore;
+        const securityScore = rawSecurityScore !== null && rawSecurityScore !== undefined &&
+            Number.isFinite(Number(rawSecurityScore)) ? Number(rawSecurityScore) : null;
 
         microsoftUsersData = microsoftUsersData || [];
         project.cardMetrics = [
             { label: "Total Users", value: `: ${totalUsers}`, icon: "fas fa-users" },
             { label: "Active (24h)", value: `: ${activeUsers}`, icon: "fas fa-user-check" },
             { label: "Admin Roles", value: `: ${adminRoles}`, icon: "fas fa-crown" },
-            { label: "Security Score", value: `: ${securityScore}`, icon: "fas fa-shield-alt" }
+            { label: "Security Score", value: securityScore === null ? ': Unavailable' : `: ${securityScore}`, icon: "fas fa-shield-alt" }
         ];
         project.status = 'active';
         project.securityScore = securityScore;

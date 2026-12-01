@@ -162,9 +162,11 @@ async function buildIdentityDashboardPayload({
                 : signInCollectionStatus === 'complete'
                     ? 'no_recorded_sign_in'
                     : signInCollectionStatus;
-        let riskLevel = 'SAFE';
+        let riskLevel = 'UNKNOWN';
         if (rolesStatus === 'complete' && hasAdminRole === true && mfaStatus === 'complete' && hasMFA === false) riskLevel = 'HIGH';
         else if (daysSinceSignIn !== null && daysSinceSignIn > 30) riskLevel = 'MEDIUM';
+        else if (rolesStatus === 'complete' && mfaStatus === 'complete' &&
+            signInStatus === 'observed' && lastSignIn?.dateTime) riskLevel = 'SAFE';
         const rawUserType = String(user.userType || user.UserType || '').trim().toLowerCase();
         const isGuest = rawUserType === 'guest' || (user.userPrincipalName && user.userPrincipalName.includes('#EXT#'));
         const isWorkforce = rawUserType === 'member' || (!rawUserType && user.userPrincipalName && !user.userPrincipalName.includes('#EXT#'));
@@ -226,6 +228,8 @@ async function buildIdentityDashboardPayload({
         : null;
     const highRiskUsers = enrichedUsers.filter(user => user.riskLevel === 'HIGH').length;
     const mediumRiskUsers = enrichedUsers.filter(user => user.riskLevel === 'MEDIUM').length;
+    const unknownRiskUsers = enrichedUsers.filter(user => user.riskLevel === 'UNKNOWN').length;
+    const riskAssessmentComplete = enrichedUsers.length > 0 && unknownRiskUsers === 0;
     const activityCutoff = collectedAt.getTime() - 86400000;
     const activeUsers24h = signInCollectionStatus === 'complete'
         ? enrichedUsers.filter(user => {
@@ -238,17 +242,18 @@ async function buildIdentityDashboardPayload({
     ).length;
     const privilegedUsersWithoutMFA = workforceUsers.filter(user => user.flags.adminWithoutMFA).length;
 
-    let identityRiskScore = 0;
-    enrichedUsers.forEach(user => {
-        if (user.flags.adminWithoutMFA) identityRiskScore += 40;
-        if (user.authMethodCount === 0) identityRiskScore += 20;
-        if (user.isExternal) identityRiskScore += 15;
-        if (user.riskLevel === 'MEDIUM') identityRiskScore += 10;
-        if (user.riskLevel === 'HIGH') identityRiskScore += 30;
-    });
-    identityRiskScore = totalUsers
-        ? Math.min(100, Math.round((identityRiskScore / (totalUsers * 40)) * 100))
-        : 0;
+    let identityRiskScore = null;
+    if (riskAssessmentComplete) {
+        let riskPoints = 0;
+        enrichedUsers.forEach(user => {
+            if (user.flags.adminWithoutMFA) riskPoints += 40;
+            if (user.authMethodCount === 0) riskPoints += 20;
+            if (user.isExternal) riskPoints += 15;
+            if (user.riskLevel === 'MEDIUM') riskPoints += 10;
+            if (user.riskLevel === 'HIGH') riskPoints += 30;
+        });
+        identityRiskScore = Math.min(100, Math.round((riskPoints / (totalUsers * 40)) * 100));
+    }
 
     const inactiveBreakdown = {
         '0-7days': enrichedUsers.filter(user => user.lastSignIn.daysSince !== null && user.lastSignIn.daysSince <= 7).length,
@@ -318,7 +323,8 @@ async function buildIdentityDashboardPayload({
         .sort((a, b) => b[1] - a[1])
         .slice(0, 5)
         .map(([location, count]) => ({ location, count }));
-    const securityScore = mfaPercentage === null ? null : Math.round(
+    const securityScore = mfaPercentage === null || !riskAssessmentComplete ||
+        enrichedUsers.some(user => user.rolesStatus !== 'complete') ? null : Math.round(
         (Number(mfaPercentage) * 0.4) +
         ((100 - (totalUsers ? (highRiskUsers / totalUsers * 100) : 0)) * 0.3) +
         ((adminUsers <= 5 ? 100 : 50) * 0.3)
@@ -345,6 +351,9 @@ async function buildIdentityDashboardPayload({
         summary: {
             totalUsers,
             workforceUsers: workforceUsers.length,
+            totalUserDenominator: totalUsers,
+            workforceUserDenominator: workforceUsers.length,
+            mfaDenominator: workforceUsers.length,
             externalUsers: externalUsers.length,
             unknownUserTypes,
             activeUsers24h,
@@ -357,6 +366,9 @@ async function buildIdentityDashboardPayload({
             mfaMissingUsers,
             mfaUnknownUsers,
             highRiskUsers,
+            safeRiskUsers: enrichedUsers.filter(user => user.riskLevel === 'SAFE').length,
+            unknownRiskUsers,
+            unknownRiskUsers,
             highRiskBreakdown: {
                 adminWithoutMFA: privilegedUsersWithoutMFA,
                 noRecordedSignIn: enrichedUsers.filter(user => user.lastSignIn.observationStatus === 'no_recorded_sign_in').length,
@@ -370,7 +382,12 @@ async function buildIdentityDashboardPayload({
         },
         systemHealth,
         users: enrichedUsers,
-        riskDistribution: { HIGH: highRiskUsers, MEDIUM: mediumRiskUsers, SAFE: totalUsers - highRiskUsers - mediumRiskUsers },
+        riskDistribution: {
+            HIGH: highRiskUsers,
+            MEDIUM: mediumRiskUsers,
+            SAFE: enrichedUsers.filter(user => user.riskLevel === 'SAFE').length,
+            UNKNOWN: unknownRiskUsers
+        },
         insights,
         inactiveBreakdown,
         deviceTrustAnalysis,

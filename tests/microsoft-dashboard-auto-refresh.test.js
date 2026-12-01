@@ -218,6 +218,7 @@ test('saved snapshot route is authenticated, company-scoped, and never invokes G
         parseReportJson: (value, fallback) => value == null ? fallback : JSON.parse(value),
         sameMicrosoftTenant: require('../services/intelligence/microsoft-source-availability').sameMicrosoftTenant,
         process: { env: { IDENTITY_EVIDENCE_COLLECTION_INTERVAL_MS: '2700000' } },
+        securityEvidenceAutomation: { getStatus: () => ({ intervalMs: 1800000 }) },
         selectScopedEmailDashboard,
         logEmailDashboardCache() {},
         console: { warn() {} }

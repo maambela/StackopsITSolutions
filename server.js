@@ -12913,7 +12913,8 @@ app.get('/api/db/microsoft-dashboard-snapshots', authenticateToken, async (req, 
                 identity: ['IDENTITY_EVIDENCE_COLLECTION_INTERVAL_MS', 30], devices: ['DEVICE_EVIDENCE_COLLECTION_INTERVAL_MS', 30],
                 email: ['EMAIL_EVIDENCE_COLLECTION_INTERVAL_MS', 60], applications: ['APPLICATIONS_EVIDENCE_COLLECTION_INTERVAL_MS', 60],
                 backup: ['BACKUP_EVIDENCE_COLLECTION_INTERVAL_MS', 360]
-            }).map(([key, [setting, minutes]]) => [key, Math.max(60000, Number(process.env[setting]) || minutes * 60000)]))
+            }).map(([key, [setting, minutes]]) => [key, Math.max(60000, Number(process.env[setting]) || minutes * 60000)])
+                .concat([['security', securityEvidenceAutomation.getStatus().intervalMs]]))
         });
     } catch (error) {
         console.warn('[Dashboard Snapshots] Read-only refresh failed:', error.message);
