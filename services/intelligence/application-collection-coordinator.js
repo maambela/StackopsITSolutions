@@ -14,7 +14,15 @@ function createApplicationCollectionCoordinator({
     const assignmentPromises = new Map();
 
     function isCompleteApplicationsPayload(payload) {
-        return Boolean(payload && payload.success === true && Array.isArray(payload.applications));
+        if (!payload || payload.success !== true || !Array.isArray(payload.applications)) return false;
+        const completeness = payload.evidenceCompleteness || payload.sourceAudit?.evidenceCompleteness || {};
+        const inventory = completeness.applicationInventory;
+        const assignments = completeness.assignments;
+        return inventory?.status === 'complete'
+            && Number(inventory.expectedCount) === payload.applications.length
+            && assignments?.status === 'complete'
+            && Number(assignments.expectedApplications) === payload.applications.length
+            && Number(assignments.completedApplications) === payload.applications.length;
     }
 
     async function runPayload(key, operation, { forceRefresh = false } = {}) {

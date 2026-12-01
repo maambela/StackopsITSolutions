@@ -5,6 +5,12 @@ function isApiConnectedGovernanceRow(row) {
     return dataSource !== 'manual attestation';
 }
 
+function isApiSourcedGovernanceRow(row) {
+    if (!row || typeof row !== 'object') return false;
+    const dataSource = String(row.dataSource || row.source || row.sourceSystem || '').trim().toLowerCase();
+    return !/^manual attestation|^manual governance/.test(dataSource);
+}
+
 function isApiSourcedComplianceControl(control) {
     if (!control || typeof control !== 'object') return false;
     const dataSource = String(control.evidenceData?.data_source || '').trim();
@@ -18,6 +24,7 @@ function isApiSourcedOperationsTask(task) {
 
 module.exports = {
     isApiConnectedGovernanceRow,
+    isApiSourcedGovernanceRow,
     isApiSourcedComplianceControl,
     isApiSourcedOperationsTask
 };

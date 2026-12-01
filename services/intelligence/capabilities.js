@@ -1,3 +1,5 @@
+const { TENANT_SCOPED_SOURCE_KEYS } = require('./microsoft-source-availability');
+
 const SOURCE_CATALOG = [
     { sourceKey: 'identity', displayName: 'Identity Protection', refreshMode: 'refresh_if_stale', freshnessMinutes: 60 },
     { sourceKey: 'devices', displayName: 'Device Security', refreshMode: 'refresh_if_stale', freshnessMinutes: 60 },
@@ -89,7 +91,7 @@ async function persistCapabilityDefaults(pool, companyId, defaults) {
     }
 }
 
-async function loadClientCapabilities({ pool, companyId, company, accessType = null, persistDefaults = true }) {
+async function loadClientCapabilities({ pool, companyId, company, accessType = null, sourceTenantId = null, persistDefaults = true }) {
     const profileKey = inferCapabilityProfile({ company, accessType });
     const defaults = getDefaultCapabilities(profileKey);
 
@@ -106,7 +108,13 @@ async function loadClientCapabilities({ pool, companyId, company, accessType = n
 
     return defaults.map(defaultCapability => {
         const row = stored.get(defaultCapability.sourceKey);
-        if (!row) return { ...defaultCapability, companyId };
+        if (!row) return {
+            ...defaultCapability,
+            companyId,
+            ...(TENANT_SCOPED_SOURCE_KEYS.has(defaultCapability.sourceKey) && sourceTenantId
+                ? { sourceTenantId }
+                : {})
+        };
         return {
             companyId,
             profileKey: row.ProfileKey || profileKey,
@@ -119,7 +127,10 @@ async function loadClientCapabilities({ pool, companyId, company, accessType = n
                 ? defaultCapability.freshnessThresholdMinutes
                 : Number(row.FreshnessThresholdMinutes),
             configuration: parseJson(row.ConfigurationJson, {}),
-            notes: row.Notes || null
+            notes: row.Notes || null,
+            ...(TENANT_SCOPED_SOURCE_KEYS.has(row.SourceKey) && sourceTenantId
+                ? { sourceTenantId }
+                : {})
         };
     });
 }

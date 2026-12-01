@@ -1,7 +1,12 @@
 const { normalizeTypedSecurityIoc } = require('./security-ioc');
 const { resolveNetworkEvidenceSource } = require('./network-evidence-reference');
-const { MICROSOFT_SOURCE_KEYS, microsoftSourceReason, sameMicrosoftTenant } = require('./microsoft-source-availability');
+const {
+    MICROSOFT_SOURCE_KEYS,
+    TENANT_SCOPED_SOURCE_KEYS,
+    microsoftSourceReason
+} = require('./microsoft-source-availability');
 const { normalizeDeviceRow } = require('./device-dashboard-source');
+const { recordMatchesTenant } = require('./tenant-scope');
 
 function parseJsonValue(value) {
     if (value == null || typeof value !== 'string') return value;
@@ -161,6 +166,11 @@ function notApplicableResult(capability) {
             warnings: [`${capability.displayName} is disabled or not configured for this tenant.`]
         });
     }
+    if (TENANT_SCOPED_SOURCE_KEYS.has(capability.sourceKey) && !capability.sourceTenantId) {
+        return statusResult(capability, 'not_configured', {
+            warnings: [`${capability.displayName} has no authorized Microsoft tenant mapping for this company.`]
+        });
+    }
     return null;
 }
 
@@ -169,13 +179,46 @@ async function queryRows(pool, sql, params) {
     return rows.map(normalizeRow);
 }
 
-async function hasActiveMicrosoftTenant(pool, companyId) {
-    const rows = await queryRows(
+async function loadTenantSnapshots(pool, table, companyId, sourceTenantId, tenantKey = null) {
+    if (!sourceTenantId) return [];
+    const tenantKeyFilter = tenantKey ? ' AND TenantKey = ?' : '';
+    const auditPaths = [
+        '$.tenantId',
+        '$.sourceTenantId',
+        '$.sourceAudit.tenantId',
+        '$.sourceAudit.sourceTenantId',
+        '$.sourceAudit.sourceAudit.sourceTenantId'
+    ];
+    const tenantAuditFilter = auditPaths.map(() =>
+        `LOWER(TRIM(CASE WHEN JSON_VALID(SourceAuditJson) THEN JSON_UNQUOTE(JSON_EXTRACT(SourceAuditJson, ?)) ELSE '' END)) = LOWER(TRIM(?))`
+    ).join(' OR ');
+    const candidates = await queryRows(
         pool,
-        'SELECT ID FROM CompanyMicrosoftMapping WHERE CompanyID = ? AND IsActive = 1 LIMIT 1',
-        [companyId]
+        `SELECT * FROM ${table}
+         WHERE CompanyID = ?${tenantKeyFilter}
+           AND (${tenantAuditFilter})
+         ORDER BY CollectedAt DESC, ID DESC LIMIT 100`,
+        [
+            companyId,
+            ...(tenantKey ? [tenantKey] : []),
+            ...auditPaths.flatMap(path => [path, sourceTenantId])
+        ]
     );
-    return rows.length > 0;
+    return candidates.filter(snapshot => recordMatchesTenant(snapshot, sourceTenantId));
+}
+
+function restrictLoadedEvidenceToTenant(loaded, capability) {
+    if (!TENANT_SCOPED_SOURCE_KEYS.has(capability.sourceKey) || !loaded.records?.length) return loaded;
+    if (loaded.records.every(record => recordMatchesTenant(record, capability.sourceTenantId))) return loaded;
+    return {
+        ...loaded,
+        records: [],
+        metrics: {},
+        dashboardSourceMetrics: null,
+        evidence: [],
+        notConfigured: true,
+        warnings: [...(loaded.warnings || []), 'Stored Microsoft evidence has no matching authorized tenant provenance and was not used.']
+    };
 }
 
 function extractPayload(row, field = 'Payload') {
@@ -264,6 +307,7 @@ async function collectSource(context, definition) {
     
     try {
         loaded = await definition.load(pool, companyId, capability);
+        loaded = restrictLoadedEvidenceToTenant(loaded, capability);
     } catch (error) {
         if (!definition.continueWhenStoredEvidenceFails) {
             return statusResult(capability, 'error', {
@@ -300,9 +344,16 @@ async function collectSource(context, definition) {
                     ? 'Network evidence collection is disabled. Showing the last complete snapshot.'
                     : 'Archived network evidence is unavailable while network evidence collection is disabled.';
             } else if (refreshed) {
+                if (TENANT_SCOPED_SOURCE_KEYS.has(capability.sourceKey) &&
+                    !recordMatchesTenant(refreshed, capability.sourceTenantId)) {
+                    const error = new Error('Microsoft refresh result is missing the authorized tenant provenance.');
+                    error.code = 'SECURITY_ALERTS_TENANT_MISMATCH';
+                    throw error;
+                }
                 loaded = definition.fromRefresh
                     ? definition.fromRefresh(refreshed, loaded)
                     : { ...loaded, ...refreshed };
+                loaded = restrictLoadedEvidenceToTenant(loaded, capability);
                 records = loaded.records || [];
                 freshness = getLoadedFreshness(loaded, records, capability.freshnessThresholdMinutes);
                 // Clear any previous refresh error since it succeeded
@@ -311,6 +362,7 @@ async function collectSource(context, definition) {
             } else {
                 // Refresh returned null - reload from storage
                 loaded = await definition.load(pool, companyId, capability);
+                loaded = restrictLoadedEvidenceToTenant(loaded, capability);
                 records = loaded.records || [];
                 freshness = getLoadedFreshness(loaded, records, capability.freshnessThresholdMinutes);
             }
@@ -410,25 +462,15 @@ const definitions = {
         table: 'StackCTRLIdentityEvidenceSnapshots, StackCTRLIdentityUserEvidence',
         refreshWhenMissing: true,
         async load(pool, companyId, capability) {
-            const tenant = await queryRows(pool, `SELECT mt.ID AS MicrosoftTenantID, mt.TenantName, mt.TenantID
-                                                  FROM CompanyMicrosoftMapping cm
-                                                  INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-                                                  WHERE cm.CompanyID = ? AND cm.IsActive = 1 LIMIT 1`, [companyId]);
             if (capability?.profileKey === 'sunbird') {
-                const snapshots = await queryRows(
-                    pool,
-                    `SELECT * FROM StackCTRLIdentityEvidenceSnapshots
-                     WHERE CompanyID = ? AND TenantKey = ? AND IsComplete = 1 AND CollectionStatus = 'complete'
-                     ORDER BY CollectedAt DESC, ID DESC LIMIT 10`,
-                    [companyId, capability.profileKey]
-                );
-                const currentTenantId = String(tenant[0]?.TenantID || '').trim().toLowerCase();
-                const snapshot = snapshots.find(candidate => sameMicrosoftTenant(candidate.SourceAuditJson?.tenantId, currentTenantId)
-                    && (!capability.sourceTenantId || sameMicrosoftTenant(candidate.SourceAuditJson?.tenantId, capability.sourceTenantId)));
+                const snapshots = await loadTenantSnapshots(pool, 'StackCTRLIdentityEvidenceSnapshots',
+                    companyId, capability.sourceTenantId, capability.profileKey);
+                const snapshot = snapshots.find(candidate =>
+                    Number(candidate.IsComplete) === 1 && candidate.CollectionStatus === 'complete');
                 if (!snapshot) {
                     return {
                         records: [],
-                        notConfigured: !tenant.length,
+                        notConfigured: false,
                         metrics: {},
                         dashboardSourceMetrics: {},
                         sourceLineage: {
@@ -439,7 +481,7 @@ const definitions = {
                         },
                         evidence: [],
                         warnings: [snapshots.length
-                            ? 'No complete StackCTRL Identity evidence snapshot matches the currently mapped Microsoft tenant.'
+                            ? 'No complete StackCTRL Identity evidence snapshot matches the authorized Microsoft tenant.'
                             : 'No complete StackCTRL Identity evidence snapshot is available. Azure analysis is blocked until collection succeeds.'],
                         rawReference: { table: this.table, recordId: null }
                     };
@@ -453,7 +495,7 @@ const definitions = {
                 if (userRows.length !== Number(snapshot.EvidenceRecordCount)) {
                     return {
                         records: [],
-                        notConfigured: !tenant.length,
+                        notConfigured: false,
                         metrics: {},
                         dashboardSourceMetrics: {},
                         sourceLineage: {
@@ -492,8 +534,8 @@ const definitions = {
                     }
                 }));
                 return {
-                    records: snapshots,
-                    notConfigured: !tenant.length,
+                    records: [snapshot],
+                    notConfigured: false,
                     metrics: dashboardMetrics,
                     dashboardSourceMetrics: dashboardMetrics,
                     sourceLineage: {
@@ -523,10 +565,9 @@ const definitions = {
             const records = [...metrics, ...users, ...roles];
             return {
                 records,
-                notConfigured: !tenant.length,
                 metrics: metrics[0] ? primitiveMetrics(metrics[0]) : {},
                 evidence: [
-                    { evidenceType: 'tenant', data: tenant[0] || null },
+                    { evidenceType: 'tenant', data: { TenantID: capability.sourceTenantId } },
                     { evidenceType: 'users', data: extractPayload(users[0], 'UsersPayload') || [] },
                     { evidenceType: 'role_assignments', data: extractPayload(roles[0], 'AssignmentsPayload') || [] }
                 ],
@@ -540,24 +581,16 @@ const definitions = {
         table: 'StackCTRLDeviceEvidenceSnapshots, StackCTRLDeviceEvidence',
         refreshWhenMissing: true,
         async load(pool, companyId, capability) {
-            const tenant = await queryRows(pool, `SELECT mt.ID AS MicrosoftTenantID, mt.TenantName, mt.TenantID
-                                                  FROM CompanyMicrosoftMapping cm
-                                                  INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-                                                  WHERE cm.CompanyID = ? AND cm.IsActive = 1 LIMIT 1`, [companyId]);
             if (capability?.profileKey === 'sunbird') {
-                const snapshots = await queryRows(
-                    pool,
-                    `SELECT * FROM StackCTRLDeviceEvidenceSnapshots
-                     WHERE CompanyID = ? AND IsComplete = 1 AND CollectionStatus IN ('complete', 'completed_with_warnings')
-                     ${capability.sourceTenantId ? "AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(SourceAuditJson, '$.tenantId'))) = LOWER(?)" : ''}
-                     ORDER BY CollectedAt DESC, ID DESC LIMIT 1`,
-                    capability.sourceTenantId ? [companyId, capability.sourceTenantId] : [companyId]
-                );
-                const snapshot = snapshots[0];
+                const snapshots = await loadTenantSnapshots(pool, 'StackCTRLDeviceEvidenceSnapshots',
+                    companyId, capability.sourceTenantId);
+                const snapshot = snapshots.find(candidate =>
+                    Number(candidate.IsComplete) === 1 &&
+                    ['complete', 'completed_with_warnings'].includes(candidate.CollectionStatus));
                 if (!snapshot) {
                     return {
                         records: [],
-                        notConfigured: !tenant.length,
+                        notConfigured: false,
                         metrics: {},
                         dashboardSourceMetrics: {},
                         sourceLineage: {
@@ -580,7 +613,7 @@ const definitions = {
                 if (deviceRows.length !== Number(snapshot.EvidenceRecordCount)) {
                     return {
                         records: [],
-                        notConfigured: !tenant.length,
+                        notConfigured: false,
                         metrics: {},
                         dashboardSourceMetrics: {},
                         sourceLineage: {
@@ -632,8 +665,8 @@ const definitions = {
                         : null
                 } : storedDashboardMetrics;
                 return {
-                    records: snapshots,
-                    notConfigured: !tenant.length,
+                    records: [snapshot],
+                    notConfigured: false,
                     metrics: dashboardMetrics,
                     dashboardSourceMetrics: dashboardMetrics,
                     sourceLineage: {
@@ -659,11 +692,9 @@ const definitions = {
                     rawReference: { table: this.table, recordId: snapshot.ID }
                 };
             }
-            const [records, configured] = await Promise.all([
-                queryRows(pool, 'SELECT * FROM DeviceMetricsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]),
-                hasActiveMicrosoftTenant(pool, companyId)
-            ]);
-            return { records, notConfigured: !configured, metrics: records[0] ? primitiveMetrics(records[0]) : {}, evidence: records };
+            const records = await queryRows(pool,
+                'SELECT * FROM DeviceMetricsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]);
+            return { records, metrics: records[0] ? primitiveMetrics(records[0]) : {}, evidence: records };
         },
         fromRefresh(refreshed, stored) {
             const lastUpdated = refreshed.lastUpdated || refreshed.collectedAt || new Date().toISOString();
@@ -671,6 +702,7 @@ const definitions = {
             const warnings = [...new Set([...(Array.isArray(refreshed.warnings) ? refreshed.warnings : [])])];
             const record = {
                 ...metrics,
+                sourceTenantId: refreshed.sourceTenantId,
                 LastUpdated: lastUpdated,
                 CollectedAt: lastUpdated,
                 SourceFetchedAt: lastUpdated,
@@ -692,32 +724,17 @@ const definitions = {
         table: 'StackCTRLEmailEvidenceSnapshots, StackCTRLEmailEvidence',
         refreshWhenMissing: true,
         async load(pool, companyId, capability) {
-            const tenant = await queryRows(pool, `SELECT mt.ID AS MicrosoftTenantID, mt.TenantName, mt.TenantID
-                                                  FROM CompanyMicrosoftMapping cm
-                                                  INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-                                                  WHERE cm.CompanyID = ? AND cm.IsActive = 1 LIMIT 1`, [companyId]);
             if (capability?.profileKey === 'sunbird') {
-                const snapshots = await queryRows(
-                    pool,
-                    `SELECT * FROM StackCTRLEmailEvidenceSnapshots
-                     WHERE CompanyID = ? AND IsComplete = 1 AND CollectionStatus = 'complete'
-                     ORDER BY CollectedAt DESC, ID DESC LIMIT 1`,
-                    [companyId]
-                );
-                const snapshot = snapshots[0];
+                const snapshots = await loadTenantSnapshots(pool, 'StackCTRLEmailEvidenceSnapshots',
+                    companyId, capability.sourceTenantId);
+                const snapshot = snapshots.find(candidate =>
+                    Number(candidate.IsComplete) === 1 && candidate.CollectionStatus === 'complete');
                 if (!snapshot) {
-                    const latestRows = await queryRows(
-                        pool,
-                        `SELECT * FROM StackCTRLEmailEvidenceSnapshots
-                         WHERE CompanyID = ?
-                         ORDER BY CollectedAt DESC, ID DESC LIMIT 1`,
-                        [companyId]
-                    );
-                    const latest = latestRows[0] || null;
+                    const latest = snapshots[0] || null;
                     const latestMessage = latest?.ErrorMessage || latest?.IncompleteReason || 'No complete StackCTRL Email Security evidence snapshot is available.';
                     return {
                         records: [],
-                        notConfigured: !tenant.length,
+                        notConfigured: false,
                         metrics: latest?.DashboardMetricsJson || {},
                         dashboardSourceMetrics: latest?.DashboardMetricsJson || {},
                         sourceLineage: {
@@ -741,7 +758,7 @@ const definitions = {
                 if (evidenceRows.length !== Number(snapshot.EvidenceRecordCount)) {
                     return {
                         records: [],
-                        notConfigured: !tenant.length,
+                        notConfigured: false,
                         metrics: {},
                         dashboardSourceMetrics: {},
                         sourceLineage: {
@@ -770,8 +787,8 @@ const definitions = {
                     else if (row.EvidenceKind === 'mail_activity') mailActivityUsers.push(item);
                 });
                 return {
-                    records: snapshots,
-                    notConfigured: !tenant.length,
+                    records: [snapshot],
+                    notConfigured: false,
                     metrics: dashboardMetrics,
                     dashboardSourceMetrics: dashboardMetrics,
                     sourceLineage: {
@@ -798,15 +815,13 @@ const definitions = {
                     rawReference: { table: this.table, recordId: snapshot.ID }
                 };
             }
-            const [metrics, payloadRows, configured] = await Promise.all([
+            const [metrics, payloadRows] = await Promise.all([
                 queryRows(pool, 'SELECT * FROM EmailMetricsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]),
-                queryRows(pool, 'SELECT * FROM EmailSecurityPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]),
-                hasActiveMicrosoftTenant(pool, companyId)
+                queryRows(pool, 'SELECT * FROM EmailSecurityPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId])
             ]);
             const payload = extractPayload(payloadRows[0]);
             return {
                 records: [...metrics, ...payloadRows],
-                notConfigured: !configured,
                 metrics: metrics[0] ? primitiveMetrics(metrics[0]) : summaryMetrics(payload),
                 evidence: payload ? [payload] : []
             };
@@ -822,16 +837,6 @@ const definitions = {
         refreshWhenMissing: true,
 
 async load(pool, companyId, capability) {
-    const tenant = await queryRows(
-        pool,
-        `SELECT mt.ID AS MicrosoftTenantID
-         FROM CompanyMicrosoftMapping cm
-         INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-         WHERE cm.CompanyID = ? AND cm.IsActive = 1
-         LIMIT 1`,
-        [companyId]
-    );
-
     if (capability?.profileKey === 'sunbird') {
         const lineageOptions = {
             sourceKey: 'security_alerts',
@@ -855,31 +860,12 @@ async load(pool, companyId, capability) {
             snapshot?.CreatedAt
         );
 
-        const latestRows = await queryRows(
-            pool,
-            `SELECT *
-             FROM StackCTRLSecurityEvidenceSnapshots
-             WHERE CompanyID = ?
-             ORDER BY CollectedAt DESC, ID DESC
-             LIMIT 1`,
-            [companyId]
-        );
-
-        const latest = latestRows[0] || null;
-
-        const completeRows = await queryRows(
-            pool,
-            `SELECT *
-             FROM StackCTRLSecurityEvidenceSnapshots
-             WHERE CompanyID = ?
-               AND IsComplete = 1
-               AND CollectionStatus IN ('complete', 'completed_with_warnings')
-             ORDER BY CollectedAt DESC, ID DESC
-             LIMIT 1`,
-            [companyId]
-        );
-
-        const snapshot = completeRows[0] || null;
+        const tenantSnapshots = await loadTenantSnapshots(pool, 'StackCTRLSecurityEvidenceSnapshots',
+            companyId, capability.sourceTenantId);
+        const latest = tenantSnapshots[0] || null;
+        const snapshot = tenantSnapshots.find(candidate =>
+            Number(candidate.IsComplete) === 1 &&
+            ['complete', 'completed_with_warnings'].includes(candidate.CollectionStatus)) || null;
 
         const latestError =
             latest?.ErrorMessage ||
@@ -905,7 +891,7 @@ async load(pool, companyId, capability) {
 
             return {
                 records: [],
-                notConfigured: !tenant.length,
+                notConfigured: false,
                 metrics: latest?.DashboardMetricsJson || {},
                 dashboardSourceMetrics: latest?.DashboardMetricsJson || {},
                 sourceLineage: {
@@ -944,7 +930,7 @@ async load(pool, companyId, capability) {
 
             return {
                 records: [],
-                notConfigured: !tenant.length,
+                notConfigured: false,
                 metrics: snapshot.DashboardMetricsJson || {},
                 dashboardSourceMetrics: snapshot.DashboardMetricsJson || {},
                 sourceLineage: {
@@ -1074,8 +1060,8 @@ async load(pool, companyId, capability) {
         }];
 
         return {
-            records,
-            notConfigured: !tenant.length,
+            records: [snapshot],
+            notConfigured: false,
             metrics: dashboardMetrics,
             dashboardSourceMetrics: dashboardMetrics,
             sourceLineage: {
@@ -1119,20 +1105,16 @@ async load(pool, companyId, capability) {
         };
     }
 
-    const [records, configured] = await Promise.all([
-        queryRows(
+    const records = await queryRows(
             pool,
             'SELECT * FROM SecurityEventsPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
             [companyId]
-        ),
-        hasActiveMicrosoftTenant(pool, companyId)
-    ]);
+        );
 
     const payload = extractPayload(records[0]);
 
     return {
         records,
-        notConfigured: !configured,
         metrics: summaryMetrics(payload),
         evidence: payload ? [payload] : []
     };
@@ -1150,13 +1132,14 @@ async load(pool, companyId, capability) {
         table: 'StackCTRLBackupEvidenceSnapshots, StackCTRLBackupEvidence',
         refreshWhenMissing: true,
         async load(pool, companyId, capability) {
-            const tenant = await queryRows(pool, `SELECT mt.ID AS MicrosoftTenantID FROM CompanyMicrosoftMapping cm INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID WHERE cm.CompanyID = ? AND cm.IsActive = 1 LIMIT 1`, [companyId]);
             if (capability?.profileKey === 'sunbird') {
-                const snapshots = await queryRows(pool, `SELECT * FROM StackCTRLBackupEvidenceSnapshots WHERE CompanyID = ? AND IsComplete = 1 AND CollectionStatus = 'complete' ORDER BY CollectedAt DESC, ID DESC LIMIT 1`, [companyId]);
-                const snapshot = snapshots[0];
-                if (!snapshot) return { records: [], notConfigured: !tenant.length, metrics: {}, dashboardSourceMetrics: {}, sourceLineage: { sourceKey: 'backup', sourceBuilder: 'storedStackCTRLBackupEvidence', sourceLayer: 'StackCTRLBackupEvidenceSnapshots', collectionStatus: 'missing' }, evidence: [], warnings: ['No complete StackCTRL Backup and Recovery evidence snapshot is available. Azure analysis is blocked until collection succeeds.'], rawReference: { table: this.table, recordId: null } };
+                const snapshots = await loadTenantSnapshots(pool, 'StackCTRLBackupEvidenceSnapshots',
+                    companyId, capability.sourceTenantId);
+                const snapshot = snapshots.find(candidate =>
+                    Number(candidate.IsComplete) === 1 && candidate.CollectionStatus === 'complete');
+                if (!snapshot) return { records: [], metrics: {}, dashboardSourceMetrics: {}, sourceLineage: { sourceKey: 'backup', sourceBuilder: 'storedStackCTRLBackupEvidence', sourceLayer: 'StackCTRLBackupEvidenceSnapshots', collectionStatus: 'missing' }, evidence: [], warnings: ['No complete StackCTRL Backup and Recovery evidence snapshot is available. Azure analysis is blocked until collection succeeds.'], rawReference: { table: this.table, recordId: null } };
                 const evidenceRows = await queryRows(pool, `SELECT * FROM StackCTRLBackupEvidence WHERE SnapshotID = ? ORDER BY ID`, [snapshot.ID]);
-                if (evidenceRows.length !== Number(snapshot.EvidenceRecordCount)) return { records: [], notConfigured: !tenant.length, metrics: {}, dashboardSourceMetrics: {}, sourceLineage: { sourceKey: 'backup', sourceBuilder: 'storedStackCTRLBackupEvidence', evidenceSnapshotId: snapshot.ID, collectionStatus: 'incomplete' }, evidence: [], warnings: [`Backup evidence snapshot ${snapshot.ID} expected ${snapshot.EvidenceRecordCount} rows but ${evidenceRows.length} were stored. Azure analysis is blocked.`], rawReference: { table: this.table, recordId: snapshot.ID } };
+                if (evidenceRows.length !== Number(snapshot.EvidenceRecordCount)) return { records: [], metrics: {}, dashboardSourceMetrics: {}, sourceLineage: { sourceKey: 'backup', sourceBuilder: 'storedStackCTRLBackupEvidence', evidenceSnapshotId: snapshot.ID, collectionStatus: 'incomplete' }, evidence: [], warnings: [`Backup evidence snapshot ${snapshot.ID} expected ${snapshot.EvidenceRecordCount} rows but ${evidenceRows.length} were stored. Azure analysis is blocked.`], rawReference: { table: this.table, recordId: snapshot.ID } };
                 const users = [];
                 const sites = [];
                 evidenceRows.forEach(row => {
@@ -1165,11 +1148,11 @@ async load(pool, companyId, capability) {
                     else users.push(item);
                 });
                 const dashboardMetrics = snapshot.DashboardMetricsJson || {};
-                return { records: snapshots, notConfigured: !tenant.length, metrics: dashboardMetrics, dashboardSourceMetrics: dashboardMetrics, sourceLineage: { sourceKey: 'backup', sourceBuilder: 'storedStackCTRLBackupEvidence', sourceLayer: 'StackCTRLBackupEvidenceSnapshots + StackCTRLBackupEvidence', evidenceSnapshotId: snapshot.ID, collectedAt: snapshot.CollectedAt, sourceFetchedAt: snapshot.SourceFetchedAt, sourceEndpoint: snapshot.SourceEndpoint, collectionTrigger: snapshot.CollectionTrigger, collectionStatus: snapshot.CollectionStatus, isComplete: Boolean(Number(snapshot.IsComplete)), evidenceRecordCount: Number(snapshot.EvidenceRecordCount), omittedRecordCount: Number(snapshot.OmittedRecordCount) }, evidence: [{ evidenceType: 'users', data: users }, { evidenceType: 'sites', data: sites }], warnings: [], rawReference: { table: this.table, recordId: snapshot.ID } };
+                return { records: [snapshot], metrics: dashboardMetrics, dashboardSourceMetrics: dashboardMetrics, sourceLineage: { sourceKey: 'backup', sourceBuilder: 'storedStackCTRLBackupEvidence', sourceLayer: 'StackCTRLBackupEvidenceSnapshots + StackCTRLBackupEvidence', evidenceSnapshotId: snapshot.ID, collectedAt: snapshot.CollectedAt, sourceFetchedAt: snapshot.SourceFetchedAt, sourceEndpoint: snapshot.SourceEndpoint, collectionTrigger: snapshot.CollectionTrigger, collectionStatus: snapshot.CollectionStatus, isComplete: Boolean(Number(snapshot.IsComplete)), evidenceRecordCount: Number(snapshot.EvidenceRecordCount), omittedRecordCount: Number(snapshot.OmittedRecordCount) }, evidence: [{ evidenceType: 'users', data: users }, { evidenceType: 'sites', data: sites }], warnings: [], rawReference: { table: this.table, recordId: snapshot.ID } };
             }
-            const [records, configured] = await Promise.all([queryRows(pool, 'SELECT * FROM BackupRecoveryPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]), hasActiveMicrosoftTenant(pool, companyId)]);
+            const records = await queryRows(pool, 'SELECT * FROM BackupRecoveryPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]);
             const payload = extractPayload(records[0]);
-            return { records, notConfigured: !configured, metrics: summaryMetrics(payload), evidence: payload ? [payload] : [] };
+            return { records, metrics: summaryMetrics(payload), evidence: payload ? [payload] : [] };
         },
         fromRefresh(refreshed, stored) { return stored; },
         metrics: records => summaryMetrics(extractPayload(records[0])),
@@ -1179,20 +1162,21 @@ async load(pool, companyId, capability) {
         table: 'StackCTRLApplicationsEvidenceSnapshots, StackCTRLApplicationsEvidence',
         refreshWhenMissing: true,
         async load(pool, companyId, capability) {
-            const tenant = await queryRows(pool, `SELECT mt.ID AS MicrosoftTenantID FROM CompanyMicrosoftMapping cm INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID WHERE cm.CompanyID = ? AND cm.IsActive = 1 LIMIT 1`, [companyId]);
             if (capability?.profileKey === 'sunbird') {
-                const snapshots = await queryRows(pool, `SELECT * FROM StackCTRLApplicationsEvidenceSnapshots WHERE CompanyID = ? AND IsComplete = 1 AND CollectionStatus = 'complete' ORDER BY CollectedAt DESC, ID DESC LIMIT 1`, [companyId]);
-                const snapshot = snapshots[0];
-                if (!snapshot) return { records: [], notConfigured: !tenant.length, metrics: {}, dashboardSourceMetrics: {}, sourceLineage: { sourceKey: 'applications', sourceBuilder: 'storedStackCTRLApplicationsEvidence', sourceLayer: 'StackCTRLApplicationsEvidenceSnapshots', collectionStatus: 'missing' }, evidence: [], warnings: ['No complete StackCTRL Applications evidence snapshot is available. Azure analysis is blocked until collection succeeds.'], rawReference: { table: this.table, recordId: null } };
+                const snapshots = await loadTenantSnapshots(pool, 'StackCTRLApplicationsEvidenceSnapshots',
+                    companyId, capability.sourceTenantId);
+                const snapshot = snapshots.find(candidate =>
+                    Number(candidate.IsComplete) === 1 && candidate.CollectionStatus === 'complete');
+                if (!snapshot) return { records: [], metrics: {}, dashboardSourceMetrics: {}, sourceLineage: { sourceKey: 'applications', sourceBuilder: 'storedStackCTRLApplicationsEvidence', sourceLayer: 'StackCTRLApplicationsEvidenceSnapshots', collectionStatus: 'missing' }, evidence: [], warnings: ['No complete StackCTRL Applications evidence snapshot is available. Azure analysis is blocked until collection succeeds.'], rawReference: { table: this.table, recordId: null } };
                 const evidenceRows = await queryRows(pool, `SELECT * FROM StackCTRLApplicationsEvidence WHERE SnapshotID = ? ORDER BY ID`, [snapshot.ID]);
-                if (evidenceRows.length !== Number(snapshot.EvidenceRecordCount)) return { records: [], notConfigured: !tenant.length, metrics: {}, dashboardSourceMetrics: {}, sourceLineage: { sourceKey: 'applications', sourceBuilder: 'storedStackCTRLApplicationsEvidence', evidenceSnapshotId: snapshot.ID, collectionStatus: 'incomplete' }, evidence: [], warnings: [`Applications evidence snapshot ${snapshot.ID} expected ${snapshot.EvidenceRecordCount} rows but ${evidenceRows.length} were stored. Azure analysis is blocked.`], rawReference: { table: this.table, recordId: snapshot.ID } };
+                if (evidenceRows.length !== Number(snapshot.EvidenceRecordCount)) return { records: [], metrics: {}, dashboardSourceMetrics: {}, sourceLineage: { sourceKey: 'applications', sourceBuilder: 'storedStackCTRLApplicationsEvidence', evidenceSnapshotId: snapshot.ID, collectionStatus: 'incomplete' }, evidence: [], warnings: [`Applications evidence snapshot ${snapshot.ID} expected ${snapshot.EvidenceRecordCount} rows but ${evidenceRows.length} were stored. Azure analysis is blocked.`], rawReference: { table: this.table, recordId: snapshot.ID } };
                 const applications = evidenceRows.map(row => row.ProcessedEvidenceJson || {});
                 const dashboardMetrics = snapshot.DashboardMetricsJson || {};
-                return { records: snapshots, notConfigured: !tenant.length, metrics: dashboardMetrics, dashboardSourceMetrics: dashboardMetrics, sourceLineage: { sourceKey: 'applications', sourceBuilder: 'storedStackCTRLApplicationsEvidence', sourceLayer: 'StackCTRLApplicationsEvidenceSnapshots + StackCTRLApplicationsEvidence', evidenceSnapshotId: snapshot.ID, collectedAt: snapshot.CollectedAt, sourceFetchedAt: snapshot.SourceFetchedAt, sourceEndpoint: snapshot.SourceEndpoint, collectionTrigger: snapshot.CollectionTrigger, collectionStatus: snapshot.CollectionStatus, isComplete: Boolean(Number(snapshot.IsComplete)), evidenceRecordCount: Number(snapshot.EvidenceRecordCount), omittedRecordCount: Number(snapshot.OmittedRecordCount) }, evidence: [{ evidenceType: 'applications', data: applications }], warnings: [], rawReference: { table: this.table, recordId: snapshot.ID } };
+                return { records: [snapshot], metrics: dashboardMetrics, dashboardSourceMetrics: dashboardMetrics, sourceLineage: { sourceKey: 'applications', sourceBuilder: 'storedStackCTRLApplicationsEvidence', sourceLayer: 'StackCTRLApplicationsEvidenceSnapshots + StackCTRLApplicationsEvidence', evidenceSnapshotId: snapshot.ID, collectedAt: snapshot.CollectedAt, sourceFetchedAt: snapshot.SourceFetchedAt, sourceEndpoint: snapshot.SourceEndpoint, collectionTrigger: snapshot.CollectionTrigger, collectionStatus: snapshot.CollectionStatus, isComplete: Boolean(Number(snapshot.IsComplete)), evidenceRecordCount: Number(snapshot.EvidenceRecordCount), omittedRecordCount: Number(snapshot.OmittedRecordCount) }, evidence: [{ evidenceType: 'applications', data: applications }], warnings: [], rawReference: { table: this.table, recordId: snapshot.ID } };
             }
-            const [metrics, payloadRows, configured] = await Promise.all([queryRows(pool, 'SELECT * FROM ApplicationMetricsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]), queryRows(pool, 'SELECT * FROM ApplicationPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]), hasActiveMicrosoftTenant(pool, companyId)]);
+            const [metrics, payloadRows] = await Promise.all([queryRows(pool, 'SELECT * FROM ApplicationMetricsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]), queryRows(pool, 'SELECT * FROM ApplicationPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId])]);
             const payload = extractPayload(payloadRows[0]);
-            return { records: [...metrics, ...payloadRows], notConfigured: !configured, metrics: metrics[0] ? primitiveMetrics(metrics[0]) : summaryMetrics(payload), evidence: payload ? [payload] : [] };
+            return { records: [...metrics, ...payloadRows], metrics: metrics[0] ? primitiveMetrics(metrics[0]) : summaryMetrics(payload), evidence: payload ? [payload] : [] };
         },
         fromRefresh(refreshed, stored) { return stored; },
         metrics: records => primitiveMetrics(records[0]),
@@ -1203,16 +1187,6 @@ async load(pool, companyId, capability) {
         refreshWhenMissing: true,
 
         async load(pool, companyId, capability) {
-            const tenant = await queryRows(
-                pool,
-                `SELECT mt.ID AS MicrosoftTenantID
-                FROM CompanyMicrosoftMapping cm
-                INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-                WHERE cm.CompanyID = ? AND cm.IsActive = 1
-                LIMIT 1`,
-                [companyId]
-            );
-
             const lineageOptions = {
                 sourceKey: 'governance',
                 sourceBuilder: 'storedStackCTRLGovernanceEvidence',
@@ -1223,34 +1197,16 @@ async load(pool, companyId, capability) {
             };
 
             if (capability?.profileKey === 'sunbird') {
-                const snapshots = await queryRows(
-                    pool,
-                    `SELECT *
-                    FROM StackCTRLGovernanceEvidenceSnapshots
-                    WHERE CompanyID = ?
-                    AND IsComplete = 1
-                    AND CollectionStatus IN ('complete', 'completed_with_warnings')
-                    ORDER BY CollectedAt DESC, ID DESC
-                    LIMIT 1`,
-                    [companyId]
-                );
-
-                const snapshot = snapshots[0];
+                const snapshots = await loadTenantSnapshots(pool, 'StackCTRLGovernanceEvidenceSnapshots',
+                    companyId, capability.sourceTenantId);
+                const snapshot = snapshots.find(candidate =>
+                    Number(candidate.IsComplete) === 1 &&
+                    ['complete', 'completed_with_warnings'].includes(candidate.CollectionStatus));
 
                 if (!snapshot || !Number(snapshot.IsComplete) || !['complete', 'completed_with_warnings'].includes(String(snapshot.CollectionStatus || ''))) {
-                    const latestRows = await queryRows(
-                        pool,
-                        `SELECT *
-                        FROM StackCTRLGovernanceEvidenceSnapshots
-                        WHERE CompanyID = ?
-                        ORDER BY CollectedAt DESC, ID DESC
-                        LIMIT 1`,
-                        [companyId]
-                    );
-
                     return blockedStoredEvidenceResult({
-                        snapshot: latestRows[0] || snapshot,
-                        tenantConfigured: tenant.length > 0,
+                        snapshot: snapshots[0] || snapshot,
+                        tenantConfigured: true,
                         table: this.table,
                         displayName: 'Governance',
                         lineageOptions
@@ -1268,7 +1224,7 @@ async load(pool, companyId, capability) {
 
                     return {
                         records: [],
-                        notConfigured: !tenant.length,
+                        notConfigured: false,
                         metrics: snapshot.DashboardMetricsJson || {},
                         dashboardSourceMetrics: snapshot.DashboardMetricsJson || {},
                         sourceLineage: {
@@ -1317,7 +1273,7 @@ async load(pool, companyId, capability) {
                         sourceLastUpdated: sourceTimestamp,
                         sourceFetchedAt: snapshot.SourceFetchedAt || null
                     }],
-                    notConfigured: !tenant.length,
+                    notConfigured: false,
                     metrics: dashboardMetrics,
                     dashboardSourceMetrics: dashboardMetrics,
                     sourceLineage: {
@@ -1351,20 +1307,16 @@ async load(pool, companyId, capability) {
                 };
             }
 
-            const [records, configured] = await Promise.all([
-                queryRows(
-                    pool,
-                    'SELECT * FROM SunbirdGovernancePayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
-                    [companyId]
-                ),
-                hasActiveMicrosoftTenant(pool, companyId)
-            ]);
+            const records = await queryRows(
+                pool,
+                'SELECT * FROM SunbirdGovernancePayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
+                [companyId]
+            );
 
             const payload = extractPayload(records[0]);
 
             return {
                 records,
-                notConfigured: !configured,
                 metrics: summaryMetrics(payload),
                 evidence: payload ? [payload] : []
             };
@@ -1382,16 +1334,6 @@ async load(pool, companyId, capability) {
         refreshWhenMissing: true,
 
         async load(pool, companyId, capability) {
-            const tenant = await queryRows(
-                pool,
-                `SELECT mt.ID AS MicrosoftTenantID
-                 FROM CompanyMicrosoftMapping cm
-                 INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID
-                 WHERE cm.CompanyID = ? AND cm.IsActive = 1
-                 LIMIT 1`,
-                [companyId]
-            );
-
             const lineageOptions = {
                 sourceKey: 'compliance',
                 sourceBuilder: 'storedStackCTRLComplianceEvidence',
@@ -1402,34 +1344,16 @@ async load(pool, companyId, capability) {
             };
 
             if (capability?.profileKey === 'sunbird') {
-                const snapshots = await queryRows(
-                    pool,
-                    `SELECT *
-                     FROM StackCTRLComplianceEvidenceSnapshots
-                     WHERE CompanyID = ?
-                       AND IsComplete = 1
-                       AND CollectionStatus IN ('complete', 'completed_with_warnings')
-                     ORDER BY CollectedAt DESC, ID DESC
-                     LIMIT 1`,
-                    [companyId]
-                );
-
-                const snapshot = snapshots[0];
+                const snapshots = await loadTenantSnapshots(pool, 'StackCTRLComplianceEvidenceSnapshots',
+                    companyId, capability.sourceTenantId);
+                const snapshot = snapshots.find(candidate =>
+                    Number(candidate.IsComplete) === 1 &&
+                    ['complete', 'completed_with_warnings'].includes(candidate.CollectionStatus));
 
                 if (!snapshot || !Number(snapshot.IsComplete) || !['complete', 'completed_with_warnings'].includes(String(snapshot.CollectionStatus || ''))) {
-                    const latestRows = await queryRows(
-                        pool,
-                        `SELECT *
-                         FROM StackCTRLComplianceEvidenceSnapshots
-                         WHERE CompanyID = ?
-                         ORDER BY CollectedAt DESC, ID DESC
-                         LIMIT 1`,
-                        [companyId]
-                    );
-
                     return blockedStoredEvidenceResult({
-                        snapshot: latestRows[0] || snapshot,
-                        tenantConfigured: tenant.length > 0,
+                        snapshot: snapshots[0] || snapshot,
+                        tenantConfigured: true,
                         table: this.table,
                         displayName: 'Compliance Validation',
                         lineageOptions
@@ -1447,7 +1371,7 @@ async load(pool, companyId, capability) {
 
                     return {
                         records: [],
-                        notConfigured: !tenant.length,
+                        notConfigured: false,
                         metrics: snapshot.DashboardMetricsJson || {},
                         dashboardSourceMetrics: snapshot.DashboardMetricsJson || {},
                         sourceLineage: {
@@ -1496,7 +1420,7 @@ async load(pool, companyId, capability) {
                         sourceLastUpdated: sourceTimestamp,
                         sourceFetchedAt: snapshot.SourceFetchedAt || null
                     }],
-                    notConfigured: !tenant.length,
+                    notConfigured: false,
                     metrics: dashboardMetrics,
                     dashboardSourceMetrics: dashboardMetrics,
                     sourceLineage: {
@@ -1530,20 +1454,16 @@ async load(pool, companyId, capability) {
                 };
             }
 
-            const [records, configured] = await Promise.all([
-                queryRows(
-                    pool,
-                    'SELECT * FROM SunbirdComplianceControlsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
-                    [companyId]
-                ),
-                hasActiveMicrosoftTenant(pool, companyId)
-            ]);
+            const records = await queryRows(
+                pool,
+                'SELECT * FROM SunbirdComplianceControlsCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1',
+                [companyId]
+            );
 
             const payload = extractPayload(records[0]);
 
             return {
                 records,
-                notConfigured: !configured,
                 metrics: summaryMetrics(payload),
                 evidence: payload ? [payload] : []
             };
@@ -1560,26 +1480,25 @@ async load(pool, companyId, capability) {
         table: 'StackCTRLOperationsEvidenceSnapshots, StackCTRLOperationsEvidence',
         refreshWhenMissing: true,
         async load(pool, companyId, capability) {
-            const tenant = await queryRows(pool, `SELECT mt.ID AS MicrosoftTenantID FROM CompanyMicrosoftMapping cm INNER JOIN MicrosoftTenants mt ON mt.ID = cm.MicrosoftTenantID WHERE cm.CompanyID = ? AND cm.IsActive = 1 LIMIT 1`, [companyId]);
             if (capability?.profileKey === 'sunbird') {
                 const snapshots = await queryRows(pool, `SELECT * FROM StackCTRLOperationsEvidenceSnapshots WHERE CompanyID = ? ORDER BY CollectedAt DESC, ID DESC LIMIT 1`, [companyId]);
                 const snapshot = snapshots[0];
                 const lineageOptions = { sourceKey: 'operations', sourceBuilder: 'storedStackCTRLOperationsEvidence', sourceLayer: 'StackCTRLOperationsEvidenceSnapshots', totalField: 'TotalTasks', apiField: 'ApiTasks', manualField: 'ManualTasksExcluded' };
                 if (!snapshot || !Number(snapshot.IsComplete) || snapshot.CollectionStatus !== 'complete') {
-                    return blockedStoredEvidenceResult({ snapshot, tenantConfigured: tenant.length > 0, table: this.table, displayName: 'Operations', lineageOptions });
+                    return blockedStoredEvidenceResult({ snapshot, tenantConfigured: true, table: this.table, displayName: 'Operations', lineageOptions });
                 }
                 const evidenceRows = await queryRows(pool, `SELECT * FROM StackCTRLOperationsEvidence WHERE SnapshotID = ? ORDER BY ID`, [snapshot.ID]);
                 if (evidenceRows.length !== Number(snapshot.EvidenceRecordCount)) {
                     const errorMessage = `Operations evidence snapshot ${snapshot.ID} expected ${snapshot.EvidenceRecordCount} rows but ${evidenceRows.length} were stored.`;
-                    return { records: [], notConfigured: !tenant.length, metrics: snapshot.DashboardMetricsJson || {}, dashboardSourceMetrics: snapshot.DashboardMetricsJson || {}, sourceLineage: { ...storedEvidenceLineage(snapshot, lineageOptions), collectionStatus: 'incomplete', isComplete: false, incompleteReason: errorMessage, errorMessage }, evidence: [], warnings: [`${errorMessage} Azure analysis is blocked.`], rawReference: { table: this.table, recordId: snapshot.ID } };
+                    return { records: [], metrics: snapshot.DashboardMetricsJson || {}, dashboardSourceMetrics: snapshot.DashboardMetricsJson || {}, sourceLineage: { ...storedEvidenceLineage(snapshot, lineageOptions), collectionStatus: 'incomplete', isComplete: false, incompleteReason: errorMessage, errorMessage }, evidence: [], warnings: [`${errorMessage} Azure analysis is blocked.`], rawReference: { table: this.table, recordId: snapshot.ID } };
                 }
                 const tasks = evidenceRows.map(row => row.ProcessedEvidenceJson || {});
                 const dashboardMetrics = snapshot.DashboardMetricsJson || {};
-                return { records: snapshots, notConfigured: !tenant.length, metrics: dashboardMetrics, dashboardSourceMetrics: dashboardMetrics, sourceLineage: storedEvidenceLineage(snapshot, { ...lineageOptions, sourceLayer: 'StackCTRLOperationsEvidenceSnapshots + StackCTRLOperationsEvidence' }), evidence: [{ evidenceType: 'tasks', data: tasks }], warnings: [], rawReference: { table: this.table, recordId: snapshot.ID } };
+                return { records: snapshots, metrics: dashboardMetrics, dashboardSourceMetrics: dashboardMetrics, sourceLineage: storedEvidenceLineage(snapshot, { ...lineageOptions, sourceLayer: 'StackCTRLOperationsEvidenceSnapshots + StackCTRLOperationsEvidence' }), evidence: [{ evidenceType: 'tasks', data: tasks }], warnings: [], rawReference: { table: this.table, recordId: snapshot.ID } };
             }
-            const [records, configured] = await Promise.all([queryRows(pool, 'SELECT * FROM SunbirdOperationsPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]), hasActiveMicrosoftTenant(pool, companyId)]);
+            const records = await queryRows(pool, 'SELECT * FROM SunbirdOperationsPayloadCache WHERE CompanyID = ? ORDER BY LastUpdated DESC LIMIT 1', [companyId]);
             const payload = extractPayload(records[0]);
-            return { records, notConfigured: !configured, metrics: summaryMetrics(payload), evidence: payload ? [payload] : [] };
+            return { records, metrics: summaryMetrics(payload), evidence: payload ? [payload] : [] };
         },
         fromRefresh(refreshed, stored) { return stored; },
         metrics: records => summaryMetrics(extractPayload(records[0])),

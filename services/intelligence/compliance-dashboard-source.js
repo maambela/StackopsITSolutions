@@ -13,6 +13,22 @@ function firstValue(...values) {
     return null;
 }
 
+const MIN_VERIFIED_COMPLIANCE_CONTROLS = 5;
+const MIN_COMPLIANCE_COVERAGE_PERCENT = 70;
+
+function controlEvidenceStatus(control, tone) {
+    const data = control.evidenceData || {};
+    const sourceStatus = String(control.sourceStatus || data.source_status || '').toLowerCase();
+    const completeness = String(control.evidenceCompleteness || data.evidence_completeness || '').toLowerCase();
+    if (['unavailable', 'failed', 'partial', 'unknown'].includes(sourceStatus)) return sourceStatus;
+    if (sourceStatus !== 'available') return 'unknown';
+    if (['partial', 'unavailable', 'unknown'].includes(completeness)) return completeness;
+    if (['complete', 'verified'].includes(completeness) || String(data.status || '').toLowerCase() === 'complete') {
+        return ['passing', 'failing'].includes(tone) ? 'verified' : 'unknown';
+    }
+    return 'unknown';
+}
+
 function insightTone(insight, status = null) {
     const text = `${insight || ''} ${status || ''}`.toLowerCase();
 
@@ -91,9 +107,19 @@ function buildComplianceDashboardSource({ controls = [], summary = {} } = {}) {
         const area = firstValue(control.area, control.controlCategory, control.category, control.domain, 'Compliance');
         const name = firstValue(control.name, control.controlName, control.title, control.requirement, `Compliance control ${index + 1}`);
         const rawStatus = firstValue(control.status, control.insight, control.result, control.validationStatus, 'unknown');
-        const tone = insightTone(control.insight, rawStatus);
-        const complianceStatus = firstValue(control.complianceStatus, complianceStatusForTone(tone));
-        const controlId = String(firstValue(control.controlId, control.id, control.sourceId, `${area}:${name}`)).slice(0, 255);
+        const sourceStatus = control.sourceStatus || control.evidenceData?.source_status || 'unknown';
+        const tone = String(sourceStatus).toLowerCase() === 'available'
+            ? insightTone(control.insight, rawStatus)
+            : 'partial';
+        const evidenceCompleteness = controlEvidenceStatus({ ...control, sourceStatus }, tone);
+        const assessmentTone = evidenceCompleteness === 'verified'
+            ? tone
+            : evidenceCompleteness === 'partial' ? 'partial' : 'manual_review_required';
+        const complianceStatus = evidenceCompleteness === 'verified'
+            ? firstValue(control.complianceStatus, complianceStatusForTone(assessmentTone))
+            : complianceStatusForTone(assessmentTone);
+        const stableId = firstValue(control.controlId, control.id, control.sourceId, control.policyId);
+        const controlId = String(stableId || `control-${index + 1}`).slice(0, 255);
 
         return {
             ...control,
@@ -102,10 +128,15 @@ function buildComplianceDashboardSource({ controls = [], summary = {} } = {}) {
             controlName: name,
             area,
             controlCategory: area,
-            status: rawStatus,
+            status: evidenceCompleteness === 'verified' ? rawStatus : 'Manual review required',
+            sourceReportedStatus: rawStatus,
+            sourceStatus: String(sourceStatus).toLowerCase(),
+            evidenceCompleteness,
             complianceStatus,
-            insightTone: tone,
-            severity: firstValue(control.severity, tone === 'failing' ? 'high' : tone === 'partial' ? 'medium' : 'low'),
+            insightTone: assessmentTone,
+            severity: evidenceCompleteness === 'verified'
+                ? firstValue(control.severity, assessmentTone === 'failing' ? 'high' : assessmentTone === 'partial' ? 'medium' : 'low')
+                : 'medium',
             entityId: controlId,
             entityName: name,
             entityType: 'ComplianceControl',
@@ -114,11 +145,11 @@ function buildComplianceDashboardSource({ controls = [], summary = {} } = {}) {
                 control.validationReason,
                 control.reason,
                 control.description,
-                tone === 'failing'
+                assessmentTone === 'failing'
                     ? `${name} is failing based on API-sourced compliance evidence.`
-                    : tone === 'partial'
+                    : assessmentTone === 'partial'
                     ? `${name} partially satisfies the compliance validation and needs follow-up.`
-                    : tone === 'passing'
+                    : assessmentTone === 'passing'
                     ? `${name} has API-sourced evidence supporting a passing status.`
                     : `${name} requires manual review because the available evidence is incomplete or unknown.`
             ),
@@ -126,22 +157,22 @@ function buildComplianceDashboardSource({ controls = [], summary = {} } = {}) {
                 control.remediationAction,
                 control.recommendation,
                 control.recommendedAction,
-                tone === 'failing'
+                assessmentTone === 'failing'
                     ? 'Remediate the failed control and collect closure evidence.'
-                    : tone === 'partial'
+                    : assessmentTone === 'partial'
                     ? 'Review the partial control and close evidence gaps.'
-                    : tone === 'passing'
+                    : assessmentTone === 'passing'
                     ? 'Maintain evidence for the next review cycle.'
                     : 'Assign an owner and complete manual validation.'
             ),
             auditImpact: firstValue(
                 control.auditImpact,
                 control.businessImpact,
-                tone === 'failing'
+                assessmentTone === 'failing'
                     ? 'Failed controls reduce audit readiness.'
-                    : tone === 'partial'
+                    : assessmentTone === 'partial'
                     ? 'Partial controls may require auditor explanation and remediation evidence.'
-                    : tone === 'passing'
+                    : assessmentTone === 'passing'
                     ? 'Passing controls support audit readiness.'
                     : 'Manual-review controls require evidence before audit reliance.'
             )
@@ -151,29 +182,24 @@ function buildComplianceDashboardSource({ controls = [], summary = {} } = {}) {
     const apiControls = normalizedControls.filter(isApiSourcedComplianceControl);
     const manualControlsExcluded = normalizedControls.length - apiControls.length;
 
-    const failingControls = apiControls.filter(control => control.insightTone === 'failing').length;
-    const partialControls = apiControls.filter(control => control.insightTone === 'partial').length;
-    const passingControls = apiControls.filter(control => control.insightTone === 'passing').length;
-    const manualReviewControls = apiControls.filter(control => control.insightTone === 'manual_review_required').length;
-
-    const complianceScore = numberValue(
-        summary.score ?? summary.complianceScore,
-        apiControls.length
-            ? Math.max(
-                0,
-                Math.min(
-                    100,
-                    Math.round((passingControls / apiControls.length) * 100)
-                        - (failingControls * 10)
-                        - (partialControls * 4)
-                        - (manualReviewControls * 3)
-                )
-            )
-            : 0
-    );
+    const verifiedControls = apiControls.filter(control => control.evidenceCompleteness === 'verified');
+    const failingControls = verifiedControls.filter(control => control.insightTone === 'failing').length;
+    const passingControls = verifiedControls.filter(control => control.insightTone === 'passing').length;
+    const partialControls = apiControls.filter(control => control.evidenceCompleteness === 'partial').length;
+    const manualReviewControls = apiControls.filter(control => control.evidenceCompleteness === 'unknown' || control.evidenceCompleteness === 'unavailable').length;
+    const scoreCoveragePercent = apiControls.length
+        ? Math.round((verifiedControls.length / apiControls.length) * 100)
+        : null;
+    const scoreMeetsMinimum = verifiedControls.length >= MIN_VERIFIED_COMPLIANCE_CONTROLS
+        && scoreCoveragePercent >= MIN_COMPLIANCE_COVERAGE_PERCENT;
+    const complianceScore = scoreMeetsMinimum
+        ? Math.round((passingControls / verifiedControls.length) * 100)
+        : null;
 
     const auditReadinessStatus = failingControls > 0
         ? 'not_ready'
+        : !scoreMeetsMinimum
+        ? 'insufficient_evidence'
         : partialControls > 0 || manualReviewControls > 0
         ? 'partially_ready'
         : apiControls.length > 0
@@ -196,6 +222,12 @@ function buildComplianceDashboardSource({ controls = [], summary = {} } = {}) {
         passingControls,
         manualReviewControls,
         complianceScore,
+        complianceScoreStatus: complianceScore === null ? 'unavailable' : (verifiedControls.length === apiControls.length ? 'complete' : 'partial'),
+        scoreDenominator: verifiedControls.length,
+        scoreCoveragePercent,
+        minimumVerifiedControls: MIN_VERIFIED_COMPLIANCE_CONTROLS,
+        minimumCoveragePercent: MIN_COMPLIANCE_COVERAGE_PERCENT,
+        assessmentStatus: complianceScore === null ? 'insufficient_evidence' : verifiedControls.length === apiControls.length ? 'complete' : 'partial',
         auditReadinessStatus,
         recommendationsCount: recommendations.length
     };

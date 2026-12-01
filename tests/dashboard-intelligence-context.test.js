@@ -235,6 +235,7 @@ test('Sunbird Identity adapter reads the latest complete saved StackCTRL evidenc
                 if (sql.includes('FROM StackCTRLIdentityEvidenceSnapshots')) return [[{
                     ID: 91,
                     CompanyID: 1,
+                    TenantKey: 'sunbird',
                     IsComplete: 1,
                     CollectionStatus: 'complete',
                     CollectedAt: new Date(),
@@ -266,6 +267,7 @@ test('Sunbird Identity adapter reads the latest complete saved StackCTRL evidenc
         capability: {
             profileKey: 'sunbird', sourceKey: 'identity', displayName: 'Identity Protection',
             isExpected: true, isEnabled: true, refreshMode: 'stored_only', freshnessThresholdMinutes: 60,
+            sourceTenantId: 'tenant',
             configuration: {}
         }
     });

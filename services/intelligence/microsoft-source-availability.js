@@ -1,4 +1,8 @@
-const MICROSOFT_SOURCE_KEYS = new Set(['identity', 'devices', 'security_alerts', 'email_security', 'applications', 'backup']);
+const MICROSOFT_SOURCE_KEYS = new Set([
+    'identity', 'devices', 'security_alerts', 'email_security', 'applications', 'backup',
+    'governance', 'compliance'
+]);
+const TENANT_SCOPED_SOURCE_KEYS = MICROSOFT_SOURCE_KEYS;
 
 function sameMicrosoftTenant(observed, expected) {
     const scope = String(expected || '').trim().toLowerCase();
@@ -30,4 +34,4 @@ function microsoftSourceReason(result = {}) {
     return 'unverified';
 }
 
-module.exports = { MICROSOFT_SOURCE_KEYS, microsoftSourceReason, sameMicrosoftTenant };
+module.exports = { MICROSOFT_SOURCE_KEYS, TENANT_SCOPED_SOURCE_KEYS, microsoftSourceReason, sameMicrosoftTenant };

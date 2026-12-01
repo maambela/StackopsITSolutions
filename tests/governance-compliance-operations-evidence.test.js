@@ -19,6 +19,7 @@ test('governance evidence excludes manual attestation rows from Azure input', ()
     const payload = buildGovernanceDashboardPayload({
         payload: {
             success: true,
+            sourceAudit: { complete: true, sources: { users: { status: 'available' }, roles: { status: 'available' } } },
             rows: [
                 { area: 'Access review', activity: 'Review users', dataSource: 'Microsoft Graph users', connected: true, status: 'Connected' },
                 { area: 'AI review', activity: 'AI policy', dataSource: 'Manual attestation', connected: false, status: 'Manual Review Required' },
@@ -38,6 +39,7 @@ test('compliance evidence excludes manual attestation controls from Azure input'
     const payload = buildComplianceDashboardPayload({
         payload: {
             success: true,
+            sourceAudit: { complete: true, sources: { identity: { status: 'available' } } },
             controls: [
                 { name: 'MFA on all accounts', area: 'Identity', insight: '🟢 MFA fully enforced', evidenceData: { total_users: 10 } },
                 { name: 'Password manager enforced', area: 'Credentials', insight: '🔴 Credential sprawl risk', evidenceData: { data_source: 'Manual Attestation / Configuration' } }
@@ -62,10 +64,18 @@ test('compliance persistence stores a short status and preserves the full insigh
     };
     const result = await createComplianceEvidenceStore({ pool, logger: silentLogger }).persistProcessedEvidence({
         companyId: 1,
-        payload: { success: true, controls: [{
+        payload: {
+            success: true,
+            sourceAudit: { complete: true, sources: { identity: { status: 'available' } } },
+            controls: [{
             name: 'MFA on all accounts', area: 'Identity', complianceStatus: 'Compliant',
-            insight, evidenceData: { total_users: 10 }
-        }] }
+            status: 'Passed', sourceStatus: 'available', evidenceCompleteness: 'complete',
+            insight, evidenceData: {
+                total_users: 10, status: 'Complete',
+                source_status: 'available', evidence_completeness: 'complete'
+            }
+            }]
+        }
     });
     assert.equal(result.isComplete, true);
     assert.equal(stored[7], 'Compliant');
@@ -186,6 +196,7 @@ test('blocked saved snapshots expose total, API, manual, status, and reason line
                 if (sql.includes('CompanyMicrosoftMapping')) return [[{ MicrosoftTenantID: 1 }]];
                 if (sql.includes(item.table)) return [[{
                     ID: 77,
+                    SourceAuditJson: { sourceTenantId: 'tenant-a' },
                     IsComplete: 0,
                     CollectionStatus: 'blocked',
                     EvidenceRecordCount: 0,
@@ -201,7 +212,16 @@ test('blocked saved snapshots expose total, API, manual, status, and reason line
         const result = await item.adapter({
             pool,
             companyId: 1,
-            capability: { sourceKey: item.sourceKey, displayName: item.displayName, profileKey: 'sunbird', refreshMode: 'stored_only', isExpected: true, isEnabled: true, configuration: {} }
+            capability: {
+                sourceKey: item.sourceKey,
+                displayName: item.displayName,
+                profileKey: 'sunbird',
+                ...(item.sourceKey !== 'operations' ? { sourceTenantId: 'tenant-a' } : {}),
+                refreshMode: 'stored_only',
+                isExpected: true,
+                isEnabled: true,
+                configuration: {}
+            }
         });
 
         assert.equal(result.status, 'missing');
@@ -229,6 +249,7 @@ test('latest complete API-connected snapshots are available to Enterprise adapte
                 if (sql.includes('CompanyMicrosoftMapping')) return [[{ MicrosoftTenantID: 1 }]];
                 if (sql.includes(item.snapshotTable)) return [[{
                     ID: 88,
+                    SourceAuditJson: { sourceTenantId: 'tenant-a' },
                     IsComplete: 1,
                     CollectionStatus: 'complete',
                     CollectedAt: new Date().toISOString(),
@@ -244,7 +265,16 @@ test('latest complete API-connected snapshots are available to Enterprise adapte
         const result = await item.adapter({
             pool,
             companyId: 1,
-            capability: { sourceKey: item.sourceKey, displayName: item.displayName, profileKey: 'sunbird', refreshMode: 'stored_only', isExpected: true, isEnabled: true, configuration: {} }
+            capability: {
+                sourceKey: item.sourceKey,
+                displayName: item.displayName,
+                profileKey: 'sunbird',
+                ...(item.sourceKey !== 'operations' ? { sourceTenantId: 'tenant-a' } : {}),
+                refreshMode: 'stored_only',
+                isExpected: true,
+                isEnabled: true,
+                configuration: {}
+            }
         });
 
         assert.equal(result.status, 'available');
@@ -260,7 +290,10 @@ test('dashboard_request and enterprise_refresh invoke all three evidence collect
     const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
     for (const domain of ['Governance', 'Compliance', 'Operations']) {
         assert.match(server, new RegExp(`persist${domain}DashboardEvidence\\(companyId, cached\\.payload, 'dashboard_request'`));
-        assert.match(server, new RegExp(`collectAndPersist${domain}Evidence\\(companyId, 'enterprise_refresh'\\)`));
+        const refreshCall = domain === 'Operations'
+            ? `collectAndPersist${domain}Evidence\\(companyId, 'enterprise_refresh'\\)`
+            : `collectAndPersist${domain}Evidence\\(companyId, 'enterprise_refresh', collectorContext\\)`;
+        assert.match(server, new RegExp(refreshCall));
     }
     assert.match(server, /GOVERNANCE_EVIDENCE_COLLECTION_INTERVAL_MS \|\| \(30 \* 60 \* 1000\)/);
     assert.match(server, /COMPLIANCE_EVIDENCE_COLLECTION_INTERVAL_MS \|\| \(30 \* 60 \* 1000\)/);

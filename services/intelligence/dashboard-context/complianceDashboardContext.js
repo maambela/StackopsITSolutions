@@ -3,13 +3,19 @@ const { asArray, buildContext, payloadFromSource } = require('./common');
 function buildComplianceDashboardContext(source) {
     const payload = payloadFromSource(source);
     const controls = asArray(payload.controls || payload.evidence || payload.items);
-    const failedControls = controls.filter(control => /fail|non.?compliant|attention|open/i.test(String(control.status || control.result || '')));
+    const summary = payload.summary || source.metrics || {};
+    const failedControls = controls.filter(control =>
+        control.evidenceCompleteness === 'verified'
+        && /fail|non.?compliant/i.test(String(control.complianceStatus || control.status || control.result || ''))
+    );
     return buildContext(source, {
-        dashboardMetrics: payload.summary || source.metrics || {},
+        dashboardMetrics: summary,
         calculatedIndicators: {
             ...(payload.calculatedIndicators || payload.scores || {}),
             failedControlCount: failedControls.length,
-            complianceValidationAvailable: controls.length > 0
+            complianceValidationAvailable: summary.complianceScoreStatus === 'complete' || summary.complianceScoreStatus === 'partial',
+            scoreCoveragePercent: summary.scoreCoveragePercent ?? null,
+            assessmentStatus: summary.assessmentStatus || 'insufficient_evidence'
         },
         evidenceLists: {
             controls,

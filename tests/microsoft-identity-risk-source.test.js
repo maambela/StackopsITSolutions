@@ -6,6 +6,7 @@ const {
     fetchGraphCollection,
     fetchMicrosoftIdentityRiskEvidence
 } = require('../services/intelligence/microsoft-identity-risk-source');
+const { createGraphCapabilityCooldown } = require('../services/intelligence/microsoft-graph-capabilities');
 
 function response({ status = 200, body = {} } = {}) {
     return {
@@ -68,4 +69,38 @@ test('identity risk collection marks repeated Graph next links as partial', asyn
     assert.equal(result.status, 'partial');
     assert.equal(result.recordsFetched, 1);
     assert.match(result.warnings.join(' '), /repeated or invalid next link/);
+});
+
+test('suppresses repeat unlicensed risk probes only within the same company, tenant, app and source', async () => {
+    let now = 100;
+    let requests = 0;
+    const cooldown = createGraphCapabilityCooldown({ now: () => now, cooldownMs: 1000 });
+    const options = {
+        companyId: 1, tenantId: 'tenant-a', applicationId: 'app-a',
+        path: IDENTITY_RISK_ENDPOINTS.riskyUsers, token: 'fixture-token',
+        capabilityCooldown: cooldown,
+        graph: async () => {
+            requests++;
+            return {
+                ok: false, value: [], recordsFetched: 0, hasMore: false, warnings: [],
+                httpStatus: 403, errorDetail: 'Your tenant is not licensed for this feature.'
+            };
+        }
+    };
+
+    assert.equal((await fetchGraphCollection(options)).status, 'unavailable');
+    assert.equal((await fetchGraphCollection(options)).errorCode, 'GRAPH_RISK_SOURCE_UNLICENSED');
+    assert.equal(requests, 1);
+    await fetchGraphCollection({ ...options, companyId: 2 });
+    assert.equal(requests, 2);
+
+    now += 1000;
+    await fetchGraphCollection({
+        ...options,
+        graph: async () => {
+            requests++;
+            return { ok: true, value: [], warnings: [], httpStatus: 200 };
+        }
+    });
+    assert.equal(requests, 3);
 });

@@ -13,6 +13,14 @@ test('backup evidence metrics and row count align with dashboard model', () => {
     const payload = buildBackupDashboardPayload({
         payload: {
             success: true,
+            sourceAudit: {
+                complete: true,
+                reports: {
+                    oneDrive: { available: true },
+                    sharePoint: { available: true },
+                    exchange: { available: true }
+                }
+            },
             summary: { totalStorageGB: 120, oneDriveStorageGB: 40, sharePointStorageGB: 50, exchangeStorageGB: 30, activeUsersCount: 12, inactiveUsersCount: 3, servicesCovered: 3 },
             storage: {
                 byService: { onedrive: 40, sharepoint: 50, exchange: 30 },
@@ -24,7 +32,8 @@ test('backup evidence metrics and row count align with dashboard model', () => {
     });
     const evidence = deriveBackupEvidence(payload);
     assert.equal(evidence.dashboardMetrics.totalStorageGB, 120);
-    assert.equal(evidence.dashboardMetrics.backupCoverageScore, 100);
+    assert.equal(evidence.dashboardMetrics.usageReportCoveragePercent, 100);
+    assert.equal(evidence.dashboardMetrics.backupCoverageScore, null);
     assert.equal(evidence.evidenceRows.length, 2);
     assert.equal(evidence.isComplete, true);
 });
@@ -37,6 +46,10 @@ test('applications evidence stores one row per application', () => {
                 { id: 'app-1', displayName: 'App One', isExternal: true, scopeCount: 12, roleCount: 4, userCount: 25 },
                 { id: 'app-2', displayName: 'App Two', isExternal: false, scopeCount: 2, roleCount: 1, userCount: 5 }
             ],
+            evidenceCompleteness: {
+                applicationInventory: { status: 'complete', expectedCount: 2 },
+                assignments: { status: 'complete', expectedApplications: 2, completedApplications: 2 }
+            },
             userCount: 100,
             groupCount: 20
         }
@@ -44,7 +57,9 @@ test('applications evidence stores one row per application', () => {
     const evidence = deriveApplicationsEvidence(payload);
     assert.equal(evidence.evidenceRows.length, 2);
     assert.equal(evidence.dashboardMetrics.totalApplications, 2);
+    assert.equal(evidence.dashboardMetrics.applicationRecordsCollected, 2);
     assert.equal(evidence.dashboardMetrics.externalApplications, 1);
+    assert.notEqual(evidence.dashboardMetrics.applicationGovernanceScore, null);
     assert.equal(evidence.isComplete, true);
 });
 

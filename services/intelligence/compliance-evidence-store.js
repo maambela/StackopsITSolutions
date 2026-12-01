@@ -68,37 +68,61 @@ function mysqlDateTime(value) {
 }
 
 function complianceSourceId(control, index) {
-    return String(`${control.area || 'area'}:${control.name || 'control'}`).slice(0, 255) || `control-${index + 1}`;
+    return String(control.controlId || control.sourceId || control.id || `control-${index + 1}`).slice(0, 255);
 }
 
 function deriveComplianceEvidence(payload = {}) {
     const dashboardSource = buildComplianceDashboardSource({
         controls: payload.controls || [],
-        summary: payload.summary || payload.dashboardMetrics || {}
+        summary: payload.summary || payload.dashboardMetrics || {},
+        sourceAudit: payload.sourceAudit || {}
     });
     const metrics = dashboardSource.dashboardMetrics;
-    const riskEngine = buildRiskEngine({
+    const sourceAudit = payload.sourceAudit || {};
+    const sourceStatuses = Object.values(sourceAudit.sources || {});
+    const sourceCollectionComplete = sourceAudit.complete === true
+        && sourceStatuses.length > 0
+        && sourceStatuses.every(source => source?.status === 'available' || source?.complete === true);
+    const riskEngine = sourceCollectionComplete && metrics.complianceScore !== null ? buildRiskEngine({
         sources: [{ sourceKey: 'compliance', status: 'available', isExpected: true, metrics, dashboardMetrics: metrics }],
         dataCompleteness: { score: 100 }
-    });
-    const stackctrlHealthScore = riskEngine.domainHealthScores.compliance;
-    const stackctrlRiskScore = riskEngine.domainRiskScores.compliance;
+    }) : null;
+    const stackctrlHealthScore = riskEngine?.domainHealthScores.compliance ?? null;
+    const stackctrlRiskScore = riskEngine?.domainRiskScores.compliance ?? null;
     const dashboardMetrics = { ...metrics, stackctrlRiskScore, stackctrlHealthScore };
-    const evidenceRows = dashboardSource.controls.map((control, index) => ({
+    const usedSourceIds = new Set();
+    const evidenceRows = dashboardSource.controls.map((control, index) => {
+        const baseSourceId = complianceSourceId(control, index);
+        const sourceId = usedSourceIds.has(baseSourceId)
+            ? `${baseSourceId.slice(0, 230)}-${index + 1}`
+            : baseSourceId;
+        usedSourceIds.add(sourceId);
+        return {
         kind: 'control',
-        sourceId: complianceSourceId(control, index),
+        sourceId,
         title: String(control.name || 'Compliance control').slice(0, 500),
         area: control.area || null,
         status: String(control.complianceStatus || 'unknown').slice(0, 50),
         processed: control
-    }));
+        };
+    });
     const omittedRecordCount = metrics.manualControlsExcluded || 0;
-    const sourceSucceeded = payload.success !== false;
-    const isComplete = sourceSucceeded && evidenceRows.length > 0;
-    const incompleteReason = !sourceSucceeded
+    const sourceSucceeded = payload.success === true;
+    const isComplete = sourceSucceeded && sourceCollectionComplete;
+    const hasNoApiEvidence = evidenceRows.length === 0 && omittedRecordCount > 0;
+    const collectionStatus = hasNoApiEvidence
+        ? 'blocked'
+        : !sourceSucceeded
+        ? 'failed'
+        : isComplete && evidenceRows.length === 0
+            ? 'complete_empty'
+            : isComplete ? 'complete' : 'completed_with_warnings';
+    const incompleteReason = hasNoApiEvidence
+        ? 'No API-connected evidence rows found after filtering manual evidence.'
+        : !sourceSucceeded
         ? 'The processed Compliance Validation dashboard did not complete successfully.'
-        : evidenceRows.length === 0
-            ? 'No API-connected evidence rows found after filtering manual evidence.'
+        : !sourceCollectionComplete
+            ? 'One or more compliance evidence sources were unavailable or unverified.'
             : null;
     return {
         evidenceRows,
@@ -107,9 +131,9 @@ function deriveComplianceEvidence(payload = {}) {
         stackctrlHealthScore,
         expectedRecordCount: evidenceRows.length,
         omittedRecordCount,
-        completenessPercent: isComplete ? 100 : 0,
+        completenessPercent: isComplete ? 100 : (dashboardMetrics.scoreCoveragePercent ?? 0),
         isComplete,
-        collectionStatus: isComplete ? 'complete' : 'blocked',
+        collectionStatus,
         incompleteReason
     };
 }
@@ -141,6 +165,9 @@ function createComplianceEvidenceStore({ pool, logger = console, now = () => new
         try {
             if (typeof connection.beginTransaction === 'function') await connection.beginTransaction();
             const metrics = evidence.dashboardMetrics;
+            const legacyComplianceScore = Number.isFinite(Number(metrics.complianceScore))
+                ? Number(metrics.complianceScore)
+                : 0;
             const [snapshotResult] = await connection.query(
                 `INSERT INTO StackCTRLComplianceEvidenceSnapshots
                  (CompanyID, TenantKey, CollectionTrigger, SourceEndpoint, CollectionStatus, IsComplete,
@@ -156,9 +183,21 @@ function createComplianceEvidenceStore({ pool, logger = console, now = () => new
                     mysqlDateTime(collectedAt), mysqlDateTime(payload?.fetchedAt || collectedAt),
                     evidence.evidenceRows.length, evidence.expectedRecordCount, evidence.omittedRecordCount, evidence.completenessPercent,
                     metrics.totalControls, metrics.apiControls, metrics.manualControlsExcluded, metrics.failingControls,
-                    metrics.partialControls, metrics.passingControls, metrics.complianceScore, metrics.recommendationsCount,
+                    metrics.partialControls, metrics.passingControls, legacyComplianceScore, metrics.recommendationsCount,
                     evidence.stackctrlRiskScore, evidence.stackctrlHealthScore, JSON.stringify(metrics),
-                    JSON.stringify({ source: 'stackctrl_processed_compliance_dashboard', collectionTrigger, sourceEndpoint, sourcePayloadRowCount: metrics.totalControls, apiConnectedRowsKept: evidence.evidenceRows.length, manualRowsExcluded: evidence.omittedRecordCount, collectionStatus: evidence.collectionStatus, isComplete: evidence.isComplete, incompleteReason: evidence.incompleteReason, credentialSource: 'environment' }),
+                    JSON.stringify({
+                        source: 'stackctrl_processed_compliance_dashboard',
+                        tenantId: payload?.sourceAudit?.sourceTenantId || payload?.sourceTenantId || null,
+                        collectionTrigger,
+                        sourceEndpoint,
+                        sourceAudit: payload?.sourceAudit || null,
+                        sourcePayloadRowCount: metrics.totalControls,
+                        apiConnectedRowsKept: metrics.apiControls,
+                        manualRowsExcluded: evidence.omittedRecordCount,
+                        collectionStatus: evidence.collectionStatus,
+                        isComplete: evidence.isComplete,
+                        incompleteReason: evidence.incompleteReason
+                    }),
                     crypto.createHash('sha256').update(JSON.stringify({ rows: evidence.evidenceRows, dashboardMetrics: metrics })).digest('hex'),
                     evidence.incompleteReason,
                     evidence.incompleteReason

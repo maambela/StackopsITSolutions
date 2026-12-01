@@ -18,14 +18,20 @@ function buildGovernanceDashboardPayload({
 
     const dashboardSource = buildGovernanceDashboardSource({
         rows: payload.rows || [],
-        summary: payload.summary || {}
+        summary: payload.summary || {},
+        sourceFetchedAt: payload.fetchedAt
     });
+    const collectionStatus = payload.success === false
+        ? 'failed'
+        : payload.sourceAudit?.complete === true
+            ? (warnings.length ? 'completed_with_warnings' : 'complete')
+            : 'completed_with_warnings';
 
     return {
         success,
         tenant: tenantKey,
         fetchedAt: collectedAt,
-        collectionStatus: warnings.length ? 'completed_with_warnings' : 'complete',
+        collectionStatus,
         warnings: [...new Set(warnings)],
         sourceAudit: {
             ...(payload.sourceAudit || {}),

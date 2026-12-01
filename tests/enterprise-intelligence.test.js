@@ -186,6 +186,7 @@ test('Email Security adapter freshness comes from Email evidence freshness', asy
                     CreatedAt: '2026-06-25T09:31:00.000Z',
                     EvidenceRecordCount: 1,
                     OmittedRecordCount: 0,
+                    SourceAuditJson: { sourceTenantId: 'tenant-1' },
                     DashboardMetricsJson: JSON.stringify({ activeThreats: 1 })
                 }]];
             }
@@ -210,6 +211,7 @@ test('Email Security adapter freshness comes from Email evidence freshness', asy
             isExpected: true,
             isEnabled: true,
             profileKey: 'sunbird',
+            sourceTenantId: 'tenant-1',
             refreshMode: 'stored_only',
             freshnessThresholdMinutes: 60
         }
@@ -235,6 +237,7 @@ test('Email Security adapter surfaces latest collection error when refresh has f
                     CollectionStatus: 'failed',
                     CollectedAt: '2026-06-25T10:00:00.000Z',
                     EvidenceRecordCount: 0,
+                    SourceAuditJson: { sourceTenantId: 'tenant-1' },
                     DashboardMetricsJson: JSON.stringify({}),
                     IncompleteReason: 'Email evidence collection did not complete.',
                     ErrorMessage: 'Graph mailbox audit endpoint returned 403'
@@ -252,6 +255,7 @@ test('Email Security adapter surfaces latest collection error when refresh has f
             isExpected: true,
             isEnabled: true,
             profileKey: 'sunbird',
+            sourceTenantId: 'tenant-1',
             refreshMode: 'stored_only',
             freshnessThresholdMinutes: 60
         }
@@ -3451,7 +3455,7 @@ test('Security Alerts adapter uses actual evidence freshness timestamp', async (
     const pool = {
         async query(sql, params) {
             if (/CompanyMicrosoftMapping/i.test(sql)) return [[{ MicrosoftTenantID: 1 }], []];
-            if (/IsComplete\s*=\s*1[\s\S]*CollectionStatus\s+IN/i.test(sql)) {
+            if (/FROM StackCTRLSecurityEvidenceSnapshots/i.test(sql)) {
                 return [[{
                     ID: 990,
                     CompanyID: params?.[0] || 1,
@@ -3463,6 +3467,7 @@ test('Security Alerts adapter uses actual evidence freshness timestamp', async (
                     EvidenceRecordCount: 1,
                     ExpectedRecordCount: 1,
                     OmittedRecordCount: 0,
+                    SourceAuditJson: { sourceTenantId: 'tenant-a' },
                     DashboardMetricsJson: { totalAlerts: 1, highSeverityAlerts: 1 }
                 }], []];
             }
@@ -3486,6 +3491,7 @@ test('Security Alerts adapter uses actual evidence freshness timestamp', async (
             isExpected: true,
             isEnabled: true,
             profileKey: 'sunbird',
+            sourceTenantId: 'tenant-a',
             refreshMode: 'stored_only',
             freshnessThresholdMinutes: 120
         }
@@ -3500,7 +3506,6 @@ test('Security Alerts adapter surfaces latest failed collection error', async ()
     const pool = {
         async query(sql) {
             if (/CompanyMicrosoftMapping/i.test(sql)) return [[{ MicrosoftTenantID: 1 }], []];
-            if (/IsComplete\s*=\s*1[\s\S]*CollectionStatus\s+IN/i.test(sql)) return [[], []];
             if (/FROM StackCTRLSecurityEvidenceSnapshots/i.test(sql)) {
                 return [[{
                     ID: 991,
@@ -3510,6 +3515,7 @@ test('Security Alerts adapter surfaces latest failed collection error', async ()
                     CollectedAt: '2026-06-25T10:00:00.000Z',
                     SourceFetchedAt: '2026-06-25T10:00:00.000Z',
                     EvidenceRecordCount: 0,
+                    SourceAuditJson: { sourceTenantId: 'tenant-a' },
                     DashboardMetricsJson: {},
                     IncompleteReason: 'Security evidence collection did not complete.',
                     ErrorMessage: 'Microsoft Graph security alerts endpoint returned 403'
@@ -3527,6 +3533,7 @@ test('Security Alerts adapter surfaces latest failed collection error', async ()
             isExpected: true,
             isEnabled: true,
             profileKey: 'sunbird',
+            sourceTenantId: 'tenant-a',
             refreshMode: 'stored_only',
             freshnessThresholdMinutes: 120
         }

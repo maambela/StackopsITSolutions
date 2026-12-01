@@ -12,7 +12,8 @@ function buildApplicationsDashboardPayload({
         applicationsRows: payload.applications || [],
         summary: payload.summary || {},
         userCount: payload.userCount,
-        groupCount: payload.groupCount
+        groupCount: payload.groupCount,
+        evidenceCompleteness: payload.evidenceCompleteness || payload.sourceAudit?.evidenceCompleteness || {}
     });
     return {
         success,

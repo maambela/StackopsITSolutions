@@ -27,7 +27,17 @@ test('hunting route authorizes an operator, validates selectors and limits calls
             tokenRequests++;
             return 'mock-token';
         },
-        runMicrosoftSecurityHuntingQuery: async () => ({ results: [] })
+        getMicrosoftGraphCredentials: async () => ({ clientId: 'app-1' }),
+        assertSharedGraphTenantForCompany: async companyId => {
+            assert.equal(companyId, 7);
+            return 'tenant-1';
+        },
+        runMicrosoftSecurityHuntingQuery: async options => {
+            assert.equal(options.companyId, 7);
+            assert.equal(options.tenantId, 'tenant-1');
+            assert.equal(options.applicationId, 'app-1');
+            return { results: [] };
+        }
     });
     async function request(queryId, role = 'admin', id = 1) {
         const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json() {}, set() {} };
@@ -151,6 +161,30 @@ test('runHuntingQuery reports Graph permission and invalid response errors', asy
         }),
         error => error.code === 'INVALID_SECURITY_HUNTING_RESPONSE'
     );
+});
+
+test('suppresses only repeated unsupported table probes for the same verified Graph scope', async () => {
+    let calls = 0;
+    const scope = {
+        companyId: 71001, tenantId: 'tenant-hunting-a', applicationId: 'app-hunting-a'
+    };
+    const unsupported = {
+        ok: false,
+        status: 400,
+        async json() {
+            return { error: { message: "Failed to resolve table named 'EmailEvents'" } };
+        }
+    };
+    const options = {
+        ...scope, token: 'hunting-capability-fixture', queryId: 'emailDetections30d',
+        fetchImpl: async () => { calls++; return unsupported; }
+    };
+    await assert.rejects(runMicrosoftSecurityHuntingQuery(options), error => error.status === 400);
+    await assert.rejects(
+        runMicrosoftSecurityHuntingQuery({ ...options, fetchImpl: async () => assert.fail('cooldown must suppress dispatch') }),
+        error => error.code === 'GRAPH_HUNTING_TABLE_UNAVAILABLE'
+    );
+    assert.equal(calls, 1);
 });
 
 test('runHuntingQuery enforces its timeout and marks the 100-row response cap', async () => {

@@ -217,9 +217,11 @@ function createEmailEvidenceStore({ pool, logger = console, now = () => new Date
                     JSON.stringify(evidence.mostTargetedUsers), evidence.stackctrlRiskScore, evidence.stackctrlHealthScore,
                     JSON.stringify(metrics), JSON.stringify({
                         source: 'stackctrl_processed_email_dashboard',
+                        sourceTenantId: payload?.sourceTenantId || payload?.sourceAudit?.sourceTenantId || null,
                         dashboardFetchedAt: payload?.fetchedAt || null,
                         collectionTrigger,
                         sourceEndpoint,
+                        sourceAudit: payload?.sourceAudit || null,
                         credentialSource: 'environment',
                         credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)'
                     }),

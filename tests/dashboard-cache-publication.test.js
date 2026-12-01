@@ -119,14 +119,23 @@ test('Applications dashboard payload retains the resolved tenant after assignmen
     assert.equal(payload.applications[0].userCount, 2);
 });
 
-test('cache-only Backup validation accepts partial report payloads but rejects unusable legacy shapes', () => {
+test('cache-only Backup validation requires complete report availability and rejects unusable legacy shapes', () => {
     const isComplete = vm.runInNewContext(
         `${extract('function isBackupRecoveryPayloadComplete(', "\napp.get('/api/db/backup-recovery'")}\nisBackupRecoveryPayloadComplete;`
     );
     assert.equal(isComplete({
         success: true,
         summary: { servicesCovered: 1 },
-        sourceAudit: { reports: { oneDrive: { available: true }, sharePoint: { available: false }, exchange: { available: false } } },
+        sourceAudit: { complete: false, reports: { oneDrive: { available: true }, sharePoint: { available: false }, exchange: { available: false } } },
+        storage: { sites: [], users: [], inactiveUsers: [] }
+    }), false);
+    assert.equal(isComplete({
+        success: true,
+        summary: { servicesCovered: 3 },
+        sourceAudit: {
+            complete: true,
+            reports: { oneDrive: { available: true }, sharePoint: { available: true }, exchange: { available: true } }
+        },
         storage: { sites: [], users: [], inactiveUsers: [] }
     }), true);
     assert.equal(isComplete({ success: true, summary: {}, storage: { sites: [], users: [] } }), false);

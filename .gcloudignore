@@ -21,15 +21,18 @@ node_modules/
 .codex*
 .vscode/
 app.yaml
+/StackCTRL Cloudflare Alerting and Zone Coverage.docx
+**/~$*
 docs/
 scripts/
 tests/
 tmp/
-output/**
-!output/pdf/
-!output/pdf/stackctrl-architecture.pdf
-sql/**
-!sql/stackctrl-enterprise-intelligence.sql
+/output/*
+!/output/pdf/
+/output/pdf/*
+!/output/pdf/stackctrl-architecture.pdf
+/sql/*
+!/sql/stackctrl-enterprise-intelligence.sql
 **/*.log
 **/*.err
 **/*.csv
@@ -39,3 +42,8 @@ sql/**
 **/studio_results_*.json
 **/*_results.json
 microsoft_signin_handoff.txt
+Images/Accesories.png
+Images/Hardwarefix.png
+Images/MoreProqPilot.png
+Images/Onboarding procurement.png
+Images/WhatsAppEmergencyAlerts.png

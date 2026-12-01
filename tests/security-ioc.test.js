@@ -67,6 +67,7 @@ test('stored Security Alerts removes legacy non-IOC and placeholder indicator ro
         EvidenceRecordCount: 3,
         ExpectedRecordCount: 3,
         OmittedRecordCount: 0,
+        SourceAuditJson: { sourceTenantId: 'tenant-a' },
         DashboardMetricsJson: {}
     };
     const evidence = [
@@ -92,6 +93,7 @@ test('stored Security Alerts removes legacy non-IOC and placeholder indicator ro
             isExpected: true,
             isEnabled: true,
             profileKey: 'sunbird',
+            sourceTenantId: 'tenant-a',
             refreshMode: 'stored_only',
             freshnessThresholdMinutes: 120
         }

@@ -7379,7 +7379,7 @@ function renderSunbirdBackupShell() {
                 </button>
                 <div>
                     <h2>Backup & Recovery</h2>
-                    <p>Microsoft 365 storage, activity, coverage, and recovery evidence.</p>
+                    <p>Microsoft 365 usage reports for storage and activity; backup configuration and recovery readiness require separate evidence.</p>
                 </div>
                 <div class="sunbird-id-microsoft-badge" aria-label="Microsoft Solutions">
                     <span class="sunbird-id-ms-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
@@ -7504,41 +7504,40 @@ function normalizeSunbirdBackupData(data = {}) {
     const reportAvailability = payload.sourceAudit?.reports || storage.sourceAvailability || null;
     const hasReportAvailability = reportAvailability && typeof reportAvailability === 'object';
     const reportAvailable = key => {
-        if (!hasReportAvailability) return true;
+        if (!hasReportAvailability) return null;
         const status = reportAvailability[key];
-        return typeof status === 'boolean' ? status : status?.available === true;
+        if (typeof status === 'boolean') return status;
+        if (typeof status?.available === 'boolean') return status.available;
+        return null;
     };
-    const allReportsAvailable = ['oneDrive', 'sharePoint', 'exchange'].every(reportAvailable);
-    const activityCoverageComplete = reportAvailable('oneDrive') && reportAvailable('exchange');
+    const availability = Object.fromEntries(['oneDrive', 'sharePoint', 'exchange'].map(key => [key, reportAvailable(key)]));
+    const allReportsKnown = Object.values(availability).every(value => typeof value === 'boolean');
+    const allReportsAvailable = allReportsKnown && Object.values(availability).every(Boolean);
+    const activityCoverageComplete = availability.oneDrive === true && availability.exchange === true;
     const hasSummaryMetric = key => Object.prototype.hasOwnProperty.call(summary, key);
     const serviceValue = (summaryKey, serviceKey, availabilityKey) => {
-        if (hasSummaryMetric(summaryKey)) return summary[summaryKey];
-        if (!reportAvailable(availabilityKey)) return null;
-        return byService[serviceKey] ?? 0;
+        if (availability[availabilityKey] !== true) return null;
+        if (hasSummaryMetric(summaryKey)) return summary[summaryKey] ?? null;
+        return byService[serviceKey] ?? null;
     };
     const users = Array.isArray(storage.users) ? storage.users : [];
     const sites = Array.isArray(storage.sites) ? storage.sites : [];
     const inactiveUsers = Array.isArray(storage.inactiveUsers) ? storage.inactiveUsers : [];
-    const inactiveUsersCount = !activityCoverageComplete
-        ? null
-        : (hasSummaryMetric('inactiveUsersCount')
-            ? summary.inactiveUsersCount
-            : (inactiveUsers.length
-            ? new Set(inactiveUsers.map(user => String(user.user || '').toLowerCase()).filter(Boolean)).size
-            : users.filter(user => user.lastActivity && getSunbirdBackupActivityAge(user.lastActivity) > 30).length));
+    const inactiveUsersCount = activityCoverageComplete && hasSummaryMetric('inactiveUsersCount')
+        ? summary.inactiveUsersCount ?? null
+        : null;
     const oneDriveStorageGB = serviceValue('oneDriveStorageGB', 'onedrive', 'oneDrive');
     const sharePointStorageGB = serviceValue('sharePointStorageGB', 'sharepoint', 'sharePoint');
     const exchangeStorageGB = serviceValue('exchangeStorageGB', 'exchange', 'exchange');
-    const totalStorageGB = hasSummaryMetric('totalStorageGB')
-        ? summary.totalStorageGB
-        : (!allReportsAvailable || [oneDriveStorageGB, sharePointStorageGB, exchangeStorageGB].some(value => value == null)
-            ? null
-            : Number((oneDriveStorageGB + sharePointStorageGB + exchangeStorageGB).toFixed(1)));
-    const servicesCovered = hasSummaryMetric('servicesCovered')
-        ? summary.servicesCovered
-        : (hasReportAvailability
-            ? ['oneDrive', 'sharePoint', 'exchange'].filter(reportAvailable).length
-            : 3);
+    const totalStorageGB = allReportsAvailable
+        ? (hasSummaryMetric('totalStorageGB')
+            ? summary.totalStorageGB ?? null
+            : [oneDriveStorageGB, sharePointStorageGB, exchangeStorageGB].some(value => value == null)
+                ? null
+                : Number((oneDriveStorageGB + sharePointStorageGB + exchangeStorageGB).toFixed(1)))
+        : null;
+    const servicesCovered = allReportsKnown ? Object.values(availability).filter(Boolean).length : null;
+    const usageReportCoveragePercent = allReportsKnown ? Math.round((servicesCovered / 3) * 100) : null;
     return {
         ...payload,
         summary: {
@@ -7549,10 +7548,13 @@ function normalizeSunbirdBackupData(data = {}) {
             exchangeStorageGB,
             activeUsersCount: !activityCoverageComplete
                 ? null
-                : (hasSummaryMetric('activeUsersCount') ? summary.activeUsersCount : users.filter(user => user.lastActivity).length),
+                : (hasSummaryMetric('activeUsersCount') ? summary.activeUsersCount ?? null : null),
             inactiveUsersCount,
             servicesCovered,
-            backupConfigured: summary.backupConfigured ?? null
+            usageReportCoveragePercent,
+            sourceAvailability: availability,
+            reportSourceDates: payload.reportSourceDates || payload.sourceAudit?.reportSourceDates || null,
+            backupConfigured: null
         },
         storage: {
             ...storage,
@@ -7566,7 +7568,7 @@ function normalizeSunbirdBackupData(data = {}) {
             inactiveUsers,
             inactiveUserStorageGB: Object.prototype.hasOwnProperty.call(storage, 'inactiveUserStorageGB')
                 ? (activityCoverageComplete ? storage.inactiveUserStorageGB : null)
-                : (activityCoverageComplete ? 0 : null)
+                : null
         },
         activityCoverageComplete,
         insights: Array.isArray(payload.insights) ? payload.insights : []
@@ -7587,38 +7589,35 @@ function buildSunbirdBackupModel(data = cachedSunbirdBackupData) {
         ? userRows.filter(row => row.lastActivity && row.activityAge > 30)
         : [];
     const highStorageRows = rows.filter(row => row.storageGB >= 20);
-    const staleRows = rows.filter(row => row.lastActivity && row.activityAge > 90);
+    const staleRows = rows.filter(row => row.activityAge !== null && row.activityAge > 90);
     const serviceRows = [
         { service: 'OneDrive', storageGB: normalized.summary.oneDriveStorageGB },
         { service: 'SharePoint', storageGB: normalized.summary.sharePointStorageGB },
         { service: 'Exchange', storageGB: normalized.summary.exchangeStorageGB }
     ];
-    const backupCoverageScore = Math.round(((normalized.summary.servicesCovered || 0) / 3) * 100);
+    const usageReportCoveragePercent = normalized.summary.usageReportCoveragePercent;
     const reports = normalized.sourceAudit?.reports || normalized.storage.sourceAvailability;
     const hasReportAvailability = reports && typeof reports === 'object';
-    const allReportsAvailable = !hasReportAvailability || ['oneDrive', 'sharePoint', 'exchange'].every(key => {
+    const allReportsAvailable = hasReportAvailability && ['oneDrive', 'sharePoint', 'exchange'].every(key => {
         const status = reports[key];
         return typeof status === 'boolean' ? status : status?.available === true;
     });
-    const dataExposureRiskScore = allReportsAvailable
-        && (!hasReportAvailability || normalized.storage.inactiveUserStorageGB != null)
-        ? Math.min(100, Math.round((inactiveRows.length * 3) + (highStorageRows.length * 5) + (normalized.storage.inactiveUserStorageGB || 0) / 10))
-        : null;
-    const recommendations = buildSunbirdBackupRecommendations(normalized, { inactiveRows, highStorageRows, staleRows, backupCoverageScore, dataExposureRiskScore });
+    const dataExposureRiskScore = null;
+    const recommendations = buildSunbirdBackupRecommendations(normalized, { inactiveRows, highStorageRows, staleRows, usageReportCoveragePercent, dataExposureRiskScore });
     return {
         ...normalized,
         rows,
         serviceRows,
         recommendations,
-        scores: { backupCoverageScore, dataExposureRiskScore },
+        scores: { usageReportCoveragePercent, backupCoverageScore: null, dataExposureRiskScore },
         evidence: {
             allRows: rows,
             serviceRows,
             inactiveRows,
             highStorageRows,
             staleRows,
-            topUsers: userRows.sort((a, b) => b.storageGB - a.storageGB).slice(0, 20),
-            topSites: rows.filter(row => row.service === 'SharePoint').sort((a, b) => b.storageGB - a.storageGB).slice(0, 10),
+            topUsers: userRows.sort((a, b) => (b.storageGB ?? -1) - (a.storageGB ?? -1)).slice(0, 20),
+            topSites: rows.filter(row => row.service === 'SharePoint').sort((a, b) => (b.storageGB ?? -1) - (a.storageGB ?? -1)).slice(0, 10),
             lastActivityBuckets: buildSunbirdBackupActivityBuckets(userRows),
             insights: normalized.insights,
             recommendations
@@ -7642,8 +7641,8 @@ function renderSunbirdBackupMetrics(model) {
     const metrics = [
         { label: 'Total Storage', value: formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB'), tone: model.summary.totalStorageGB > 1000 ? 'warn' : 'neutral', evidence: 'serviceRows' },
         { label: 'Active Users', value: formatSunbirdBackupValue(model.summary.activeUsersCount), tone: 'good', evidence: 'topUsers' },
-        { label: 'Inactive Users', value: formatSunbirdBackupValue(model.summary.inactiveUsersCount), tone: model.summary.inactiveUsersCount ? 'warn' : 'good', evidence: 'inactiveRows' },
-        { label: 'Coverage Score', value: `${model.scores.backupCoverageScore}%`, tone: model.scores.backupCoverageScore >= 100 ? 'good' : 'warn', evidence: 'recommendations' }
+        { label: 'Inactive Users', value: formatSunbirdBackupValue(model.summary.inactiveUsersCount), tone: model.summary.inactiveUsersCount == null ? 'neutral' : model.summary.inactiveUsersCount ? 'warn' : 'good', evidence: 'inactiveRows' },
+        { label: 'Usage report coverage', value: formatSunbirdBackupValue(model.scores.usageReportCoveragePercent, '%'), tone: model.scores.usageReportCoveragePercent == null ? 'neutral' : model.scores.usageReportCoveragePercent >= 100 ? 'good' : 'warn', evidence: 'recommendations' }
     ];
     el.innerHTML = metrics.map(metric => `
         <article class="sunbird-id-metric-card tone-${metric.tone}">
@@ -7662,8 +7661,8 @@ function renderSunbirdBackupInsights(model) {
         { title: 'Inactive data holders', value: model.evidence.inactiveRows.length, evidence: 'inactiveRows', tone: model.evidence.inactiveRows.length ? 'bad' : 'good' },
         { title: 'Top storage users', value: model.evidence.topUsers.length, evidence: 'topUsers', tone: 'neutral' },
         { title: 'Top SharePoint sites', value: model.evidence.topSites.length, evidence: 'topSites', tone: 'neutral' },
-        { title: 'Stale activity', value: model.evidence.staleRows.length, evidence: 'staleRows', tone: model.evidence.staleRows.length ? 'warn' : 'good' },
-        { title: 'Exposure risk score', value: `${model.scores.dataExposureRiskScore}%`, evidence: 'inactiveRows', tone: model.scores.dataExposureRiskScore > 50 ? 'bad' : 'warn' },
+        { title: 'Stale usage activity', value: model.evidence.staleRows.length, evidence: 'staleRows', tone: model.evidence.staleRows.length ? 'warn' : 'good' },
+        { title: 'Exposure risk score', value: formatSunbirdBackupValue(model.scores.dataExposureRiskScore, '%'), evidence: 'inactiveRows', tone: model.scores.dataExposureRiskScore == null ? 'neutral' : model.scores.dataExposureRiskScore > 50 ? 'bad' : 'warn' },
         { title: 'Recommendations', value: model.recommendations.length, evidence: 'recommendations', tone: 'warn' }
     ];
     el.innerHTML = insights.map((item, index) => `
@@ -7802,7 +7801,7 @@ function renderSunbirdBackupActivityFreshnessRadar(model) {
 }
 
 function renderSunbirdBackupHealthGraph(model) {
-    const coverage = model.scores.backupCoverageScore;
+    const coverage = model.scores.usageReportCoveragePercent;
     const active = model.summary.activeUsersCount;
     const inactive = model.summary.inactiveUsersCount;
     const activity = Number.isFinite(active) && Number.isFinite(inactive)
@@ -7811,9 +7810,9 @@ function renderSunbirdBackupHealthGraph(model) {
     const exposureRisk = model.scores.dataExposureRiskScore;
     return `
         <article class="sunbird-id-chart-card sunbird-id-health-card">
-            <h3>Recovery posture</h3>
+            <h3>Usage report availability</h3>
             ${[
-                { label: 'Coverage', value: coverage, tone: coverage >= 100 ? 'good' : 'warn' },
+                { label: 'Report sources', value: coverage, tone: coverage >= 100 ? 'good' : 'warn' },
                 { label: 'Activity', value: activity, tone: activity >= 75 ? 'good' : 'warn' },
                 { label: 'Exposure risk', value: exposureRisk, tone: exposureRisk <= 30 ? 'good' : exposureRisk <= 60 ? 'warn' : 'bad' }
             ].map(item => `
@@ -7872,11 +7871,11 @@ function renderSunbirdBackupTable(model = buildSunbirdBackupModel()) {
             <td data-label="Service"><span class="sunbird-id-role-list"><span>${escapeIdentityText(row.service)}</span></span></td>
             <td data-label="Name">${escapeIdentityText(row.name)}</td>
             <td data-label="Principal / URL">${escapeIdentityText(row.principal)}</td>
-            <td data-label="Storage">${escapeIdentityText(`${row.storageGB} GB`)}</td>
+            <td data-label="Storage">${escapeIdentityText(formatSunbirdBackupValue(row.storageGB, ' GB'))}</td>
             <td data-label="Files / Items">${escapeIdentityText(row.itemCount)}</td>
             <td data-label="Last Activity">${escapeIdentityText(row.lastActivity || 'N/A')}</td>
-            <td data-label="Activity Age">${escapeIdentityText(row.activityAge >= 999 ? 'Unknown' : `${row.activityAge} days`)}</td>
-            <td data-label="Risk"><span class="sunbird-id-risk ${row.risk === 'high' ? 'high' : row.risk === 'medium' ? 'medium' : 'safe'}">${escapeIdentityText(row.risk)}</span></td>
+            <td data-label="Activity Age">${escapeIdentityText(row.activityAge === null ? 'Unknown' : `${row.activityAge} days`)}</td>
+            <td data-label="Risk"><span class="sunbird-id-risk ${row.risk === 'high' || row.risk === 'medium' ? row.risk : row.risk === 'low' ? 'safe' : 'unknown'}">${escapeIdentityText(row.risk)}</span></td>
             <td data-label="Evidence"><button type="button" class="sunbird-id-evidence-btn" onclick='openSunbirdBackupRowEvidence(${JSON.stringify(row.id)})'>Open</button></td>
         </tr>
     `).join('');
@@ -7889,14 +7888,15 @@ function getFilteredSunbirdBackupRows(model = buildSunbirdBackupModel()) {
         if (search && !haystack.includes(search)) return false;
         if (sunbirdBackupTableState.service !== 'all' && row.service !== sunbirdBackupTableState.service) return false;
         if (sunbirdBackupTableState.activity !== 'all') {
+            if (row.activityAge === null) return false;
             const activeState = row.activityAge <= 30 ? 'active' : 'inactive';
             if (activeState !== sunbirdBackupTableState.activity) return false;
         }
         return true;
     }).sort((a, b) => {
-        if (sunbirdBackupTableState.sort === 'activity') return a.activityAge - b.activityAge;
+        if (sunbirdBackupTableState.sort === 'activity') return (a.activityAge ?? Infinity) - (b.activityAge ?? Infinity);
         if (sunbirdBackupTableState.sort === 'service') return a.service.localeCompare(b.service);
-        return b.storageGB - a.storageGB;
+        return (b.storageGB ?? -1) - (a.storageGB ?? -1);
     });
 }
 
@@ -7904,33 +7904,42 @@ function buildSunbirdBackupRows(data) {
     const rows = [];
     mergeSunbirdBackupUserRecords(data.storage.users || [], data.storage.inactiveUsers || []).forEach((user, index) => {
         const service = user.items !== undefined ? 'Exchange' : 'OneDrive';
-        const bytes = Number(user.storage || 0);
-        const storageGB = Number((bytes / (1024 ** 3)).toFixed(2));
+        const bytes = Number(user.storage);
+        const storageGB = user.storage === null || user.storage === undefined || user.storage === '' || !Number.isFinite(bytes)
+            ? null
+            : Number((bytes / (1024 ** 3)).toFixed(2));
         const lastActivity = user.lastActivity || '';
         rows.push({
-            id: `${service}-${index}-${user.user}`,
+            id: `${service}-${user.id || user.userId || user.userPrincipalName || user.user || `row-${index + 1}`}`,
             service,
             name: user.displayName || user.user || 'Unknown user',
             principal: user.user || 'N/A',
             storageGB,
-            itemCount: service === 'Exchange' ? `${user.items || 0} items` : `${user.files || 0} files`,
+            itemCount: service === 'Exchange' ? (user.items == null ? 'Unknown' : `${user.items} items`) : (user.files == null ? 'Unknown' : `${user.files} files`),
             lastActivity,
             activityAge: getSunbirdBackupActivityAge(lastActivity),
             risk: getSunbirdBackupRowRisk(storageGB, lastActivity),
             raw: user
         });
     });
+    const seenSiteIds = new Set();
     (data.storage.sites || []).forEach((site, index) => {
-        const bytes = Number(site.storage || 0);
-        const storageGB = Number((bytes / (1024 ** 3)).toFixed(2));
+        const sourceId = site.id || site.siteId || site.url || null;
+        const normalizedSourceId = sourceId ? String(sourceId).trim().toLowerCase() : null;
+        if (normalizedSourceId && seenSiteIds.has(normalizedSourceId)) return;
+        if (normalizedSourceId) seenSiteIds.add(normalizedSourceId);
+        const bytes = Number(site.storage);
+        const storageGB = site.storage === null || site.storage === undefined || site.storage === '' || !Number.isFinite(bytes)
+            ? null
+            : Number((bytes / (1024 ** 3)).toFixed(2));
         const lastActivity = site.lastActivity || '';
         rows.push({
-            id: `SharePoint-${index}-${site.url || site.owner}`,
+            id: `SharePoint-${sourceId || `row-${index + 1}`}`,
             service: 'SharePoint',
             name: site.owner || 'SharePoint site',
             principal: site.url || 'N/A',
             storageGB,
-            itemCount: `${site.files || 0} files`,
+            itemCount: site.files == null ? 'Unknown' : `${site.files} files`,
             lastActivity,
             activityAge: getSunbirdBackupActivityAge(lastActivity),
             risk: getSunbirdBackupRowRisk(storageGB, lastActivity),
@@ -7942,33 +7951,40 @@ function buildSunbirdBackupRows(data) {
 
 function mergeSunbirdBackupUserRecords(users, inactiveUsers) {
     const records = new Map();
+    const unidentified = [];
     [...users, ...inactiveUsers].forEach(user => {
-        const key = `${user.items !== undefined ? 'Exchange' : 'OneDrive'}:${String(user.user || user.displayName || '').toLowerCase()}`;
-        if (!key.endsWith(':')) records.set(key, user);
-        else records.set(`${key}${records.size}`, user);
+        const service = user.items !== undefined ? 'Exchange' : 'OneDrive';
+        const sourceId = user.id || user.userId || user.userPrincipalName || user.user || user.email || null;
+        if (!sourceId) {
+            unidentified.push(user);
+            return;
+        }
+        const key = `${service}:${String(sourceId).trim().toLowerCase()}`;
+        if (!records.has(key)) records.set(key, user);
     });
-    return Array.from(records.values());
+    return [...records.values(), ...unidentified];
 }
 
 function getSunbirdBackupActivityAge(value) {
-    if (!value) return 999;
+    if (!value) return null;
     const time = new Date(value).getTime();
-    if (!Number.isFinite(time)) return 999;
+    if (!Number.isFinite(time)) return null;
     return Math.max(0, Math.floor((Date.now() - time) / (24 * 60 * 60 * 1000)));
 }
 
 function getSunbirdBackupRowRisk(storageGB, lastActivity) {
     const age = getSunbirdBackupActivityAge(lastActivity);
-    if (age > 90 || storageGB >= 50) return 'high';
-    if (age > 30 || storageGB >= 20) return 'medium';
-    return 'safe';
+    if ((age !== null && age > 90) || (storageGB !== null && storageGB >= 50)) return 'high';
+    if ((age !== null && age > 30) || (storageGB !== null && storageGB >= 20)) return 'medium';
+    if (age === null || storageGB === null) return 'unknown';
+    return 'low';
 }
 
 function buildSunbirdBackupActivityBuckets(rows) {
     const userActivity = new Map();
     rows.forEach(row => {
         const key = String(row.principal || row.name || '').toLowerCase();
-        if (!key) return;
+        if (!key || row.activityAge === null) return;
         userActivity.set(key, Math.min(userActivity.get(key) ?? 999, row.activityAge));
     });
     return Array.from(userActivity.values()).reduce((acc, activityAge) => {
@@ -7983,29 +7999,31 @@ function buildSunbirdBackupActivityBuckets(rows) {
 function buildSunbirdBackupRecommendations(model, evidence) {
     const recs = [];
     if (!model.summary.backupConfigured) {
-        recs.push({ priority: 'critical', title: 'Validate external backup coverage', detail: 'Microsoft-native retention is visible, but external backup status is not confirmed by current Graph report data.' });
+        recs.push({ priority: 'critical', title: 'Verify backup configuration separately', detail: 'Microsoft 365 usage reports show storage and activity only; they do not confirm backup configuration, successful backups, or recovery readiness.' });
     }
     if (evidence.inactiveRows.length) {
-        recs.push({ priority: 'high', title: 'Review inactive users holding data', detail: `${evidence.inactiveRows.length} inactive or stale owner(s) still hold recoverable data.` });
+        recs.push({ priority: 'high', title: 'Review inactive users with reported data', detail: `${evidence.inactiveRows.length} inactive or stale user record(s) still appear in usage reports.` });
     }
     if (evidence.highStorageRows.length) {
         recs.push({ priority: 'medium', title: 'Monitor large storage holders', detail: `${evidence.highStorageRows.length} user/site record(s) exceed storage risk thresholds.` });
     }
-    if (evidence.backupCoverageScore < 100) {
-        recs.push({ priority: 'medium', title: 'Improve service coverage', detail: `${model.summary.servicesCovered || 0} of 3 Microsoft 365 service areas are currently represented.` });
+    if (evidence.usageReportCoveragePercent == null) {
+        recs.push({ priority: 'medium', title: 'Verify report source availability', detail: 'Source availability metadata is incomplete; usage report coverage cannot be calculated.' });
+    } else if (evidence.usageReportCoveragePercent < 100) {
+        recs.push({ priority: 'medium', title: 'Review missing usage reports', detail: `${model.summary.servicesCovered} of 3 Microsoft 365 usage report sources are available.` });
     }
     if (!recs.length) {
-        recs.push({ priority: 'low', title: 'Maintain backup evidence baseline', detail: 'Storage, activity, and service coverage are currently stable in cached Graph report data.' });
+        recs.push({ priority: 'low', title: 'Maintain usage-report monitoring', detail: 'Storage, activity, and source availability are currently stable in cached Microsoft Graph usage reports.' });
     }
     return recs;
 }
 
 function getSunbirdBackupEvidenceRows(evidenceKey, model = buildSunbirdBackupModel()) {
     if (evidenceKey === 'serviceRows') {
-        return model.serviceRows.map(row => ({ title: row.service, subtitle: `${row.storageGB || 0} GB`, meta: 'Microsoft Graph storage report' }));
+        return model.serviceRows.map(row => ({ title: row.service, subtitle: formatSunbirdBackupValue(row.storageGB, ' GB'), meta: 'Microsoft Graph usage report' }));
     }
     if (evidenceKey === 'insights') {
-        return (model.insights || []).map(item => ({ title: item.message || item.type || 'Insight', subtitle: item.detail || 'Backup insight', meta: item.type || 'info' }));
+        return (model.insights || []).map(item => ({ title: item.message || item.type || 'Usage report insight', subtitle: item.detail || 'Microsoft 365 usage-report evidence', meta: item.type || 'info' }));
     }
     if (evidenceKey === 'recommendations') {
         return model.recommendations.map(item => ({ title: item.title, subtitle: item.detail, meta: item.priority || 'medium' }));
@@ -8016,9 +8034,9 @@ function getSunbirdBackupEvidenceRows(evidenceKey, model = buildSunbirdBackupMod
     }
     const rows = model.evidence[evidenceKey] || model.rows || [];
     return rows.map(row => ({
-        title: row.name || row.service || 'Backup evidence',
-        subtitle: row.principal || `${row.storageGB || 0} GB`,
-        meta: `${row.service || ''} | ${row.storageGB || 0} GB | ${row.lastActivity || 'No activity'}`
+        title: row.name || row.service || 'Usage report evidence',
+        subtitle: row.principal || formatSunbirdBackupValue(row.storageGB, ' GB'),
+        meta: `${row.service || ''} | ${formatSunbirdBackupValue(row.storageGB, ' GB')} | ${row.lastActivity || 'No reported activity'}`
     }));
 }
 
@@ -8031,7 +8049,7 @@ function openSunbirdBackupEvidence(evidenceKey) {
         serviceRows: 'Storage by Service Evidence',
         inactiveRows: 'Inactive Users Holding Data',
         highStorageRows: 'Storage Growth Risk',
-        staleRows: 'Last Activity Risk',
+        staleRows: 'Stale Usage-Report Activity',
         topUsers: 'Top Users by Storage',
         topSites: 'Top SharePoint Sites by Storage',
         insights: 'Storage Insights',
@@ -8042,7 +8060,7 @@ function openSunbirdBackupEvidence(evidenceKey) {
         <div class="sunbird-id-modal-panel" role="dialog" aria-modal="true">
             <div class="sunbird-id-modal-header">
                 <div>
-                    <h3>${escapeIdentityText(titleMap[evidenceKey] || 'Backup Evidence')}</h3>
+                    <h3>${escapeIdentityText(titleMap[evidenceKey] || 'Usage Report Evidence')}</h3>
                     <p>${rows.length} evidence item${rows.length === 1 ? '' : 's'} matched this set.</p>
                 </div>
                 <button type="button" onclick="closeSunbirdBackupEvidence()" class="sunbird-id-modal-close">&times;</button>
@@ -8050,7 +8068,7 @@ function openSunbirdBackupEvidence(evidenceKey) {
             <div class="sunbird-id-evidence-summary">
                 <span>Total storage: ${formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB')}</span>
                 <span>Active users: ${formatSunbirdBackupValue(model.summary.activeUsersCount)}</span>
-                <span>Coverage: ${model.scores.backupCoverageScore}%</span>
+                <span>Usage report coverage: ${formatSunbirdBackupValue(model.scores.usageReportCoveragePercent, '%')}</span>
             </div>
             <div class="sunbird-id-evidence-list">
                 ${rows.length ? rows.slice(0, 120).map(row => `
@@ -8150,9 +8168,9 @@ function updateBackupProjectCardFromData(data, render = true) {
         { label: 'Total Storage', value: `: ${formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB')}`, icon: 'fas fa-database' },
         { label: 'Active Users', value: `: ${formatSunbirdBackupValue(model.summary.activeUsersCount)}`, icon: 'fas fa-users' },
         { label: 'Inactive Users', value: `: ${formatSunbirdBackupValue(model.summary.inactiveUsersCount)}`, icon: 'fas fa-user-clock' },
-        { label: 'Coverage Score', value: `: ${model.scores.backupCoverageScore}%`, icon: 'fas fa-cloud' }
+        { label: 'Usage report coverage', value: `: ${formatSunbirdBackupValue(model.scores.usageReportCoveragePercent, '%')}`, icon: 'fas fa-chart-pie' }
     ];
-    project.cardFooter = `${formatSunbirdBackupValue(model.summary.servicesCovered)}/3 services covered | ${formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB')}`;
+    project.cardFooter = `${formatSunbirdBackupValue(model.summary.servicesCovered)}/3 usage report sources available | ${formatSunbirdBackupValue(model.summary.totalStorageGB, ' GB')}`;
     project.risks = {
         critical: model.recommendations.filter(item => item.priority === 'critical').length,
         high: model.recommendations.filter(item => item.priority === 'high').length,
@@ -8173,13 +8191,16 @@ window.handleSunbirdBackupInsightEvidenceKey = handleSunbirdBackupInsightEvidenc
 
 function normalizeSunbirdApplicationsData(data = {}) {
     const payload = data.payload && typeof data.payload === 'object' ? data.payload : data;
+    const evidenceCompleteness = payload.evidenceCompleteness || payload.sourceAudit?.evidenceCompleteness || {};
+    const inventoryEvidence = evidenceCompleteness.applicationInventory || {};
+    const assignmentEvidence = evidenceCompleteness.assignments || {};
     const apps = (Array.isArray(payload.applications) ? payload.applications : []).map(app => {
         const assignedGroups = Array.isArray(app.assignedGroups)
             ? app.assignedGroups.filter(Boolean)
             : String(app.assignedGroups || '').split(',').map(group => group.trim()).filter(Boolean);
         const scopeCount = Number(app.scopeCount || app.scopes || 0);
         const roleCount = Number(app.roleCount || app.roles || 0);
-        const userCount = Number(app.userCount || app.users || app.assignmentCount || 0);
+        const userCount = Number(app.directAssignedUserCount ?? app.userCount ?? app.users ?? app.assignmentCount ?? 0);
         const explicitType = String(app.type || '').toLowerCase();
         const publisherName = String(app.publisherName || '').toLowerCase();
         const isExternal = explicitType
@@ -8195,27 +8216,53 @@ function normalizeSunbirdApplicationsData(data = {}) {
             assignedGroups,
             scopeCount,
             roleCount,
+            directAssignedUserCount: userCount,
+            groupAssignedGroupCount: Number(app.groupAssignedGroupCount ?? assignedGroups.length),
+            effectiveAccessUserCount: app.effectiveAccessUserCount ?? null,
             userCount,
             publisherName: app.publisherName || 'Unknown'
         };
     });
     const summary = payload.summary || {};
-    const externalApplications = summary.externalApplications ?? payload.externalApplications ?? apps.filter(app => app.isExternal || app.type === 'External').length;
-    const highRiskApps = summary.highRiskApps ?? payload.highRiskApps ?? apps.filter(app => calculateAppRisk(app).level === 'high').length;
-    const highAccessApps = summary.highAccessApps ?? payload.highAccessApps ?? apps.filter(app => (app.userCount || 0) >= 20 || (app.assignedGroups || []).length >= 3).length;
+    const inventoryComplete = inventoryEvidence.status === 'complete'
+        && Number.isInteger(Number(inventoryEvidence.expectedCount))
+        && Number(inventoryEvidence.expectedCount) === apps.length;
+    const assignmentsComplete = assignmentEvidence.status === 'complete'
+        && Number(assignmentEvidence.expectedApplications) === apps.length
+        && Number(assignmentEvidence.completedApplications) === apps.length;
     return {
         ...payload,
         applications: apps,
+        evidenceCompleteness,
+        inventoryComplete,
+        assignmentsComplete,
         summary: {
             ...summary,
-            totalApplications: summary.totalApplications ?? payload.totalApplications ?? apps.length,
-            externalApplications,
-            highRiskApps,
-            highAccessApps,
+            totalApplications: inventoryComplete ? (summary.totalApplications ?? payload.totalApplications ?? apps.length) : null,
+            externalApplications: inventoryComplete ? (summary.externalApplications ?? payload.externalApplications ?? apps.filter(app => app.isExternal).length) : null,
+            highRiskApps: inventoryComplete ? (summary.highRiskApps ?? payload.highRiskApps ?? apps.filter(app => calculateSunbirdApplicationRisk(app, { assignmentsComplete }).level === 'high').length) : null,
+            highAccessApps: inventoryComplete ? (summary.highAccessApps ?? payload.highAccessApps ?? apps.filter(app => (app.userCount || 0) >= 20 || (app.assignedGroups || []).length >= 3).length) : null,
+            applicationRecordsCollected: apps.length,
+            applicationInventoryStatus: inventoryComplete ? 'complete' : 'incomplete',
+            assignmentEvidenceStatus: assignmentsComplete ? 'complete' : 'incomplete',
             userCount: summary.userCount ?? payload.userCount ?? 0,
             groupCount: summary.groupCount ?? payload.groupCount ?? 0
         }
     };
+}
+
+function calculateSunbirdApplicationRisk(app = {}, { assignmentsComplete = false } = {}) {
+    const permissions = (Number(app.scopeCount) || 0) + (Number(app.roleCount) || 0);
+    const directUsers = Number(app.directAssignedUserCount ?? app.userCount);
+    const hasAssignmentEvidence = assignmentsComplete && Number.isFinite(directUsers);
+    if (app.isExternal && (permissions > 10 || (hasAssignmentEvidence && directUsers > 50))) {
+        return { level: 'high', reasons: ['External app with elevated access or permissions'] };
+    }
+    if (app.isExternal || permissions > 10 || (hasAssignmentEvidence && directUsers >= 20)) {
+        return { level: 'medium', reasons: [app.isExternal ? 'External application publisher' : 'Elevated permission or direct-user access'] };
+    }
+    if (!hasAssignmentEvidence) return { level: 'unknown', reasons: ['Application assignment evidence is unavailable'] };
+    return { level: 'safe', reasons: ['No configured StackCTRL application risk thresholds were observed'] };
 }
 
 function readSunbirdApplicationsSnapshot() {
@@ -8234,13 +8281,19 @@ function saveSunbirdApplicationsSnapshot(data) {
 
 function buildSunbirdApplicationsModel(data = sunbirdApplicationsPayload || readSunbirdApplicationsSnapshot() || { applications: applicationsData }) {
     const normalized = normalizeSunbirdApplicationsData(data || {});
-    const apps = normalized.applications.map(app => ({ ...app, risk: calculateAppRisk(app) }));
+    const apps = normalized.applications.map(app => ({
+        ...app,
+        risk: calculateSunbirdApplicationRisk(app, { assignmentsComplete: normalized.assignmentsComplete })
+    }));
     const externalApps = apps.filter(app => app.isExternal || app.type === 'External');
     const highRiskApps = apps.filter(app => app.risk.level === 'high');
     const highAccessApps = apps.filter(app => (app.userCount || 0) >= 20 || (app.assignedGroups || []).length >= 3);
     const excessivePermissionApps = apps.filter(app => ((app.scopeCount || 0) + (app.roleCount || 0)) > 10);
     const groupAssignedApps = apps.filter(app => (app.assignedGroups || []).length > 0);
-    const governanceScore = calculateSunbirdApplicationsGovernanceScore(apps);
+    const governanceScore = calculateSunbirdApplicationsGovernanceScore(apps, {
+        inventoryComplete: normalized.inventoryComplete,
+        assignmentsComplete: normalized.assignmentsComplete
+    });
     return {
         ...normalized,
         applications: apps,
@@ -8257,11 +8310,11 @@ function buildSunbirdApplicationsModel(data = sunbirdApplicationsPayload || read
         },
         summary: {
             ...normalized.summary,
-            totalApplications: apps.length,
-            externalApplications: externalApps.length,
-            highRiskApps: highRiskApps.length,
-            highAccessApps: highAccessApps.length,
-            excessivePermissionApps: excessivePermissionApps.length,
+            totalApplications: normalized.inventoryComplete ? apps.length : null,
+            externalApplications: normalized.inventoryComplete ? externalApps.length : null,
+            highRiskApps: normalized.inventoryComplete ? highRiskApps.length : null,
+            highAccessApps: normalized.inventoryComplete ? highAccessApps.length : null,
+            excessivePermissionApps: normalized.inventoryComplete ? excessivePermissionApps.length : null,
             groupAssignedApps: groupAssignedApps.length
         }
     };
@@ -8319,7 +8372,7 @@ function renderSunbirdApplicationsShell() {
                 </div>
                 <div class="sunbird-id-table-wrap">
                     <table class="sunbird-id-table sunbird-applications-table">
-                        <thead><tr><th>App</th><th>Type</th><th>Users</th><th>Groups</th><th>Scopes</th><th>Roles</th><th>Created</th><th>Risk</th><th>Evidence</th></tr></thead>
+                        <thead><tr><th>App</th><th>Type</th><th>Direct Users</th><th>Assigned Groups</th><th>Scopes</th><th>Roles</th><th>Created</th><th>Risk</th><th>Evidence</th></tr></thead>
                         <tbody id="sunbird-applications-body"></tbody>
                     </table>
                 </div>
@@ -8365,10 +8418,10 @@ function renderSunbirdApplicationsMetrics(model) {
     const el = document.getElementById('sunbird-applications-metrics');
     if (!el) return;
     const metrics = [
-        { label: 'Total Apps', value: model.summary.totalApplications, tone: 'neutral', evidence: 'allApps' },
-        { label: 'External Apps', value: model.summary.externalApplications, tone: model.summary.externalApplications ? 'warn' : 'good', evidence: 'externalApps' },
-        { label: 'High Risk Apps', value: model.summary.highRiskApps, tone: model.summary.highRiskApps ? 'bad' : 'good', evidence: 'highRiskApps' },
-        { label: 'Governance Score', value: `${model.governanceScore}%`, tone: model.governanceScore >= 80 ? 'good' : model.governanceScore >= 60 ? 'warn' : 'bad', evidence: 'recommendations' }
+        { label: model.inventoryComplete ? 'Total Apps' : 'Observed Apps', value: model.inventoryComplete ? model.summary.totalApplications : model.summary.applicationRecordsCollected, tone: 'neutral', evidence: 'allApps' },
+        { label: model.inventoryComplete ? 'External Apps' : 'Observed External Apps', value: model.inventoryComplete ? model.summary.externalApplications : model.evidence.externalApps.length, tone: model.summary.externalApplications ? 'warn' : 'neutral', evidence: 'externalApps' },
+        { label: model.inventoryComplete ? 'High Risk Apps' : 'Observed High Risk Apps', value: model.inventoryComplete ? model.summary.highRiskApps : model.evidence.highRiskApps.length, tone: model.summary.highRiskApps ? 'bad' : 'neutral', evidence: 'highRiskApps' },
+        { label: 'StackCTRL Assessment', value: model.governanceScore === null ? 'Unavailable' : `${model.governanceScore}%`, tone: model.governanceScore === null ? 'neutral' : model.governanceScore >= 80 ? 'good' : model.governanceScore >= 60 ? 'warn' : 'bad', evidence: 'recommendations' }
     ];
     el.innerHTML = metrics.map(metric => `<article class="sunbird-id-metric-card tone-${metric.tone}"><div class="sunbird-id-metric-value">${escapeIdentityText(metric.value)}</div><div class="sunbird-id-metric-label">${escapeIdentityText(metric.label)}</div><button type="button" onclick="openSunbirdApplicationsEvidence('${metric.evidence}')" class="sunbird-id-evidence-btn">View Evidence</button></article>`).join('');
 }
@@ -8377,10 +8430,10 @@ function renderSunbirdApplicationsInsights(model) {
     const el = document.getElementById('sunbird-applications-insights');
     if (!el) return;
     const insights = [
-        { title: 'External apps', value: model.evidence.externalApps.length, evidence: 'externalApps', tone: model.evidence.externalApps.length ? 'bad' : 'good' },
-        { title: 'High access apps', value: model.evidence.highAccessApps.length, evidence: 'highAccessApps', tone: model.evidence.highAccessApps.length ? 'warn' : 'good' },
-        { title: 'Excessive permissions', value: model.evidence.excessivePermissionApps.length, evidence: 'excessivePermissionApps', tone: model.evidence.excessivePermissionApps.length ? 'bad' : 'good' },
-        { title: 'Group-assigned apps', value: model.evidence.groupAssignedApps.length, evidence: 'groupAssignedApps', tone: 'neutral' },
+        { title: 'Observed external apps', value: model.evidence.externalApps.length, evidence: 'externalApps', tone: model.evidence.externalApps.length ? 'bad' : 'neutral' },
+        { title: model.assignmentsComplete ? 'High access apps' : 'High access apps', value: model.assignmentsComplete ? model.evidence.highAccessApps.length : 'Unavailable', evidence: 'highAccessApps', tone: model.assignmentsComplete && model.evidence.highAccessApps.length ? 'warn' : 'neutral' },
+        { title: 'Observed excessive-permission apps', value: model.evidence.excessivePermissionApps.length, evidence: 'excessivePermissionApps', tone: model.evidence.excessivePermissionApps.length ? 'bad' : 'neutral' },
+        { title: 'Apps with group assignments', value: model.assignmentsComplete ? model.evidence.groupAssignedApps.length : 'Unavailable', evidence: 'groupAssignedApps', tone: 'neutral' },
         { title: 'Users in tenant', value: model.summary.userCount || 0, evidence: 'allApps', tone: 'neutral' },
         { title: 'Groups in tenant', value: model.summary.groupCount || 0, evidence: 'groupAssignedApps', tone: 'neutral' },
         { title: 'Recommendations', value: model.evidence.recommendations.length, evidence: 'recommendations', tone: 'warn' }
@@ -8401,29 +8454,35 @@ function renderSunbirdApplicationsCharts(model) {
     if (!el) return;
     const buckets = model.evidence.permissionBuckets;
     el.innerHTML = `
-        ${renderSunbirdPieChart('Internal vs external apps', [
+        ${model.inventoryComplete ? renderSunbirdPieChart('Internal vs external apps', [
             { label: 'Microsoft', value: Math.max(0, model.summary.totalApplications - model.summary.externalApplications), tone: 'good' },
             { label: 'External', value: model.summary.externalApplications, tone: 'warn' }
-        ], Math.max(1, model.summary.totalApplications))}
+        ], Math.max(1, model.summary.totalApplications)) : '<article class="sunbird-id-chart-card"><h3>Internal vs external apps</h3><p>Unavailable until application inventory is complete.</p></article>'}
         ${renderSunbirdDeviceBars('Permission risk buckets', [
             { label: '0-3', value: buckets.low, tone: 'good' },
             { label: '4-10', value: buckets.medium, tone: 'warn' },
             { label: '10+', value: buckets.high, tone: 'bad' }
         ], Math.max(1, buckets.low, buckets.medium, buckets.high))}
-        ${renderSunbirdDeviceBars('High access apps', model.applications.slice().sort((a,b)=>(b.userCount||0)-(a.userCount||0)).slice(0,5).map((app,index)=>({ label: app.name || app.displayName, value: app.userCount || 0, tone: index === 0 ? 'bad' : 'neutral' })), Math.max(1, ...model.applications.map(app => app.userCount || 0)))}
+        ${model.assignmentsComplete
+            ? renderSunbirdDeviceBars('Directly assigned users by app', model.applications.slice().sort((a,b)=>(b.directAssignedUserCount||0)-(a.directAssignedUserCount||0)).slice(0,5).map((app,index)=>({ label: app.name || app.displayName, value: app.directAssignedUserCount || 0, tone: index === 0 ? 'bad' : 'neutral' })), Math.max(1, ...model.applications.map(app => app.directAssignedUserCount || 0)))
+            : '<article class="sunbird-id-chart-card"><h3>Directly assigned users by app</h3><p>Unavailable until assignment evidence is complete.</p></article>'}
         ${renderSunbirdApplicationsHealthGraph(model)}
     `;
     animateSunbirdIdentityCharts();
 }
 
 function renderSunbirdApplicationsHealthGraph(model) {
-    const externalRatio = model.summary.totalApplications ? Math.round(100 - ((model.summary.externalApplications / model.summary.totalApplications) * 100)) : 100;
-    const permissionScore = model.summary.totalApplications ? Math.round(100 - ((model.evidence.excessivePermissionApps.length / model.summary.totalApplications) * 100)) : 100;
+    const hasInventory = model.summary.totalApplications > 0 && model.inventoryComplete;
+    const externalRatio = hasInventory ? Math.round(100 - ((model.summary.externalApplications / model.summary.totalApplications) * 100)) : null;
+    const permissionScore = hasInventory ? Math.round(100 - ((model.evidence.excessivePermissionApps.length / model.summary.totalApplications) * 100)) : null;
     return `<article class="sunbird-id-chart-card sunbird-id-health-card"><h3>App governance</h3>${[
-        { label: 'Score', value: model.governanceScore, tone: model.governanceScore >= 80 ? 'good' : 'warn' },
-        { label: 'Internal ratio', value: externalRatio, tone: externalRatio >= 70 ? 'good' : 'warn' },
-        { label: 'Permission hygiene', value: permissionScore, tone: permissionScore >= 80 ? 'good' : 'warn' }
-    ].map(item => `<div class="sunbird-id-health-row"><span>${item.label}</span><div class="sunbird-id-health-track"><div class="sunbird-id-health-fill tone-${item.tone}" style="width:${item.value}%"></div></div><strong>${item.value}%</strong></div>`).join('')}</article>`;
+        { label: 'Score', value: model.governanceScore, tone: model.governanceScore === null ? 'neutral' : model.governanceScore >= 80 ? 'good' : 'warn' },
+        { label: 'Internal ratio', value: externalRatio, tone: externalRatio === null ? 'neutral' : externalRatio >= 70 ? 'good' : 'warn' },
+        { label: 'Permission hygiene', value: permissionScore, tone: permissionScore === null ? 'neutral' : permissionScore >= 80 ? 'good' : 'warn' }
+    ].map(item => {
+        const available = Number.isFinite(item.value);
+        return `<div class="sunbird-id-health-row"><span>${item.label}</span><div class="sunbird-id-health-track"><div class="sunbird-id-health-fill tone-${item.tone}" style="width:${available ? item.value : 0}%"></div></div><strong>${available ? `${item.value}%` : 'Unavailable'}</strong></div>`;
+    }).join('')}</article>`;
 }
 
 function renderSunbirdApplicationsPanels(model) {
@@ -8431,7 +8490,7 @@ function renderSunbirdApplicationsPanels(model) {
     if (!el) return;
     el.innerHTML = `
         ${renderSunbirdApplicationsFeedPanel('External apps risk panel', getSunbirdApplicationsEvidenceRows('externalApps', model).slice(0, 10))}
-        ${renderSunbirdApplicationsFeedPanel('High access apps', getSunbirdApplicationsEvidenceRows('highAccessApps', model).slice(0, 10))}
+        ${renderSunbirdApplicationsFeedPanel('Observed high access apps', getSunbirdApplicationsEvidenceRows('highAccessApps', model).slice(0, 10))}
         ${renderSunbirdApplicationsFeedPanel('Permission risk evidence', getSunbirdApplicationsEvidenceRows('excessivePermissionApps', model).slice(0, 10))}
         ${renderSunbirdApplicationsFeedPanel('Security recommendations', getSunbirdApplicationsEvidenceRows('recommendations', model).slice(0, 10))}
     `;
@@ -8451,7 +8510,7 @@ function renderSunbirdApplicationsTable(model = buildSunbirdApplicationsModel())
     }
     body.innerHTML = apps.map(app => {
         const permissions = (app.scopeCount || 0) + (app.roleCount || 0);
-        return `<tr><td data-label="App">${escapeIdentityText(app.name || app.displayName || 'Unknown App')}</td><td data-label="Type"><span class="sunbird-id-pill">${escapeIdentityText(app.type || 'Unknown')}</span></td><td data-label="Users">${app.userCount || 0}</td><td data-label="Groups">${(app.assignedGroups || []).length}</td><td data-label="Scopes">${app.scopeCount || 0}</td><td data-label="Roles">${app.roleCount || 0}</td><td data-label="Created">${escapeIdentityText(formatSunbirdDeviceDate(app.createdDateTime))}</td><td data-label="Risk"><span class="sunbird-id-risk ${app.risk.level === 'high' ? 'high' : 'safe'}">${escapeIdentityText(app.risk.level)}</span></td><td data-label="Evidence"><button type="button" class="sunbird-id-evidence-btn" onclick='openSunbirdApplicationAppEvidence(${JSON.stringify(app.id)})'>Open</button></td></tr>`;
+        return `<tr><td data-label="App">${escapeIdentityText(app.name || app.displayName || 'Unknown App')}</td><td data-label="Type"><span class="sunbird-id-pill">${escapeIdentityText(app.type || 'Unknown')}</span></td><td data-label="Direct Users">${model.assignmentsComplete ? app.directAssignedUserCount : 'Unknown'}</td><td data-label="Assigned Groups">${model.assignmentsComplete ? (app.assignedGroups || []).length : 'Unknown'}</td><td data-label="Scopes">${app.scopeCount || 0}</td><td data-label="Roles">${app.roleCount || 0}</td><td data-label="Created">${escapeIdentityText(formatSunbirdDeviceDate(app.createdDateTime))}</td><td data-label="Risk"><span class="sunbird-id-risk ${app.risk.level === 'high' ? 'high' : 'safe'}">${escapeIdentityText(app.risk.level)}</span></td><td data-label="Evidence"><button type="button" class="sunbird-id-evidence-btn" onclick='openSunbirdApplicationAppEvidence(${JSON.stringify(app.id)})'>Open</button></td></tr>`;
     }).join('');
 }
 
@@ -8478,7 +8537,7 @@ function getSunbirdApplicationsEvidenceRows(evidenceKey, model = buildSunbirdApp
         return [{ title: '0-3 permissions', subtitle: `${b.low} app(s)`, meta: 'Low' }, { title: '4-10 permissions', subtitle: `${b.medium} app(s)`, meta: 'Medium' }, { title: '10+ permissions', subtitle: `${b.high} app(s)`, meta: 'High' }];
     }
     if (evidenceKey === 'recommendations') return model.evidence.recommendations.map(item => ({ title: item.title, subtitle: item.detail, meta: item.priority }));
-    return (model.evidence[evidenceKey] || model.applications || []).map(app => ({ title: app.name || app.displayName || 'Application', subtitle: `${app.type || 'Unknown'} | ${app.userCount || 0} users | ${(app.assignedGroups || []).length} groups`, meta: `${(app.scopeCount || 0) + (app.roleCount || 0)} permissions | ${app.risk?.reasons?.join(', ') || 'Evidence'}` }));
+    return (model.evidence[evidenceKey] || model.applications || []).map(app => ({ title: app.name || app.displayName || 'Application', subtitle: `${app.type || 'Unknown'} | ${app.directAssignedUserCount || 0} direct users | ${(app.assignedGroups || []).length} groups assigned`, meta: `${(app.scopeCount || 0) + (app.roleCount || 0)} permissions | ${app.risk?.reasons?.join(', ') || 'Evidence'}` }));
 }
 
 function openSunbirdApplicationsEvidence(evidenceKey) {
@@ -8486,7 +8545,7 @@ function openSunbirdApplicationsEvidence(evidenceKey) {
     const rows = getSunbirdApplicationsEvidenceRows(evidenceKey, model);
     const modal = ensureSunbirdApplicationsEvidenceModal();
     if (!modal) return;
-    modal.innerHTML = `<div class="sunbird-id-modal-backdrop" onclick="closeSunbirdApplicationsEvidence()"></div><div class="sunbird-id-modal-panel" role="dialog" aria-modal="true"><div class="sunbird-id-modal-header"><div><h3>${escapeIdentityText(evidenceKey)}</h3><p>${rows.length} evidence item${rows.length === 1 ? '' : 's'} matched this set.</p></div><button type="button" onclick="closeSunbirdApplicationsEvidence()" class="sunbird-id-modal-close">&times;</button></div><div class="sunbird-id-evidence-summary"><span>Total apps: ${model.summary.totalApplications}</span><span>External: ${model.summary.externalApplications}</span><span>Score: ${model.governanceScore}%</span></div><div class="sunbird-id-evidence-list">${rows.map(row => `<div class="sunbird-id-evidence-user"><strong>${escapeIdentityText(row.title)}</strong><span>${escapeIdentityText(row.subtitle)}</span><small>${escapeIdentityText(row.meta)}</small></div>`).join('') || '<div class="sunbird-id-empty">No evidence found.</div>'}</div><div class="sunbird-id-modal-actions"><button type="button" class="sunbird-id-evidence-btn" onclick="closeSunbirdApplicationsEvidence()">Close</button></div></div>`;
+    modal.innerHTML = `<div class="sunbird-id-modal-backdrop" onclick="closeSunbirdApplicationsEvidence()"></div><div class="sunbird-id-modal-panel" role="dialog" aria-modal="true"><div class="sunbird-id-modal-header"><div><h3>${escapeIdentityText(evidenceKey)}</h3><p>${rows.length} evidence item${rows.length === 1 ? '' : 's'} matched this set.</p></div><button type="button" onclick="closeSunbirdApplicationsEvidence()" class="sunbird-id-modal-close">&times;</button></div><div class="sunbird-id-evidence-summary"><span>Inventory: ${model.inventoryComplete ? model.summary.totalApplications : `Incomplete (${model.summary.applicationRecordsCollected} observed)`}</span><span>External: ${model.inventoryComplete ? model.summary.externalApplications : `${model.evidence.externalApps.length} observed`}</span><span>StackCTRL assessment: ${model.governanceScore === null ? 'Unavailable' : `${model.governanceScore}%`}</span></div><div class="sunbird-id-evidence-list">${rows.map(row => `<div class="sunbird-id-evidence-user"><strong>${escapeIdentityText(row.title)}</strong><span>${escapeIdentityText(row.subtitle)}</span><small>${escapeIdentityText(row.meta)}</small></div>`).join('') || '<div class="sunbird-id-empty">No evidence found.</div>'}</div><div class="sunbird-id-modal-actions"><button type="button" class="sunbird-id-evidence-btn" onclick="closeSunbirdApplicationsEvidence()">Close</button></div></div>`;
     modal.classList.add('open');
     modal.setAttribute('aria-hidden', 'false');
 }
@@ -8501,13 +8560,17 @@ async function openSunbirdApplicationAppEvidence(appId) {
         const response = await fetch(`/api/app-access/${appId}`, { headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' } });
         if (response.ok) detail = await response.json();
     } catch (_) {}
-    const directUsers = Number(detail?.users ?? app.userCount ?? 0);
-    const groups = Array.isArray(detail?.groups) ? detail.groups : (app.assignedGroups || []);
-    const totalAssignments = Number(detail?.totalAssignments ?? app.userCount ?? 0);
+    const directUsers = detail?.users !== undefined
+        ? Number(detail.users)
+        : model.assignmentsComplete ? app.directAssignedUserCount : null;
+    const groups = Array.isArray(detail?.groups)
+        ? detail.groups
+        : model.assignmentsComplete ? (app.assignedGroups || []) : null;
+    const totalAssignments = Number.isFinite(Number(detail?.totalAssignments)) ? Number(detail.totalAssignments) : null;
     const rows = [{
         title: app.name || app.displayName || 'Application',
-        subtitle: `${app.type} | ${directUsers} direct users | ${groups.length} groups | ${totalAssignments} total assignments`,
-        meta: `${(app.scopeCount || 0) + (app.roleCount || 0)} permissions | ${groups.length ? `Groups: ${groups.join(', ')}` : app.risk.reasons.join(', ')}`
+        subtitle: `${app.type} | ${directUsers === null ? 'Direct-user assignments unknown' : `${directUsers} direct users`} | ${groups === null ? 'Group assignments unknown' : `${groups.length} groups assigned`} | ${totalAssignments === null ? 'Total assignments unavailable' : `${totalAssignments} assignment records`}`,
+        meta: `${(app.scopeCount || 0) + (app.roleCount || 0)} permissions | ${groups?.length ? `Groups: ${groups.join(', ')}` : app.risk.reasons.join(', ')}`
     }];
     openSunbirdApplicationsRowsModal(app.name || 'Application evidence', rows);
 }
@@ -8563,13 +8626,19 @@ function buildSunbirdApplicationsPermissionBuckets(apps) {
     }, { low: 0, medium: 0, high: 0 });
 }
 
-function calculateSunbirdApplicationsGovernanceScore(apps) {
-    if (!apps.length) return 100;
-    const externalRatio = apps.filter(app => app.isExternal || app.type === 'External').length / apps.length;
-    const highAccessRatio = apps.filter(app => (app.userCount || 0) > 50).length / apps.length;
-    const permissionRatio = apps.filter(app => ((app.scopeCount || 0) + (app.roleCount || 0)) > 10).length / apps.length;
-    const groupRatio = apps.filter(app => (app.assignedGroups || []).length > 0).length / apps.length;
-    return Math.max(0, Math.round(100 - ((externalRatio * 35) + (highAccessRatio * 25) + (permissionRatio * 25) + (groupRatio * 10))));
+function calculateSunbirdApplicationsGovernanceScore(apps, { inventoryComplete = false, assignmentsComplete = false } = {}) {
+    if (!apps.length || !inventoryComplete || !assignmentsComplete) return null;
+    const total = apps.length;
+    const externalApps = apps.filter(app => app.isExternal).length;
+    const highRiskApps = apps.filter(app => app.isExternal && ((app.scopeCount + app.roleCount) > 10 || app.directAssignedUserCount > 50)).length;
+    const excessivePermissionApps = apps.filter(app => (app.scopeCount + app.roleCount) > 10).length;
+    const highAccessApps = apps.filter(app => app.directAssignedUserCount >= 20 || app.groupAssignedGroupCount >= 3).length;
+    return Math.max(0, Math.round(100 - (
+        (externalApps / total * 10) +
+        (highRiskApps / total * 30) +
+        (excessivePermissionApps / total * 25) +
+        (highAccessApps / total * 15)
+    )));
 }
 
 function buildSunbirdApplicationsRecommendations(apps, score) {
@@ -8580,7 +8649,9 @@ function buildSunbirdApplicationsRecommendations(apps, score) {
     if (external) recs.push({ priority: 'high', title: 'Review external enterprise apps', detail: `${external} external app(s) are connected.` });
     if (excessive) recs.push({ priority: 'high', title: 'Review excessive permissions', detail: `${excessive} app(s) have more than 10 permissions.` });
     if (highAccess) recs.push({ priority: 'medium', title: 'Validate high access apps', detail: `${highAccess} app(s) have broad user access.` });
-    if (!recs.length) recs.push({ priority: 'low', title: 'Maintain application governance', detail: `Governance score is ${score}%.` });
+    if (!recs.length) recs.push(score === null
+        ? { priority: 'medium', title: 'Complete application evidence', detail: 'A StackCTRL governance assessment is unavailable until inventory and assignment evidence are complete.' }
+        : { priority: 'low', title: 'Maintain application governance', detail: `StackCTRL-derived assessment is ${score}%.` });
     return recs;
 }
 
@@ -15930,7 +16001,7 @@ function buildBackupPreviewModel() {
     const summary = model.summary || {};
     const topRows = model.rows.slice().sort((a, b) => b.storageGB - a.storageGB).slice(0, 3);
     const keyInsight = model.evidence.inactiveRows.length
-        ? `${model.evidence.inactiveRows.length} inactive or stale owners hold recoverable data`
+        ? `${model.evidence.inactiveRows.length} inactive or stale user records appear in usage reports`
         : model.summary.totalStorageGB
             ? `${model.summary.totalStorageGB} GB represented across Microsoft 365 reports`
             : 'Backup and recovery evidence is awaiting cached Graph report data';
@@ -15942,9 +16013,9 @@ function buildBackupPreviewModel() {
             { label: 'Exchange', value: formatSunbirdBackupValue(summary.exchangeStorageGB, ' GB'), icon: 'fas fa-envelope', tone: 'success' }
         ],
         riskBreakdown: [
-            { label: 'High', value: model.evidence.staleRows.length, tone: 'critical' },
-            { label: 'Medium', value: model.evidence.highStorageRows.length, tone: 'high' },
-            { label: 'Coverage', value: `${model.scores.backupCoverageScore}%`, tone: 'medium' }
+                { label: 'High', value: model.evidence.staleRows.length, tone: 'critical' },
+                { label: 'Medium', value: model.evidence.highStorageRows.length, tone: 'high' },
+                { label: 'Usage report coverage', value: formatSunbirdBackupValue(model.scores.usageReportCoveragePercent, '%'), tone: 'medium' }
         ],
         keyInsight,
         miniFeed: topRows.map(row => ({
@@ -19167,7 +19238,7 @@ async function renderSunbirdBackupRecoveryView(forceRefresh = false) {
             }
         }
 
-        const data = cachedSunbirdBackupData;
+        const data = normalizeSunbirdBackupData(cachedSunbirdBackupData || {});
         updateBackupProjectCardFromData(data);
         const summary = data.summary || {};
         const byService = data.storage?.byService || {};
@@ -19193,9 +19264,9 @@ async function renderSunbirdBackupRecoveryView(forceRefresh = false) {
 
                 <div class="sunbird-section-title">Storage by Service</div>
                 <div class="sunbird-storage-list">
-                    <div class="sunbird-storage-row"><span>OneDrive</span><strong>${byService.onedrive || 0} GB</strong></div>
-                    <div class="sunbird-storage-row"><span>SharePoint</span><strong>${byService.sharepoint || 0} GB</strong></div>
-                    <div class="sunbird-storage-row"><span>Exchange</span><strong>${byService.exchange || 0} GB</strong></div>
+                    <div class="sunbird-storage-row"><span>OneDrive</span><strong>${formatSunbirdBackupValue(byService.onedrive, ' GB')}</strong></div>
+                    <div class="sunbird-storage-row"><span>SharePoint</span><strong>${formatSunbirdBackupValue(byService.sharepoint, ' GB')}</strong></div>
+                    <div class="sunbird-storage-row"><span>Exchange</span><strong>${formatSunbirdBackupValue(byService.exchange, ' GB')}</strong></div>
                 </div>
                 ${renderSunbirdBillingCardFooter('backup', ['microsoft'])}
             </div>
@@ -19259,18 +19330,18 @@ async function renderSunbirdApplicationsView(forceRefresh = false) {
 function renderSunbirdApplicationsBillingMarkup(model) {
     const topApps = model.applications
         .slice()
-        .sort((a, b) => (b.userCount || 0) - (a.userCount || 0))
+        .sort((a, b) => (b.directAssignedUserCount || 0) - (a.directAssignedUserCount || 0))
         .slice(0, 6);
     const riskRows = [
-        { label: 'External apps', value: model.summary.externalApplications, tone: model.summary.externalApplications ? 'bad' : 'good' },
-        { label: 'High risk apps', value: model.summary.highRiskApps, tone: model.summary.highRiskApps ? 'bad' : 'good' },
-        { label: 'Excessive permissions', value: model.summary.excessivePermissionApps, tone: model.summary.excessivePermissionApps ? 'warn' : 'good' },
-        { label: 'High access apps', value: model.summary.highAccessApps, tone: model.summary.highAccessApps ? 'warn' : 'good' }
+        { label: 'External apps', value: model.inventoryComplete ? model.summary.externalApplications : `Observed ${model.evidence.externalApps.length}`, tone: model.evidence.externalApps.length ? 'bad' : 'neutral' },
+        { label: 'High risk apps', value: model.inventoryComplete ? model.summary.highRiskApps : `Observed ${model.evidence.highRiskApps.length}`, tone: model.evidence.highRiskApps.length ? 'bad' : 'neutral' },
+        { label: 'Excessive permissions', value: model.inventoryComplete ? model.summary.excessivePermissionApps : `Observed ${model.evidence.excessivePermissionApps.length}`, tone: model.evidence.excessivePermissionApps.length ? 'warn' : 'neutral' },
+        { label: 'High access apps', value: model.assignmentsComplete ? model.summary.highAccessApps : 'Unavailable', tone: model.assignmentsComplete && model.summary.highAccessApps ? 'warn' : 'neutral' }
     ];
     const topAppsHtml = topApps.length ? topApps.map(app => `
         <button type="button" class="sunbird-storage-row sunbird-app-preview-row" onclick='openSunbirdApplicationAppEvidence(${JSON.stringify(app.id)})'>
             <span>${escapeIdentityText(app.name || 'Unknown App')} <small>${escapeIdentityText(app.type || 'Unknown')}</small></span>
-            <strong>${app.userCount || 0} users</strong>
+            <strong>${model.assignmentsComplete ? `${app.directAssignedUserCount} direct users` : 'Assignment evidence unavailable'}</strong>
         </button>
     `).join('') : '<div class="sunbird-empty-row" style="padding: 16px;">No cached application inventory found yet</div>';
 
@@ -19282,19 +19353,19 @@ function renderSunbirdApplicationsBillingMarkup(model) {
             </div>
 
             <div class="sunbird-mini-stats sunbird-app-preview-stats">
-                <div class="sunbird-mini-stat"><span>Total Apps</span><strong>${model.summary.totalApplications || 0}</strong></div>
-                <div class="sunbird-mini-stat"><span>External</span><strong>${model.summary.externalApplications || 0}</strong></div>
-                <div class="sunbird-mini-stat"><span>High Risk</span><strong>${model.summary.highRiskApps || 0}</strong></div>
-                <div class="sunbird-mini-stat"><span>Score</span><strong>${model.governanceScore || 100}%</strong></div>
+                <div class="sunbird-mini-stat"><span>${model.inventoryComplete ? 'Total Apps' : 'Observed Apps'}</span><strong>${model.inventoryComplete ? model.summary.totalApplications : model.summary.applicationRecordsCollected}</strong></div>
+                <div class="sunbird-mini-stat"><span>${model.inventoryComplete ? 'External' : 'Observed External'}</span><strong>${model.inventoryComplete ? model.summary.externalApplications : model.evidence.externalApps.length}</strong></div>
+                <div class="sunbird-mini-stat"><span>${model.inventoryComplete ? 'High Risk' : 'Observed High Risk'}</span><strong>${model.inventoryComplete ? model.summary.highRiskApps : model.evidence.highRiskApps.length}</strong></div>
+                <div class="sunbird-mini-stat"><span>StackCTRL Assessment</span><strong>${model.governanceScore === null ? 'Unavailable' : `${model.governanceScore}%`}</strong></div>
             </div>
 
             <div class="sunbird-app-preview-scroll">
                 <div class="sunbird-section-title">Access risk summary</div>
                 <div class="sunbird-app-risk-grid">
-                    ${riskRows.map(row => `<div class="sunbird-app-risk-mini tone-${row.tone}"><span>${escapeIdentityText(row.label)}</span><strong>${row.value || 0}</strong></div>`).join('')}
+                    ${riskRows.map(row => `<div class="sunbird-app-risk-mini tone-${row.tone}"><span>${escapeIdentityText(row.label)}</span><strong>${escapeIdentityText(row.value ?? 'Unavailable')}</strong></div>`).join('')}
                 </div>
 
-                <div class="sunbird-section-title">Top apps by assigned access</div>
+                <div class="sunbird-section-title">Applications by direct assignment</div>
                 <div class="sunbird-storage-list sunbird-app-preview-list">
                     ${topAppsHtml}
                 </div>
@@ -19709,22 +19780,20 @@ function getSunbirdGovernanceDisplaySource(row = {}) {
 }
 
 function deriveGovernanceStatus(row) {
-    if (row?.status) return row.status;
+    const reviewedAtValue = row?.reviewedAt || row?.lastReviewed;
+    if (!reviewedAtValue) return 'Pending Review';
     const mapDays = {
         Monthly: 35,
         Quarterly: 100,
         Annual: 395
     };
-    if (!row?.lastReviewed) {
-        return row?.frequency === 'Ongoing' ? 'Pending' : 'Overdue';
-    }
 
-    const reviewedAt = new Date(row.lastReviewed);
-    if (Number.isNaN(reviewedAt.getTime())) return 'Pending';
-    if (row.frequency === 'Triggered') return 'Completed';
-    if (row.frequency === 'Ongoing') return 'Completed';
+    const reviewedAt = new Date(reviewedAtValue);
+    if (Number.isNaN(reviewedAt.getTime())) return 'Pending Review';
+    const frequency = row.reviewFrequency || row.frequency;
+    if (frequency === 'Triggered' || frequency === 'Ongoing') return 'Completed';
 
-    const maxAgeDays = mapDays[row.frequency] || 90;
+    const maxAgeDays = mapDays[frequency] || 90;
     const ageDays = (Date.now() - reviewedAt.getTime()) / (1000 * 60 * 60 * 24);
     return ageDays > maxAgeDays ? 'Overdue' : 'Completed';
 }
@@ -19772,9 +19841,13 @@ window.openSunbirdGovernanceEvidence = function(index) {
     if (!row || !modal) return;
 
     const status = deriveGovernanceStatus(row);
-    const reviewedLabel = row.lastReviewed
-        ? `Last reviewed: ${new Date(row.lastReviewed).toLocaleDateString()}`
+    const reviewedAt = row.reviewedAt || row.lastReviewed;
+    const reviewedLabel = reviewedAt
+        ? `Last reviewed: ${new Date(reviewedAt).toLocaleDateString()}`
         : 'Last reviewed: Pending review';
+    const collectedLabel = row.sourceFetchedAt
+        ? `Evidence collected: ${new Date(row.sourceFetchedAt).toLocaleString()}`
+        : 'Evidence collection time unavailable';
 
     const meta = modal.querySelector('#sunbird-governance-modal-meta');
     const statusEl = modal.querySelector('#sunbird-governance-modal-status');
@@ -19785,7 +19858,9 @@ window.openSunbirdGovernanceEvidence = function(index) {
     if (meta) {
         meta.innerHTML = `
             <div><strong>Activity:</strong> ${escapeIdentityText(row.activity || 'Review')}</div>
-            <div><strong>Frequency:</strong> ${escapeIdentityText(row.frequency || 'As required')}</div>
+            <div><strong>Review frequency:</strong> ${escapeIdentityText(row.reviewFrequency || row.frequency || 'As required')}</div>
+            <div><strong>Evidence source status:</strong> ${escapeIdentityText(row.sourceStatus || 'Unknown')}</div>
+            <div>${escapeIdentityText(collectedLabel)}${row.sourceFreshnessStatus === 'stale' ? ' (stale evidence)' : ''}</div>
             <div>${escapeIdentityText(reviewedLabel)}</div>
         `;
     }

@@ -1,5 +1,6 @@
 const { loadClientCapabilities } = require('./intelligence/capabilities');
 const { SOURCE_ADAPTERS } = require('./intelligence/source-adapters');
+const { sameTenantId } = require('./intelligence/tenant-scope');
 const { buildDashboardIntelligenceContexts } = require('./intelligence/dashboard-context');
 const { buildRiskEngine } = require('./intelligence/risk-engine');
 const { DateTime } = require('luxon');
@@ -215,7 +216,13 @@ function stackCTRLContextForAnalysis(analysisContext = {}) {
     };
 }
 
-function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource = null, logger = console } = {}) {
+function createStackCTRLIntelligenceService({
+    pool,
+    azureOpenAI,
+    refreshSource = null,
+    resolveSourceTenantId = null,
+    logger = console
+} = {}) {
     if (!pool) throw new Error('StackCTRL Intelligence requires a database pool');
     if (!azureOpenAI) throw new Error('StackCTRL Intelligence requires Azure OpenAI');
     let runMetadataWarningShown = false;
@@ -420,6 +427,15 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
         const [companies] = await pool.query('SELECT * FROM Companies WHERE ID = ? LIMIT 1', [numericCompanyId]);
         if (!companies.length) throw new Error('Company not found');
         const company = normalizeStoredRow(companies[0]);
+        const requestedSourceTenantId = options.sourceTenantId || options.collectorContext?.sourceTenantId || null;
+        const sourceTenantId = typeof resolveSourceTenantId === 'function'
+            ? await resolveSourceTenantId(numericCompanyId)
+            : null;
+        if (requestedSourceTenantId && !sameTenantId(requestedSourceTenantId, sourceTenantId)) {
+            const error = new Error('The requested Microsoft tenant does not match the authorized company mapping.');
+            error.code = 'SECURITY_ALERTS_TENANT_MISMATCH';
+            throw error;
+        }
         const sourceRefreshTimeoutMs = Math.max(
             10 * 1000,
             Number(options.refreshTimeoutMs ?? process.env.STACKCTRL_SOURCE_REFRESH_TIMEOUT_MS) || 180 * 1000
@@ -429,6 +445,7 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
             companyId: numericCompanyId,
             company,
             accessType: options.accessType || null,
+            sourceTenantId,
             persistDefaults: options.persistCapabilities !== false
         });
         const rawSources = [];
@@ -444,6 +461,7 @@ function createStackCTRLIntelligenceService({ pool, azureOpenAI, refreshSource =
                 refreshTimeoutMs: sourceRefreshTimeoutMs,
                 refreshContext: {
                     ...(options.collectorContext || {}),
+                    sourceTenantId: capability.sourceTenantId || null,
                     signal: options.signal || null,
                     sourceKey: capability.sourceKey
                 },

@@ -6,6 +6,21 @@ const {
     createApplicationCollectionCoordinator
 } = require('../services/intelligence/application-collection-coordinator');
 
+function completePayload(applications) {
+    return {
+        success: true,
+        applications,
+        evidenceCompleteness: {
+            applicationInventory: { status: 'complete', expectedCount: applications.length },
+            assignments: {
+                status: 'complete',
+                expectedApplications: applications.length,
+                completedApplications: applications.length
+            }
+        }
+    };
+}
+
 test('complete application payload is reused within the TTL', async () => {
     let calls = 0;
     let now = 1000;
@@ -13,7 +28,7 @@ test('complete application payload is reused within the TTL', async () => {
         payloadTtlMs: 60000,
         now: () => now
     });
-    const payload = { success: true, applications: [{ id: 'app-1' }], summary: { totalApplications: 1 } };
+    const payload = completePayload([{ id: 'app-1' }]);
 
     const first = await coordinator.runPayload('company:1', async () => {
         calls++;
@@ -35,7 +50,7 @@ test('default payload and assignment reuse lasts 15 and 60 minutes', async () =>
     let payloadCalls = 0;
     let assignmentCalls = 0;
     const coordinator = createApplicationCollectionCoordinator({ now: () => now });
-    const payload = { success: true, applications: [{ id: 'app-1' }] };
+    const payload = completePayload([{ id: 'app-1' }]);
 
     await coordinator.runPayload('company:1', async () => {
         payloadCalls++;
@@ -82,7 +97,7 @@ test('failed or incomplete application payloads are not cached', async () => {
     });
     await coordinator.runPayload('company:1', async () => {
         calls++;
-        return { success: true, applications: [{ id: 'app-1' }] };
+        return completePayload([{ id: 'app-1' }]);
     });
 
     assert.equal(calls, 2);
@@ -126,11 +141,11 @@ test('overlapping application payload requests join the in-flight collection', a
     });
     const joined = coordinator.runPayload('company:1', async () => {
         calls++;
-        return { success: true, applications: [] };
+        return completePayload([]);
     });
 
     await new Promise(resolve => setImmediate(resolve));
-    resolvePayload({ success: true, applications: [{ id: 'app-1' }] });
+    resolvePayload(completePayload([{ id: 'app-1' }]));
     const [firstPayload, joinedPayload] = await Promise.all([first, joined]);
 
     assert.equal(calls, 1);
@@ -144,11 +159,11 @@ test('forced payload and assignment refreshes bypass recent completed results', 
 
     await coordinator.runPayload('company:1', async () => {
         payloadCalls++;
-        return { success: true, applications: [{ id: 'old' }] };
+        return completePayload([{ id: 'old' }]);
     });
     const payload = await coordinator.runPayload('company:1', async () => {
         payloadCalls++;
-        return { success: true, applications: [{ id: 'new' }] };
+        return completePayload([{ id: 'new' }]);
     }, { forceRefresh: true });
 
     await coordinator.runAssignment('tenant:A:app-1', async () => {

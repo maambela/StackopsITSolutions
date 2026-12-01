@@ -39,6 +39,15 @@ test('Identity saves verified inventory before checking MFA and can retry after 
             return [{ id: 'user', userType: 'Member' }];
         },
         fetchMicrosoftRoleAssignments: async () => [],
+        readMfaRegistrationReport: async () => ({
+            sourceTenantId: 'tenant-fixture',
+            status: 'complete',
+            collectedAt: FIXED_NOW.toISOString(),
+            recordsObserved: 0,
+            pages: 0,
+            bytesRead: 0,
+            lookup: () => ({ status: 'unknown', sourceTenantId: 'tenant-fixture' })
+        }),
         processMicrosoftRoleAssignments: roles => roles,
         upsertRoleAssignmentsCache: async () => calls.push('saved roles'),
         fetchMicrosoftSignIns: async () => ({ status: 'complete', records: [] }),

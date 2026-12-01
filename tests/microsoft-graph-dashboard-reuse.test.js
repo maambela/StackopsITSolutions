@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
+const { normalizeDeviceRow } = require('../services/intelligence/device-dashboard-source');
 
 const server = fs.readFileSync(require.resolve('../server'), 'utf8');
 
@@ -248,6 +249,8 @@ test('Governance marks incomplete MFA and throttled sign-ins unavailable without
         '\nfetchGovernancePayloadFromApi;', {
         console: { warn() {} },
         async assertSharedGraphTenantForCompany(companyId) { assert.equal(companyId, 25); return 'tenant-a'; },
+        loadDashboardCanonicalEvidence: async () => ({ identity: null, devices: null, applications: null, email: null, backup: null }),
+        loadFreshCachedRoleAssignments: async () => null,
         getMicrosoftGraphToken: async () => 'fixture',
         fetchMicrosoftUsers: async () => [{ id: 'verified' }, { id: 'unknown' }],
         fetchMicrosoftRoleAssignments: empty,
@@ -284,21 +287,187 @@ test('Governance marks incomplete MFA and throttled sign-ins unavailable without
     }
 });
 
-test('Security history passes the exact requested sign-in instants through to Graph', async () => {
+test('Governance reuses fresh same-tenant canonical evidence and reduces Graph collector calls', async () => {
+    const identityUser = {
+        id: 'user-a', displayName: 'User A', mail: 'user-a@example.test',
+        userPrincipalName: 'user-a@example.test', userType: 'Member', isWorkforce: true,
+        roles: ['Global Administrator'], rolesStatus: 'complete',
+        mfaEnabled: true, mfaStatus: 'complete', mfaSourceTenantId: 'tenant-a'
+    };
+    const provenance = { sourceFetchedAt: '2026-03-10T11:30:00.000Z', snapshotId: 10 };
+    const completeCanonical = {
+        identity: { users: [identityUser], rolesComplete: true, mfaComplete: true, provenance },
+        devices: { records: [{ id: 'device-a', complianceState: 'unknown', isEncrypted: null, lastSyncDateTime: new Date(Date.now() - 60000).toISOString() }], provenance },
+        applications: { records: [{ id: 'app-a', displayName: 'External App', publisherName: 'Example', scopeCount: 2, roleCount: 0 }], provenance },
+        email: { alerts: [{ id: 'alert-a', title: 'Email alert', severity: 'high', status: 'active' }], incidents: [{ id: 'incident-a', displayName: 'Email incident', severity: 'medium' }], provenance },
+        backup: {
+            metrics: { totalStorageGB: 12, activeUsersCount: 1, servicesCovered: 3 },
+            sourceAudit: { complete: true, reports: { oneDrive: { available: true }, sharePoint: { available: true }, exchange: { available: true } } },
+            provenance
+        }
+    };
+    async function run(canonical) {
+        const calls = {};
+        let graphRequests = 0;
+        const called = name => { calls[name] = (calls[name] || 0) + 1; graphRequests++; };
+        const fetch = vm.runInNewContext(section('async function fetchGovernancePayloadFromApi', "app.get('/api/sunbird/governance'") +
+            '\nfetchGovernancePayloadFromApi;', {
+            console: { warn() {} },
+            async assertSharedGraphTenantForCompany() { return 'tenant-a'; },
+            loadDashboardCanonicalEvidence: async () => canonical,
+            loadFreshCachedRoleAssignments: async () => canonical.identity
+                ? { roleAssignments: [{ principalId: 'user-a', roleDefinition: { displayName: 'Global Administrator' } }], provenance }
+                : null,
+            getMicrosoftGraphToken: async () => 'fixture',
+            fetchMicrosoftUsers: async () => { called('users'); return [identityUser]; },
+            fetchMicrosoftRoleAssignments: async () => { called('roles'); return [{ principalId: 'user-a', roleDefinition: { displayName: 'Global Administrator' } }]; },
+            fetchMicrosoftDevices: async () => { called('devices'); return completeCanonical.devices.records; },
+            fetchMicrosoftServicePrincipals: async () => { called('applications'); return completeCanonical.applications.records; },
+            fetchCompliancePolicies: async () => { called('policies'); return []; },
+            fetchSecurityAlerts: async () => { called('alerts'); return completeCanonical.email.alerts; },
+            fetchBackupRecoveryPayloadFromApi: async () => { called('backup'); return { success: true, summary: { totalStorageGB: 12, activeUsersCount: 1 }, sourceAudit: { complete: true } }; },
+            isWorkforceMicrosoftUser: user => user.isWorkforce === true,
+            isGuestMicrosoftUser: user => user.userType === 'Guest',
+            async fetchMicrosoftSignIns() { called('signIns'); return { status: 'complete', records: [] }; },
+            async collectWorkforceMfa(_token, users) { calls.mfa = (calls.mfa || 0) + 1; graphRequests += users.length; return users.map(() => ({ enabled: true })); }
+        });
+        return { payload: await fetch(25), calls, graphRequests };
+    }
+
+    const baseline = await run({ identity: null, devices: null, applications: null, email: null, backup: null });
+    const reused = await run(completeCanonical);
+    assert.equal(baseline.graphRequests, 9);
+    assert.equal(reused.graphRequests, 2);
+    assert.equal(reused.calls.policies, 1);
+    assert.equal(reused.calls.signIns, 1);
+    assert.equal(reused.calls.users || 0, 0);
+    assert.equal(reused.calls.roles || 0, 0);
+    assert.equal(reused.calls.devices || 0, 0);
+    assert.equal(reused.calls.applications || 0, 0);
+    assert.equal(reused.calls.alerts || 0, 0);
+    assert.equal(reused.calls.mfa || 0, 0);
+    assert.equal(reused.calls.backup || 0, 0);
+    const userReview = reused.payload.rows.find(row => row.activity === 'Review users');
+    const incidentReview = reused.payload.rows.find(row => row.activity === 'Post-incident');
+    const mfaReview = reused.payload.rows.find(row => row.activity === 'Identity check');
+    const deviceReview = reused.payload.rows.find(row => row.activity === 'Device posture');
+    assert.equal(userReview.sourceFetchedAt, provenance.sourceFetchedAt);
+    assert.equal(incidentReview.evidenceData.incident_records, 1);
+    assert.equal(incidentReview.evidenceData.source_provenance.snapshotId, 10);
+    assert.equal(mfaReview.evidenceData.mfa_coverage, '100%');
+    assert.equal(deviceReview.evidenceData.unknown_compliance_devices, 1);
+    assert.equal(deviceReview.status, 'Partial Evidence');
+    assert.equal(reused.payload.sourceAudit.sourceTenantId, 'tenant-a');
+    assert.ok(baseline.graphRequests > reused.graphRequests);
+});
+
+test('Compliance reuses only complete canonical inventory and assignment sources', async () => {
+    const user = {
+        id: 'user-a', displayName: 'User A', mail: 'user-a@example.test',
+        userPrincipalName: 'user-a@example.test', userType: 'Member', isWorkforce: true,
+        roles: ['Global Administrator'], rolesStatus: 'complete',
+        mfaEnabled: true, mfaStatus: 'complete', mfaSourceTenantId: 'tenant-a'
+    };
+    const provenance = { sourceFetchedAt: '2026-03-10T11:30:00.000Z', snapshotId: 20 };
+    const canonical = {
+        identity: { users: [user], rolesComplete: true, mfaComplete: true, provenance },
+        devices: { records: [{ id: 'device-a', complianceState: 'unknown', isEncrypted: null, managementAgent: 'unknown' }], provenance },
+        applications: { records: [{ id: 'app-a', displayName: 'External App', publisherName: 'Example', scopeCount: 2, roleCount: 1 }], provenance },
+        email: null,
+        backup: null
+    };
+    async function run(useCanonical) {
+        const calls = {};
+        let graphRequests = 0;
+        const called = name => { calls[name] = (calls[name] || 0) + 1; graphRequests++; };
+        const fetch = vm.runInNewContext(section('async function fetchComplianceControlsFromApi', '// SUNBIRD ONLY: STRICT COMPLIANCE VALIDATION ENGINE') +
+            '\nfetchComplianceControlsFromApi;', {
+            console: { warn() {}, error() {} },
+            async assertSharedGraphTenantForCompany() { return 'tenant-a'; },
+            loadDashboardCanonicalEvidence: async () => useCanonical
+                ? canonical
+                : { identity: null, devices: null, applications: null, email: null, backup: null },
+            loadFreshCachedRoleAssignments: async () => useCanonical
+                ? { roleAssignments: [{ principalId: 'user-a', roleDefinition: { displayName: 'Global Administrator' } }], provenance }
+                : null,
+            getMicrosoftGraphToken: async () => 'fixture',
+            fetchMicrosoftGraphJson: async () => { called('graph'); return { value: [] }; },
+            fetchMicrosoftUsers: async () => { called('users'); return [user]; },
+            fetchMicrosoftRoleAssignments: async () => { called('roles'); return [{ principalId: 'user-a', roleDefinition: { displayName: 'Global Administrator' } }]; },
+            fetchMicrosoftDevices: async () => { called('devices'); return canonical.devices.records; },
+            fetchMicrosoftServicePrincipals: async () => { called('applications'); return canonical.applications.records; },
+            isWorkforceMicrosoftUser: item => item.isWorkforce === true,
+            isGuestMicrosoftUser: item => item.userType === 'Guest',
+            normalizeDeviceRow,
+            async fetchMicrosoftSignIns() { called('signIns'); return { status: 'complete', records: [] }; },
+            async collectWorkforceMfa(_token, users) { calls.mfa = (calls.mfa || 0) + 1; graphRequests += users.length; return users.map(() => ({ enabled: true })); }
+        });
+        return { payload: await fetch(25), calls, graphRequests };
+    }
+
+    const baseline = await run(false);
+    const reused = await run(true);
+    assert.equal(baseline.graphRequests, 6);
+    assert.equal(reused.graphRequests, 1);
+    for (const key of ['users', 'roles', 'devices', 'applications', 'mfa', 'graph']) {
+        assert.equal(reused.calls[key] || 0, 0);
+    }
+    assert.equal(reused.calls.signIns, 1);
+    const mfaControl = reused.payload.controls.find(control => control.name === 'MFA on all accounts');
+    const deviceComplianceControl = reused.payload.controls.find(control => control.name === 'Device compliance');
+    const encryptionControl = reused.payload.controls.find(control => control.name === 'Device encryption');
+    assert.equal(mfaControl.sourceFetchedAt, provenance.sourceFetchedAt);
+    assert.equal(mfaControl.evidenceData.source_provenance.snapshotId, 20);
+    assert.equal(mfaControl.evidenceData.coverage, '100%');
+    assert.equal(deviceComplianceControl.evidenceData.unknown_compliance_devices, 1);
+    assert.equal(encryptionControl.evidenceData.unknown_encryption_devices, 1);
+});
+
+test('saved directory role assignments are tenant-scoped before being reused', async () => {
+    let payload = {
+        sourceTenantId: 'tenant-a',
+        assignments: [{ principalId: 'user-a', roleDefinition: { displayName: 'Global Administrator' } }]
+    };
+    const getCached = vm.runInNewContext(section('async function getCachedRoleAssignments', 'async function fetchRoleAssignmentsFromApi') +
+        '\ngetCachedRoleAssignments;', {
+        pool: {
+            async query() {
+                return [[{ AssignmentsPayload: JSON.stringify(payload), LastUpdated: new Date().toISOString() }]];
+            }
+        },
+        sameMicrosoftTenant: require('../services/intelligence/microsoft-source-availability').sameMicrosoftTenant,
+        console: { warn() {} }
+    });
+    assert.equal((await getCached(25, 'TENANT-A')).roleAssignments.length, 1);
+    payload = { ...payload, sourceTenantId: 'tenant-b' };
+    assert.equal(await getCached(25, 'tenant-a'), null);
+});
+
+test('Security history passes the exact requested range and verified scope to the resumable collector', async () => {
     const since = '2026-11-01T07:30:12.345Z';
     const until = '2026-11-23T07:30:54.321Z';
     let requested;
     const securitySignIns = vm.runInNewContext(section('async function fetchSecuritySignInRows', 'function ') +
         '\nfetchSecuritySignInRows;', {
         process: { env: {} },
-        SECURITY_SIGNINS_FETCH_TIMEOUT_MS: 60000,
-        SECURITY_SIGNINS_PAGE_DELAY_MS: 1000,
-        fetchGraphCollectionPagesWithRetry: async ({ url }) => {
-            requested = new URL(url);
-            return { ok: true, value: [], warnings: [] };
+        securitySignInCollector: {
+            collect: async options => {
+                requested = options;
+                return {
+                    records: [], warnings: [], status: 'complete', ok: true, attempts: 1,
+                    pages: 1, requestsDispatched: 1, bytesRead: 0, hasMore: false,
+                    graphRequestIds: [], collectedAt: until, error: null
+                };
+            }
         },
         console: { log() {} }
     });
-    await securitySignIns('fixture', { range: { since, until, explicit: true } });
-    assert.equal(requested.searchParams.get('$filter'), `createdDateTime ge ${since} and createdDateTime le ${until}`);
+    await securitySignIns('fixture', {
+        companyId: 7, sourceTenantId: 'tenant-a', applicationId: 'app-a', range: { since, until }
+    });
+    assert.equal(requested.since, since);
+    assert.equal(requested.until, until);
+    assert.equal(requested.companyId, 7);
+    assert.equal(requested.tenantId, 'tenant-a');
+    assert.equal(requested.applicationId, 'app-a');
 });

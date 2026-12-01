@@ -67,38 +67,62 @@ function mysqlDateTime(value) {
 }
 
 function governanceSourceId(row, index) {
-    const key = `${row.area || 'area'}:${row.activity || 'activity'}:${row.dataSource || row.source || 'source'}`;
-    return String(key).slice(0, 255) || `governance-row-${index + 1}`;
+    const key = row.sourceId || row.id || row.controlId || row.policyId || row.entityId || `governance-row-${index + 1}`;
+    return String(key).slice(0, 255);
 }
 
 function deriveGovernanceEvidence(payload = {}) {
     const dashboardSource = buildGovernanceDashboardSource({
         rows: payload.rows || [],
-        summary: payload.summary || payload.dashboardMetrics || {}
+        summary: payload.summary || payload.dashboardMetrics || {},
+        sourceFetchedAt: payload.fetchedAt
     });
     const metrics = dashboardSource.dashboardMetrics;
-    const riskEngine = buildRiskEngine({
+    const sourceAudit = payload.sourceAudit || {};
+    const sourceStatuses = Object.values(sourceAudit.sources || {});
+    const sourceCollectionComplete = sourceAudit.complete === true
+        && sourceStatuses.length > 0
+        && sourceStatuses.every(source => source?.status === 'available' || source?.complete === true);
+    const riskEngine = sourceCollectionComplete && metrics.governanceScore !== null ? buildRiskEngine({
         sources: [{ sourceKey: 'governance', status: 'available', isExpected: true, metrics, dashboardMetrics: metrics }],
         dataCompleteness: { score: 100 }
-    });
-    const stackctrlHealthScore = riskEngine.domainHealthScores.governance;
-    const stackctrlRiskScore = riskEngine.domainRiskScores.governance;
+    }) : null;
+    const stackctrlHealthScore = riskEngine?.domainHealthScores.governance ?? null;
+    const stackctrlRiskScore = riskEngine?.domainRiskScores.governance ?? null;
     const dashboardMetrics = { ...metrics, stackctrlRiskScore, stackctrlHealthScore };
-    const evidenceRows = dashboardSource.rows.map((row, index) => ({
+    const usedSourceIds = new Set();
+    const evidenceRows = dashboardSource.rows.map((row, index) => {
+        const baseSourceId = governanceSourceId(row, index);
+        const sourceId = usedSourceIds.has(baseSourceId)
+            ? `${baseSourceId.slice(0, 230)}-${index + 1}`
+            : baseSourceId;
+        usedSourceIds.add(sourceId);
+        return {
         kind: 'governance_row',
-        sourceId: governanceSourceId(row, index),
+        sourceId,
         title: `${row.area || 'Governance'} - ${row.activity || 'Review'}`.slice(0, 500),
         area: row.area || null,
-        status: row.status || null,
+        status: row.reviewStatus || 'pending',
         processed: row
-    }));
+        };
+    });
     const omittedRecordCount = metrics.manualRowsExcluded || 0;
-    const sourceSucceeded = payload.success !== false;
-    const isComplete = sourceSucceeded && evidenceRows.length > 0;
-    const incompleteReason = !sourceSucceeded
+    const sourceSucceeded = payload.success === true;
+    const isComplete = sourceSucceeded && sourceCollectionComplete;
+    const hasNoApiEvidence = evidenceRows.length === 0 && omittedRecordCount > 0;
+    const collectionStatus = hasNoApiEvidence
+        ? 'blocked'
+        : !sourceSucceeded
+        ? 'failed'
+        : isComplete && evidenceRows.length === 0
+            ? 'complete_empty'
+            : isComplete ? 'complete' : 'completed_with_warnings';
+    const incompleteReason = hasNoApiEvidence
+        ? 'No API-connected evidence rows found after filtering manual evidence.'
+        : !sourceSucceeded
         ? 'The processed Governance dashboard did not complete successfully.'
-        : evidenceRows.length === 0
-            ? 'No API-connected evidence rows found after filtering manual evidence.'
+        : !sourceCollectionComplete
+            ? 'One or more governance evidence sources were unavailable or unverified.'
             : null;
     return {
         evidenceRows,
@@ -109,7 +133,7 @@ function deriveGovernanceEvidence(payload = {}) {
         omittedRecordCount,
         completenessPercent: isComplete ? 100 : 0,
         isComplete,
-        collectionStatus: isComplete ? 'complete' : 'blocked',
+        collectionStatus,
         incompleteReason
     };
 }
@@ -155,9 +179,21 @@ function createGovernanceEvidenceStore({ pool, logger = console, now = () => new
                     mysqlDateTime(collectedAt), mysqlDateTime(payload?.fetchedAt || collectedAt),
                     evidence.evidenceRows.length, evidence.expectedRecordCount, evidence.omittedRecordCount, evidence.completenessPercent,
                     metrics.totalRows, metrics.apiConnectedRows, metrics.manualRowsExcluded, metrics.attentionRequiredRows,
-                    metrics.connectedRows, metrics.governanceScore, metrics.recommendationsCount,
+                    metrics.connectedRows, metrics.governanceScore ?? 0, metrics.recommendationsCount,
                     evidence.stackctrlRiskScore, evidence.stackctrlHealthScore, JSON.stringify(metrics),
-                    JSON.stringify({ source: 'stackctrl_processed_governance_dashboard', collectionTrigger, sourceEndpoint, sourcePayloadRowCount: metrics.totalRows, apiConnectedRowsKept: evidence.evidenceRows.length, manualRowsExcluded: evidence.omittedRecordCount, collectionStatus: evidence.collectionStatus, isComplete: evidence.isComplete, incompleteReason: evidence.incompleteReason, credentialSource: 'environment' }),
+                    JSON.stringify({
+                        source: 'stackctrl_processed_governance_dashboard',
+                        tenantId: payload?.sourceAudit?.sourceTenantId || payload?.sourceTenantId || null,
+                        collectionTrigger,
+                        sourceEndpoint,
+                        sourceAudit: payload?.sourceAudit || null,
+                        sourcePayloadRowCount: metrics.totalRows,
+                        apiConnectedRowsKept: metrics.apiConnectedRows,
+                        manualRowsExcluded: evidence.omittedRecordCount,
+                        collectionStatus: evidence.collectionStatus,
+                        isComplete: evidence.isComplete,
+                        incompleteReason: evidence.incompleteReason
+                    }),
                     crypto.createHash('sha256').update(JSON.stringify({ rows: evidence.evidenceRows, dashboardMetrics: metrics })).digest('hex'),
                     evidence.incompleteReason,
                     evidence.incompleteReason

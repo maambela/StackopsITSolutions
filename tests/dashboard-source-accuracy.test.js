@@ -5,6 +5,11 @@ const vm = require('node:vm');
 const { identityAdapter } = require('../services/intelligence/source-adapters');
 const { buildIdentityDashboardSource, buildSavedIdentityDashboard } = require('../services/intelligence/identity-dashboard-source');
 const { mergeVerifiedEmailSources, readEmailAlertTargets, countEmailAlertTargets, selectScopedEmailDashboard } = require('../services/intelligence/email-dashboard-processor');
+const { buildApplicationsDashboardSource } = require('../services/intelligence/applications-dashboard-source');
+const { buildBackupDashboardSource } = require('../services/intelligence/backup-dashboard-source');
+const { buildGovernanceDashboardSource } = require('../services/intelligence/governance-dashboard-source');
+const { buildComplianceDashboardSource } = require('../services/intelligence/compliance-dashboard-source');
+const { resolveAuthorizedTenantId } = require('../services/intelligence/tenant-scope');
 
 const server = fs.readFileSync(require.resolve('../server'), 'utf8');
 const client = fs.readFileSync(require.resolve('../js/clientportal'), 'utf8');
@@ -228,21 +233,18 @@ test('shared Graph tenant guard selects only the configured active tenant mappin
     const guard = vm.runInNewContext(section(server, 'async function getSharedGraphTenantId', 'async function getSecurityAlertsGraphTokenForCompany') +
         '\nassertSharedGraphTenantForCompany;', {
         pool: {
-            async query(sql, [companyId, tenantId]) {
+            async query(sql, [companyId]) {
                 assert.equal(companyId, 25);
                 queries.push(sql);
-                const normalizedTenant = String(tenantId || '').trim().toLowerCase();
-                const matches = mappings.filter(row => row.IsActive === 1
-                    && String(row.TenantID || '').trim()
-                    && String(row.TenantID).trim().toLowerCase() === normalizedTenant);
-                return [matches.length ? [{ authorized: 1 }] : []];
+                return [mappings.map(row => ({ ...row, CompanyID: companyId }))];
             }
         },
-        getMicrosoftGraphCredentials: async () => ({ tenantId: configuredTenantId })
+        getMicrosoftGraphCredentials: async () => ({ tenantId: configuredTenantId }),
+        resolveAuthorizedTenantId
     });
     assert.equal(await guard(25), 'SUNBIRD');
-    assert.match(queries.at(-1), /LOWER\(TRIM\(mt\.TenantID\)\) = LOWER\(TRIM\(\?\)\)/);
     assert.match(queries.at(-1), /cm\.IsActive = 1/);
+    assert.doesNotMatch(queries.at(-1), /LIMIT\s+1/i);
 
     configuredTenantId = 'stackops';
     assert.equal(await guard(25), 'stackops');
@@ -337,7 +339,9 @@ test('Identity cache-only refresh serves the authenticated company snapshot, nev
                 return [[{ MicrosoftTenantID: 6, TenantID: 'tenant-25' }]];
             }
             if (sql.includes('StackCTRLIdentityEvidenceSnapshots')) {
-                assert.deepEqual(Array.from(parameters), [25, 'sunbird']);
+                assert.equal(parameters[0], 25);
+                assert.ok(parameters.includes('sunbird'));
+                assert.ok(parameters.includes('tenant-25'));
                 return [complete ? [{
                     ID: 11558, CompanyID: 25, IsComplete: 1, CollectionStatus: 'complete',
                     EvidenceRecordCount: 132, CollectedAt: '2026-11-23T21:00:09Z',
@@ -365,7 +369,7 @@ test('Identity cache-only refresh serves the authenticated company snapshot, nev
             };
         },
         verifySunbirdUser: async () => ({ clientId: 'sunbird', companyId: 25 }),
-        async assertSharedGraphTenantForCompany(companyId) { assert.equal(companyId, 25); },
+        async assertSharedGraphTenantForCompany(companyId) { assert.equal(companyId, 25); return 'tenant-25'; },
         pool, identityAdapter,
         readIdentityDashboardMetrics: (_company, tenantId, users, metrics) =>
             buildSavedIdentityDashboard(users, metrics, tenantId),
@@ -757,6 +761,153 @@ test('Email snapshots publish each verified source independently and reject late
     const updated = mergeVerifiedEmailSources(third, activity, date('30'));
     assert.equal(updated.sourceAudit.sourceTimestamps.alerts, date('20').toISOString());
     assert.equal(updated.summary.activeIncidents, 0);
+});
+
+test('Applications score requires complete non-empty inventory and assignment evidence', () => {
+    const applicationsRows = [
+        { id: 'app-1', isExternal: true, scopeCount: 12, roleCount: 4, directAssignedUserCount: 25, assignedGroups: ['group-1'] },
+        { id: 'app-2', isExternal: false, scopeCount: 2, roleCount: 1, directAssignedUserCount: 5, assignedGroups: [] }
+    ];
+    const complete = buildApplicationsDashboardSource({
+        applicationsRows,
+        evidenceCompleteness: {
+            applicationInventory: { status: 'complete', expectedCount: 2 },
+            assignments: { status: 'complete', expectedApplications: 2, completedApplications: 2 }
+        }
+    });
+    assert.equal(complete.dashboardMetrics.applicationGovernanceScore, 60);
+    assert.equal(complete.dashboardMetrics.applicationGovernanceScoreSource, 'StackCTRL-derived assessment');
+    assert.equal(complete.dashboardMetrics.directAssignmentsOnly, true);
+    assert.equal(complete.dashboardMetrics.groupMembershipExpanded, false);
+    assert.equal(complete.apps[0].effectiveAccessUserCount, null);
+
+    for (const evidenceCompleteness of [
+        {},
+        { applicationInventory: { status: 'complete', expectedCount: 1 }, assignments: { status: 'complete', expectedApplications: 2, completedApplications: 2 } },
+        { applicationInventory: { status: 'complete', expectedCount: 2 }, assignments: { status: 'partial', expectedApplications: 2, completedApplications: 1 } },
+        {
+            applicationInventory: { status: 'complete', expectedCount: 0 },
+            assignments: { status: 'complete', expectedApplications: 0, completedApplications: 0 }
+        }
+    ]) {
+        const apps = evidenceCompleteness.applicationInventory?.expectedCount === 0 ? [] : applicationsRows;
+        const result = buildApplicationsDashboardSource({ applicationsRows: apps, evidenceCompleteness });
+        assert.equal(result.dashboardMetrics.applicationGovernanceScore, null);
+    }
+});
+
+test('Applications client keeps legacy and partial inventories unassessed', () => {
+    const ui = vm.runInNewContext([
+        section(client, 'function normalizeSunbirdApplicationsData', 'function readSunbirdApplicationsSnapshot'),
+        section(client, 'function calculateSunbirdApplicationsGovernanceScore', '\nfunction buildSunbirdApplicationsRecommendations'),
+        '({ normalize: normalizeSunbirdApplicationsData, score: calculateSunbirdApplicationsGovernanceScore });'
+    ].join('\n'), {
+        calculateAppRisk: app => ({ level: app.isExternal ? 'high' : 'safe' })
+    });
+    const legacy = ui.normalize({ applications: [{ id: 'legacy-app', userCount: 0 }] });
+    assert.equal(legacy.inventoryComplete, false);
+    assert.equal(legacy.summary.totalApplications, null);
+    assert.equal(ui.score(legacy.applications, legacy), null);
+
+    const complete = ui.normalize({
+        applications: [{ id: 'app-1', isExternal: true, scopeCount: 12, roleCount: 4, directAssignedUserCount: 25 }],
+        evidenceCompleteness: {
+            applicationInventory: { status: 'complete', expectedCount: 1 },
+            assignments: { status: 'complete', expectedApplications: 1, completedApplications: 1 }
+        }
+    });
+    assert.equal(complete.inventoryComplete, true);
+    assert.equal(complete.assignmentsComplete, true);
+    assert.equal(ui.score(complete.applications, complete), 20);
+});
+
+test('Backup report metrics distinguish unavailable, empty, stale, and invalid evidence', () => {
+    const unknown = buildBackupDashboardSource({
+        payload: { storage: { users: [{ user: 'user', storage: 'invalid', lastActivity: 'not-a-date' }] } }
+    });
+    assert.equal(unknown.dashboardMetrics.usageReportCoveragePercent, null);
+    assert.equal(unknown.dashboardMetrics.backupConfigured, null);
+    assert.equal(unknown.rows[0].storageGB, null);
+    assert.equal(unknown.rows[0].activityAge, null);
+    assert.equal(unknown.staleRows.length, 0);
+
+    const verifiedEmpty = buildBackupDashboardSource({
+        payload: {
+            sourceAudit: { reports: { oneDrive: { available: true }, sharePoint: { available: true }, exchange: { available: true } } },
+            storage: { users: [], inactiveUsers: [], sites: [] }
+        }
+    });
+    assert.equal(verifiedEmpty.dashboardMetrics.usageReportCoveragePercent, 100);
+    assert.equal(verifiedEmpty.dashboardMetrics.backupCoverageScore, null);
+    assert.equal(verifiedEmpty.dashboardMetrics.backupConfigured, null);
+
+    const partial = buildBackupDashboardSource({
+        payload: {
+            sourceAudit: { reports: { oneDrive: { available: true }, sharePoint: { available: false }, exchange: { available: true } } },
+            storage: { users: [{ user: 'user', storage: 0, lastActivity: '2020-01-01' }], sites: [], inactiveUsers: [] }
+        }
+    });
+    assert.equal(partial.dashboardMetrics.usageReportCoveragePercent, 67);
+    assert.equal(partial.dashboardMetrics.sharePointStorageGB, null);
+    assert.equal(partial.staleRows.length, 1);
+});
+
+test('Governance distinguishes collection freshness from actual human review', () => {
+    const source = buildGovernanceDashboardSource({
+        rows: [{
+            id: 'source-1',
+            dataSource: 'Microsoft Graph users',
+            sourceStatus: 'available',
+            status: 'Connected',
+            sourceFetchedAt: '2025-01-01T00:00:00.000Z'
+        }],
+        now: () => Date.parse('2026-01-01T00:00:00.000Z')
+    });
+    assert.equal(source.rows[0].sourceFreshnessStatus, 'stale');
+    assert.equal(source.rows[0].reviewedAt, null);
+    assert.equal(source.rows[0].reviewStatus, 'pending');
+    assert.equal(source.dashboardMetrics.governanceScore, null);
+});
+
+test('Compliance scoring uses verified controls only and withholds empty or insufficient assessments', () => {
+    const controls = Array.from({ length: 7 }, (_, index) => ({
+        id: `control-${index}`,
+        name: `Control ${index}`,
+        sourceStatus: index < 5 ? 'available' : index === 5 ? 'partial' : 'unavailable',
+        evidenceCompleteness: index < 5 ? 'complete' : index === 5 ? 'partial' : 'unavailable',
+        insight: index === 0 ? '🔴 Failed' : '🟢 Passed',
+        evidenceData: {
+            status: index < 5 ? 'Complete' : 'Unavailable',
+            source_status: index < 5 ? 'available' : index === 5 ? 'partial' : 'unavailable',
+            evidence_completeness: index < 5 ? 'complete' : index === 5 ? 'partial' : 'unavailable'
+        }
+    }));
+    const partial = buildComplianceDashboardSource({ controls });
+    assert.equal(partial.dashboardMetrics.complianceScore, 80);
+    assert.equal(partial.dashboardMetrics.scoreDenominator, 5);
+    assert.equal(partial.dashboardMetrics.scoreCoveragePercent, 71);
+    assert.equal(partial.dashboardMetrics.assessmentStatus, 'partial');
+    assert.equal(partial.dashboardMetrics.failingControls, 1);
+
+    const insufficient = buildComplianceDashboardSource({ controls: controls.slice(0, 4) });
+    assert.equal(insufficient.dashboardMetrics.complianceScore, null);
+    assert.equal(insufficient.dashboardMetrics.assessmentStatus, 'insufficient_evidence');
+    assert.equal(buildComplianceDashboardSource({ controls: [] }).dashboardMetrics.complianceScore, null);
+
+    const unavailable = buildComplianceDashboardSource({
+        controls: [{
+            id: 'unavailable-control',
+            sourceStatus: 'unavailable',
+            evidenceCompleteness: 'unavailable',
+            insight: '🔴 Failed',
+            complianceStatus: 'failed',
+            evidenceData: { source_status: 'unavailable', evidence_completeness: 'unavailable' }
+        }]
+    });
+    assert.equal(unavailable.controls[0].status, 'Manual review required');
+    assert.equal(unavailable.controls[0].complianceStatus, 'manual_review_required');
+    assert.equal(unavailable.controls[0].insightTone, 'manual_review_required');
+    assert.equal(unavailable.dashboardMetrics.failingControls, 0);
 });
 
 test('a late download of an older Exchange report cannot replace newer mailbox activity', () => {

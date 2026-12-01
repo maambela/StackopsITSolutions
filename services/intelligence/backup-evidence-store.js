@@ -76,12 +76,15 @@ function mysqlDateTime(value) {
 function deriveBackupEvidence(payload = {}) {
     const dashboardSource = buildBackupDashboardSource({ payload });
     const metrics = dashboardSource.dashboardMetrics;
-    const riskEngine = buildRiskEngine({
+    const sourcesComplete = payload.success === true
+        && payload.sourceAudit?.complete === true
+        && Object.values(metrics.sourceAvailability || {}).every(value => value === true);
+    const riskEngine = sourcesComplete ? buildRiskEngine({
         sources: [{ sourceKey: 'backup', status: 'available', isExpected: true, metrics, dashboardMetrics: metrics }],
         dataCompleteness: { score: 100 }
-    });
-    const stackctrlHealthScore = riskEngine.domainHealthScores.backup;
-    const stackctrlRiskScore = riskEngine.domainRiskScores.backup;
+    }) : null;
+    const stackctrlHealthScore = riskEngine?.domainHealthScores.backup ?? null;
+    const stackctrlRiskScore = riskEngine?.domainRiskScores.backup ?? null;
     const dashboardMetrics = { ...metrics, stackctrlRiskScore, stackctrlHealthScore };
     const evidenceRows = dashboardSource.rows.map(row => ({
         kind: row.kind,
@@ -93,7 +96,8 @@ function deriveBackupEvidence(payload = {}) {
         processed: row.processed
     }));
     const expectedRecordCount = evidenceRows.length;
-    const isComplete = Boolean(payload.success !== false);
+    const isComplete = sourcesComplete;
+    const availableSources = Object.values(metrics.sourceAvailability || {}).filter(value => value === true).length;
     return {
         evidenceRows,
         dashboardMetrics,
@@ -101,9 +105,12 @@ function deriveBackupEvidence(payload = {}) {
         stackctrlHealthScore,
         expectedRecordCount,
         omittedRecordCount: 0,
-        completenessPercent: expectedRecordCount > 0 || isComplete ? 100 : 0,
+        completenessPercent: isComplete ? 100 : (metrics.usageReportCoveragePercent ?? Math.round((availableSources / 3) * 100)),
         isComplete,
-        incompleteReason: isComplete ? null : 'The processed Backup and Recovery dashboard did not complete successfully.'
+        collectionStatus: isComplete ? 'complete' : (payload.success === true ? 'completed_with_warnings' : 'failed'),
+        incompleteReason: isComplete ? null : payload.success === true
+            ? 'One or more Microsoft 365 usage report sources were unavailable or unverified.'
+            : 'The processed Backup and Recovery dashboard did not complete successfully.'
     };
 }
 
@@ -140,18 +147,22 @@ function createBackupEvidenceStore({ pool, logger = console, now = () => new Dat
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     numericCompanyId, tenantKey, collectionTrigger, sourceEndpoint,
-                    evidence.isComplete ? 'complete' : 'incomplete', evidence.isComplete ? 1 : 0,
+                    evidence.collectionStatus, evidence.isComplete ? 1 : 0,
                     mysqlDateTime(collectedAt), mysqlDateTime(payload?.fetchedAt || collectedAt),
                     evidence.evidenceRows.length, evidence.expectedRecordCount, 0, evidence.completenessPercent,
-                    metrics.totalStorageGB, metrics.oneDriveStorageGB, metrics.sharePointStorageGB, metrics.exchangeStorageGB,
-                    metrics.activeUsersCount, metrics.inactiveUsersCount, metrics.servicesCovered, metrics.inactiveUserStorageGB,
-                    metrics.backupCoverageScore, metrics.dataExposureRiskScore, metrics.recommendationsCount,
+                    ...[
+                        metrics.totalStorageGB, metrics.oneDriveStorageGB, metrics.sharePointStorageGB, metrics.exchangeStorageGB,
+                        metrics.activeUsersCount, metrics.inactiveUsersCount, metrics.servicesCovered, metrics.inactiveUserStorageGB,
+                        metrics.backupCoverageScore, metrics.dataExposureRiskScore, metrics.recommendationsCount
+                    ].map(value => value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value) : 0),
                     evidence.stackctrlRiskScore, evidence.stackctrlHealthScore, JSON.stringify(metrics),
                     JSON.stringify({
                         source: 'stackctrl_processed_backup_dashboard',
                         tenantId: payload?.sourceTenantId || payload?.sourceAudit?.sourceTenantId || null,
                         collectionTrigger,
                         sourceEndpoint,
+                        reports: payload?.sourceAudit?.reports || null,
+                        reportSourceDates: payload?.reportSourceDates || payload?.sourceAudit?.reportSourceDates || null,
                         credentialSource: 'environment',
                         credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)'
                     }),

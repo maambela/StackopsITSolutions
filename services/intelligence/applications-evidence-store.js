@@ -78,30 +78,30 @@ function deriveApplicationsEvidence(payload = {}) {
         applicationsRows: payload.applications || [],
         summary: payload.summary || payload.dashboardMetrics || {},
         userCount: payload.userCount,
-        groupCount: payload.groupCount
+        groupCount: payload.groupCount,
+        evidenceCompleteness: payload.evidenceCompleteness || payload.sourceAudit?.evidenceCompleteness || {}
     });
     const metrics = dashboardSource.dashboardMetrics;
-    const riskEngine = buildRiskEngine({
+    const riskEngine = dashboardSource.isComplete ? buildRiskEngine({
         sources: [{ sourceKey: 'applications', status: 'available', isExpected: true, metrics, dashboardMetrics: metrics }],
         dataCompleteness: { score: 100 }
-    });
-    const stackctrlHealthScore = riskEngine.domainHealthScores.applications;
-    const stackctrlRiskScore = riskEngine.domainRiskScores.applications;
+    }) : null;
+    const stackctrlHealthScore = riskEngine?.domainHealthScores.applications ?? null;
+    const stackctrlRiskScore = riskEngine?.domainRiskScores.applications ?? null;
     const dashboardMetrics = { ...metrics, stackctrlRiskScore, stackctrlHealthScore };
     const evidenceRows = dashboardSource.apps.map((app, index) => ({
-        sourceId: String(app.id || app.name || `app-${index + 1}`).slice(0, 255),
+        sourceId: String(app.id || app.sourceId || `app-${index + 1}`).slice(0, 255),
         name: app.displayName || app.name || 'Unknown App',
         publisherName: app.publisherName || 'Unknown',
         isExternal: Boolean(app.isExternal),
-        userCount: app.userCount || 0,
+        userCount: app.directAssignedUserCount || 0,
         scopeCount: app.scopeCount || 0,
         roleCount: app.roleCount || 0,
         riskLevel: calculateAppRisk(app),
         processed: app
     }));
-    const expectedRecordCount = evidenceRows.length;
-    const verifiedEmpty = payload.success === true && Array.isArray(payload.applications) && payload.summary?.totalApplications === 0;
-    const isComplete = payload.success !== false && (expectedRecordCount > 0 || verifiedEmpty);
+    const expectedRecordCount = dashboardSource.expectedApplications ?? evidenceRows.length;
+    const isComplete = payload.success === true && dashboardSource.isComplete;
     return {
         evidenceRows,
         dashboardMetrics,
@@ -109,9 +109,13 @@ function deriveApplicationsEvidence(payload = {}) {
         stackctrlHealthScore,
         expectedRecordCount,
         omittedRecordCount: 0,
-        completenessPercent: expectedRecordCount > 0 ? 100 : (isComplete ? 100 : 0),
+        completenessPercent: isComplete ? 100 : (dashboardSource.completenessPercent ?? 0),
         isComplete,
-        incompleteReason: isComplete ? null : 'The processed Applications dashboard contained no application evidence.'
+        incompleteReason: isComplete
+            ? null
+            : !dashboardSource.inventoryComplete
+                ? 'The application inventory is not explicitly verified as complete.'
+                : 'Application role-assignment evidence is incomplete.'
     };
 }
 
@@ -133,6 +137,7 @@ function createApplicationsEvidenceStore({ pool, logger = console, now = () => n
             if (typeof connection.beginTransaction === 'function') await connection.beginTransaction();
             await assertCollectionOwner(connection, companyId);
             const metrics = evidence.dashboardMetrics;
+            const legacyCount = value => Number.isFinite(Number(value)) ? Number(value) : 0;
             const [snapshotResult] = await connection.query(
                 `INSERT INTO StackCTRLApplicationsEvidenceSnapshots
                  (CompanyID, TenantKey, CollectionTrigger, SourceEndpoint, CollectionStatus, IsComplete,
@@ -147,15 +152,16 @@ function createApplicationsEvidenceStore({ pool, logger = console, now = () => n
                     evidence.isComplete ? 'complete' : 'incomplete', evidence.isComplete ? 1 : 0,
                     mysqlDateTime(collectedAt), mysqlDateTime(payload?.fetchedAt || collectedAt),
                     evidence.evidenceRows.length, evidence.expectedRecordCount, 0, evidence.completenessPercent,
-                    metrics.totalApplications, metrics.externalApplications, metrics.highRiskApps, metrics.highAccessApps,
-                    metrics.excessivePermissionApps, metrics.groupAssignedApps, metrics.applicationGovernanceScore,
-                    metrics.userCount, metrics.groupCount, metrics.recommendationsCount,
+                    legacyCount(metrics.totalApplications), legacyCount(metrics.externalApplications), legacyCount(metrics.highRiskApps), legacyCount(metrics.highAccessApps),
+                    legacyCount(metrics.excessivePermissionApps), legacyCount(metrics.groupAssignedApps), legacyCount(metrics.applicationGovernanceScore),
+                    legacyCount(metrics.userCount), legacyCount(metrics.groupCount), legacyCount(metrics.recommendationsCount),
                     evidence.stackctrlRiskScore, evidence.stackctrlHealthScore, JSON.stringify(metrics),
                     JSON.stringify({
                         source: 'stackctrl_processed_applications_dashboard',
                         tenantId: payload?.sourceTenantId || null,
                         collectionTrigger,
                         sourceEndpoint,
+                        evidenceCompleteness: payload?.evidenceCompleteness || payload?.sourceAudit?.evidenceCompleteness || null,
                         credentialSource: 'environment',
                         credentialPath: 'MICROSOFT_CLIENT_SECRET (Azure Key Vault, shared with dashboard)'
                     }),

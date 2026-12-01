@@ -331,15 +331,15 @@ test('Device evidence storage writes one readable device row per displayed recor
     assert.equal(sourceAudit.alerts.length, 19);
     assert.ok(sourceAudit.alerts.every(alert => typeof alert.title === 'string' && !Object.hasOwn(alert, 'sourceMaterials')));
     const poolForRead = { async query(sql, params) {
-        if (sql.includes('CompanyMicrosoftMapping')) return [[{ MicrosoftTenantID: 1 }], []];
         if (sql.includes('FROM StackCTRLDeviceEvidenceSnapshots')) return [[{
-            ID: 801, IsComplete: 1, EvidenceRecordCount: 17, CollectedAt: NOW, CollectionStatus: 'complete', SourceAuditJson: sourceAudit
+            ID: 801, IsComplete: 1, EvidenceRecordCount: 17, CollectedAt: NOW, CollectionStatus: 'complete',
+            SourceAuditJson: { ...sourceAudit, tenantId: 'tenant-a' }
         }], []];
         assert.match(sql, /FROM StackCTRLDeviceEvidence/);
         assert.deepEqual(params, [801, 1]);
         return [deviceWrites.map(write => ({ ProcessedEvidenceJson: write.params[12] })), []];
     } };
-    const saved = await devicesAdapter({ pool: poolForRead, companyId: 1, capability: { profileKey: 'sunbird', isExpected: true, isEnabled: true, refreshMode: 'stored_only' } });
+    const saved = await devicesAdapter({ pool: poolForRead, companyId: 1, capability: { profileKey: 'sunbird', sourceTenantId: 'tenant-a', isExpected: true, isEnabled: true, refreshMode: 'stored_only' } });
     assert.equal(saved.evidence.find(item => item.evidenceType === 'devices')?.data.length, 17);
     assert.deepEqual(saved.evidence.find(item => item.evidenceType === 'deviceAlerts')?.data, sourceAudit.alerts);
     assert.equal(deviceWrites[0].params[4], 'Compliant Active 1');
@@ -377,7 +377,6 @@ test('Device source adapter prefers valid processed encryption evidence and pres
     }));
     const pool = {
         async query(sql) {
-            if (sql.includes('CompanyMicrosoftMapping')) return [[{ MicrosoftTenantID: 1 }], []];
             if (sql.includes('StackCTRLDeviceEvidenceSnapshots')) return [[{
                 ID: 901,
                 IsComplete: 1,
@@ -400,7 +399,7 @@ test('Device source adapter prefers valid processed encryption evidence and pres
     const saved = await devicesAdapter({
         pool,
         companyId: 1,
-        capability: { profileKey: 'sunbird', isExpected: true, isEnabled: true, refreshMode: 'stored_only' }
+        capability: { profileKey: 'sunbird', sourceTenantId: 'tenant-a', isExpected: true, isEnabled: true, refreshMode: 'stored_only' }
     });
     const devices = saved.evidence.find(item => item.evidenceType === 'devices').data;
     assert.deepEqual(devices.map(device => device.isEncrypted), [true, false, null, null, null, true]);
@@ -436,9 +435,6 @@ test('Device source refresh returns fresh completed_with_warnings evidence when 
     const pool = {
         async query(sql, params = []) {
             queries.push({ sql, params });
-            if (sql.includes('FROM CompanyMicrosoftMapping')) {
-                return [[{ ID: 1, MicrosoftTenantID: 1, TenantName: 'Sunbird', TenantID: 'tenant-1' }], []];
-            }
             if (sql.includes('FROM StackCTRLDeviceEvidenceSnapshots')) return [[], []];
             if (sql.includes('FROM StackCTRLDeviceEvidence')) return [[], []];
             return [[], []];
@@ -454,6 +450,7 @@ test('Device source refresh returns fresh completed_with_warnings evidence when 
             assert.equal(sourceKey, 'devices');
             return {
                 snapshotId: 902,
+                sourceTenantId: 'tenant-1',
                 collectedAt: new Date().toISOString(),
                 status: 'completed_with_warnings',
                 warnings: ['device_security_alerts_unavailable'],
@@ -467,6 +464,7 @@ test('Device source refresh returns fresh completed_with_warnings evidence when 
             isExpected: true,
             isEnabled: true,
             profileKey: 'sunbird',
+            sourceTenantId: 'tenant-1',
             freshnessThresholdMinutes: 60,
             refreshMode: 'automatic'
         }

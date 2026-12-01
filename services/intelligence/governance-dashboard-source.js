@@ -1,4 +1,4 @@
-const { isApiConnectedGovernanceRow } = require('./api-evidence-filters');
+const { isApiSourcedGovernanceRow } = require('./api-evidence-filters');
 
 function numberValue(value, fallback = 0) {
     if (value === null || value === undefined || value === '') return fallback;
@@ -44,7 +44,7 @@ function buildGovernanceRecommendations(metrics) {
     return recs;
 }
 
-function buildGovernanceDashboardSource({ rows = [], summary = {} } = {}) {
+function buildGovernanceDashboardSource({ rows = [], summary = {}, sourceFetchedAt = null, now = () => Date.now() } = {}) {
     const allRows = Array.isArray(rows) ? rows : [];
 
     const normalizedRows = allRows.map((row, index) => {
@@ -54,7 +54,13 @@ function buildGovernanceDashboardSource({ rows = [], summary = {} } = {}) {
         const owner = row.owner || row.assignedTo || row.responsibleOwner || row.ownerName || row.ownerEmail || null;
         const dataSource = row.dataSource || row.source || row.sourceSystem || 'StackCTRL';
         const entityName = row.entityName || row.displayName || row.name || row.userPrincipalName || row.deviceName || row.appName || activity;
-        const entityId = row.entityId || row.id || row.sourceId || row.controlId || row.policyId || row.userPrincipalName || entityName || `governance-row-${index + 1}`;
+        const sourceId = row.sourceId || row.id || row.controlId || row.policyId || row.entityId || row.userPrincipalName || null;
+        const entityId = sourceId || `governance-row-${index + 1}`;
+        const sourceStatus = row.sourceStatus || (row.connected === true ? 'available' : row.connected === false ? 'unavailable' : 'unknown');
+        const reviewedAt = row.reviewedAt || row.lastReviewed || null;
+        const sourceFetched = row.sourceFetchedAt || sourceFetchedAt || null;
+        const fetchedTime = sourceFetched ? new Date(sourceFetched).getTime() : NaN;
+        const ageMs = Number.isFinite(fetchedTime) ? Math.max(0, now() - fetchedTime) : null;
 
         return {
             ...row,
@@ -63,9 +69,17 @@ function buildGovernanceDashboardSource({ rows = [], summary = {} } = {}) {
             status,
             owner,
             dataSource,
+            sourceId: sourceId || `governance-row-${index + 1}`,
             entityId,
             entityName,
             entityType: row.entityType || row.type || 'GovernanceItem',
+            sourceStatus,
+            sourceFetchedAt: sourceFetched,
+            sourceFreshnessStatus: ageMs === null ? 'unknown' : ageMs > 24 * 60 * 60 * 1000 ? 'stale' : 'fresh',
+            reviewFrequency: row.reviewFrequency || row.frequency || null,
+            reviewedAt,
+            lastReviewed: reviewedAt,
+            reviewStatus: row.reviewStatus || (reviewedAt ? 'reviewed' : 'pending'),
             ownerStatus: owner ? 'assigned' : 'missing_or_not_supplied',
             evidenceReference: row.evidenceReference || row.sourceId || entityId,
             governanceIssue: row.governanceIssue || (/attention required|failed|missing|overdue|blocked/i.test(String(status))
@@ -77,35 +91,27 @@ function buildGovernanceDashboardSource({ rows = [], summary = {} } = {}) {
         };
     });
 
-    const apiRows = normalizedRows.filter(isApiConnectedGovernanceRow);
+    const apiRows = normalizedRows.filter(isApiSourcedGovernanceRow);
     const manualRowsExcluded = normalizedRows.length - apiRows.length;
+    const availableRows = apiRows.filter(row => row.sourceStatus === 'available');
+    const staleEvidenceRows = availableRows.filter(row => row.sourceFreshnessStatus === 'stale').length;
 
-    const attentionRequiredRows = apiRows.filter(row =>
+    const attentionRequiredRows = availableRows.filter(row =>
         /attention required|failed|fail|missing|overdue|blocked|partial|review/i.test(String(row.status || ''))
     ).length;
 
-    const connectedRows = apiRows.filter(row =>
-        /connected|complete|passed|pass|healthy|ok/i.test(String(row.status || ''))
-    ).length;
+    const connectedRows = availableRows.length;
 
-    const ownerMissingCount = apiRows.filter(row =>
+    const ownerMissingCount = availableRows.filter(row =>
         !row.owner || /missing_or_not_supplied/i.test(String(row.ownerStatus || ''))
     ).length;
 
-    const governanceScore = numberValue(
-        summary.score ?? summary.governanceScore,
-        apiRows.length
-            ? Math.max(
-                0,
-                Math.min(
-                    100,
-                    Math.round((Math.max(connectedRows, apiRows.length - attentionRequiredRows) / apiRows.length) * 100)
-                        - (attentionRequiredRows * 6)
-                        - (ownerMissingCount * 2)
-                )
-            )
-            : 0
+    const reviewedRows = availableRows.filter(row =>
+        row.reviewStatus === 'reviewed' && ['passed', 'failed', 'complete', 'incomplete'].includes(String(row.reviewOutcome || '').toLowerCase())
     );
+    const governanceScore = reviewedRows.length
+        ? Math.round((reviewedRows.filter(row => ['passed', 'complete'].includes(String(row.reviewOutcome).toLowerCase())).length / reviewedRows.length) * 100)
+        : null;
 
     const recommendations = buildGovernanceRecommendations({
         attentionRequiredRows,
@@ -115,12 +121,21 @@ function buildGovernanceDashboardSource({ rows = [], summary = {} } = {}) {
 
     const dashboardMetrics = {
         totalRows: normalizedRows.length,
-        apiConnectedRows: apiRows.length,
+        apiConnectedRows: availableRows.length,
+        apiSourceRows: apiRows.length,
+        availableSourceRows: connectedRows,
+        unavailableSourceRows: apiRows.filter(row => row.sourceStatus === 'unavailable').length,
+        unknownSourceRows: apiRows.filter(row => row.sourceStatus === 'unknown').length,
+        staleEvidenceRows,
         manualRowsExcluded,
         attentionRequiredRows,
         connectedRows,
         ownerMissingCount,
         governanceScore,
+        governanceScoreStatus: governanceScore === null ? 'unavailable' : 'assessed',
+        reviewedRows: reviewedRows.length,
+        pendingReviewRows: apiRows.filter(row => row.reviewStatus !== 'reviewed').length,
+        scoreDenominator: reviewedRows.length,
         recommendationsCount: recommendations.length
     };
 
