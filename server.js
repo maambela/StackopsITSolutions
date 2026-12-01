@@ -17406,7 +17406,7 @@ async function loadStoredIdentityUsers(companyId, tenantId, { requireTenant = fa
 }
 
 async function readIdentityDashboardMetrics(companyId, tenantId, users, metrics, fetchedAt) {
-    const dashboard = buildSavedIdentityDashboard(users, metrics, tenantId);
+    const dashboard = buildSavedIdentityDashboard(users, metrics, tenantId, Date.now(), fetchedAt);
     const keys = ['mfaCoverage', 'privilegedMfaCoverage', 'securityScore', 'privilegedUsers', 'activeUsers'];
     const savedMetrics = dashboard.metrics;
     const pending = keys.filter(key => !Number.isFinite(savedMetrics[key]));
@@ -17417,7 +17417,7 @@ async function readIdentityDashboardMetrics(companyId, tenantId, users, metrics,
             requireTenant: true,
             visitSnapshot(previousUsers, previousMetrics, previousAt) {
                 if (!Number.isFinite(new Date(previousAt || '').getTime()) || new Date(previousAt) >= new Date(fetchedAt)) return false;
-                const candidate = buildSavedIdentityDashboard(previousUsers, previousMetrics, tenantId).metrics;
+                const candidate = buildSavedIdentityDashboard(previousUsers, previousMetrics, tenantId, Date.now(), previousAt).metrics;
                 for (const key of pending) {
                     if (Number.isFinite(savedMetrics[key]) || !Number.isFinite(candidate[key])) continue;
                     if (key === 'privilegedMfaCoverage' && candidate.privilegedMfaStatus !== 'complete') continue;
@@ -17431,7 +17431,12 @@ async function readIdentityDashboardMetrics(companyId, tenantId, users, metrics,
                             Date.parse(user.lastSignIn.dateTime) <= cutoff + 86400000).length;
                     }
                     savedMetrics[key] = candidate[key];
-                    savedMetrics.verifiedMetricTimestamps[key] = ['mfaCoverage', 'securityScore'].includes(key)
+                    if (key === 'securityScore') {
+                        savedMetrics.securityScoreStatus = candidate.securityScoreStatus;
+                        savedMetrics.securityScoreRequirements = candidate.securityScoreRequirements;
+                        savedMetrics.securityScoreComponents = candidate.securityScoreComponents;
+                    }
+                    savedMetrics.verifiedMetricTimestamps[key] = key === 'mfaCoverage'
                         ? candidate.mfaObservedAt || previousAt : previousAt;
                 }
                 return pending.every(key => Number.isFinite(savedMetrics[key]));

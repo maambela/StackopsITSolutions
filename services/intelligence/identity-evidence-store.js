@@ -96,7 +96,9 @@ function deriveIdentityEvidence(payload = {}) {
     const dashboardSource = buildIdentityDashboardSource({
         metricsRow: {
             active_users_24h: payload.summary?.activeUsers24h,
-            signInCollectionStatus: payload.signInCollection?.status
+            signInCollectionStatus: payload.signInCollection?.status,
+            signInWindowDays: payload.signInCollection?.windowDays,
+            assessedAt: payload.fetchedAt
         },
         usersRows: usersInput
     });
@@ -140,6 +142,7 @@ function deriveIdentityEvidence(payload = {}) {
     const dashboardMetrics = {
         ...dashboardSource.dashboardMetrics,
         signInCollection: payload.signInCollection,
+        assessedAt: payload.fetchedAt || null,
         mediumRiskUsers,
         safeUsers: riskDistribution.safe,
         inactiveUsers,

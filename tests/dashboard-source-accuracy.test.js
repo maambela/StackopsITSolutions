@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
 const { identityAdapter } = require('../services/intelligence/source-adapters');
-const { buildSavedIdentityDashboard } = require('../services/intelligence/identity-dashboard-source');
+const { buildIdentityDashboardSource, buildSavedIdentityDashboard } = require('../services/intelligence/identity-dashboard-source');
 const { mergeVerifiedEmailSources, readEmailAlertTargets, countEmailAlertTargets, selectScopedEmailDashboard } = require('../services/intelligence/email-dashboard-processor');
 
 const server = fs.readFileSync(require.resolve('../server'), 'utf8');
@@ -405,19 +405,66 @@ test('saved Identity display restores scoped, verified MFA with its original tim
     const observedAt = '2026-11-24T17:00:00Z';
     const now = Date.parse('2026-11-24T18:00:00Z');
     const saved = { id: 'a', isWorkforce: true, userType: 'Member', rolesStatus: 'complete', roles: [],
-        riskLevel: 'SAFE', lastSignIn: { dateTime: '2020-11-23T12:00:00Z', observationStatus: 'observed' },
+        riskLevel: 'SAFE', lastSignIn: { dateTime: '2026-11-24T17:30:00Z', observationStatus: 'observed' },
         mfaStatus: 'unavailable', lastVerifiedMfa: { enabled: true, count: 2, observedAt, tenantId: 'tenant-a' } };
-    const dashboard = buildSavedIdentityDashboard([saved], { activeUsers: null }, 'tenant-a', now);
+    const metrics = {
+        activeUsers: null,
+        signInCollection: { status: 'complete', windowDays: 1 },
+        fetchedAt: '2026-11-24T18:00:00Z'
+    };
+    const dashboard = buildSavedIdentityDashboard([saved], metrics, 'tenant-a', now);
     assert.equal(dashboard.metrics.mfaCoverage, 100);
     assert.equal(dashboard.metrics.securityScore, 100);
+    assert.equal(dashboard.metrics.securityScoreStatus, 'partially_assessed');
     assert.equal(dashboard.metrics.mfaOutdated, true);
     assert.equal(dashboard.metrics.mfaObservedAt, '2026-11-24T17:00:00.000Z');
     assert.equal(dashboard.metrics.activeUsers, null);
     assert.equal(dashboard.users[0].mfaStatus, 'stale');
     assert.equal(saved.mfaStatus, 'unavailable');
-    assert.equal(buildSavedIdentityDashboard([saved], {}, 'tenant-b', now).metrics.mfaCoverage, null);
+    assert.equal(buildSavedIdentityDashboard([saved], metrics, 'tenant-b', now).metrics.mfaCoverage, null);
     assert.equal(buildSavedIdentityDashboard([{ ...saved, lastVerifiedMfa: null }], {}, 'tenant-a', now).metrics.securityScore, null);
     assert.equal(buildSavedIdentityDashboard([{ ...saved, rolesStatus: 'unavailable' }], {}, 'tenant-a', now).metrics.securityScore, null);
+});
+
+test('live source and saved Identity scoring share activity eligibility and coverage rules', () => {
+    const assessedAt = '2026-11-24T18:00:00.000Z';
+    const users = Array.from({ length: 145 }, (_, index) => {
+        const observed = index < 43;
+        const prior = index >= 43 && index < 61;
+        const privileged = index >= 55 && index < 61;
+        return {
+            id: `user-${index}`,
+            userType: index < 61 ? 'Member' : 'Guest',
+            isWorkforce: index < 61,
+            isExternal: index >= 61,
+            roles: privileged ? ['Global Administrator'] : [],
+            hasAdminRole: privileged,
+            rolesStatus: 'complete',
+            mfaEnabled: index !== 60,
+            mfaStatus: 'complete',
+            riskLevel: observed ? 'SAFE' : index === 60 ? 'HIGH' : 'UNKNOWN',
+            lastSignIn: {
+                dateTime: observed
+                    ? '2026-11-24T12:00:00.000Z'
+                    : prior ? '2026-11-21T12:00:00.000Z' : null,
+                observationStatus: observed ? 'observed' : prior ? 'no_recent_sign_in' : 'no_recorded_sign_in'
+            }
+        };
+    });
+    const metrics = {
+        signInCollection: { status: 'complete', windowDays: 1 },
+        fetchedAt: assessedAt
+    };
+    const live = buildIdentityDashboardSource({ metricsRow: metrics, usersRows: users }).dashboardMetrics;
+    const saved = buildSavedIdentityDashboard(users, metrics, 'tenant-a', Date.parse(assessedAt)).metrics;
+
+    assert.equal(live.securityScore, 94);
+    assert.equal(saved.securityScore, live.securityScore);
+    assert.equal(saved.securityScoreStatus, 'partially_assessed');
+    assert.equal(saved.securityScoreComponents.signInRisk.eligibleUsers, 43);
+    assert.equal(saved.securityScoreComponents.signInRisk.assessedUsers, 43);
+    assert.equal(saved.securityScoreComponents.signInRisk.directoryCoveragePercent, 29.7);
+    assert.equal(saved.securityScoreComponents.signInRisk.usersWithoutWindowActivity, 102);
 });
 
 test('Identity client normalization keeps unverified risk classifications unknown', () => {
@@ -468,11 +515,46 @@ test('incomplete Identity snapshots keep earlier verified aggregates and their o
     assert.equal(saved.metrics.mfaCoverage, 100);
     assert.equal(saved.metrics.privilegedMfaCoverage, 100);
     assert.equal(saved.metrics.verifiedMetricTimestamps.privilegedMfaCoverage, previousAt);
-    assert.equal(saved.metrics.securityScore, 100);
+    assert.equal(saved.metrics.securityScore, null);
     assert.equal(saved.metrics.activeUsers, 0);
-    assert.equal(saved.metrics.verifiedMetricTimestamps.securityScore, previousAt);
+    assert.equal(saved.metrics.verifiedMetricTimestamps.securityScore, undefined);
     assert.equal(saved.metrics.verifiedMetricTimestamps.privilegedUsers, previousAt);
     assert.equal(saved.users[0].mfaEnabled, null);
+});
+
+test('saved Identity score fallback restores the assessment and component evidence from its source snapshot', async () => {
+    const previousAt = '2026-11-23T12:00:00.000Z';
+    const currentAt = '2026-11-24T12:00:00.000Z';
+    const user = {
+        id: 'a',
+        userType: 'Member',
+        isWorkforce: true,
+        roles: [],
+        rolesStatus: 'complete',
+        mfaEnabled: true,
+        mfaStatus: 'complete',
+        riskLevel: 'SAFE',
+        lastSignIn: { dateTime: previousAt, observationStatus: 'observed' }
+    };
+    const read = vm.runInNewContext(section(server, 'async function readIdentityDashboardMetrics', 'async function collectIdentityDashboardPayload') +
+        '\nreadIdentityDashboardMetrics;', {
+        buildSavedIdentityDashboard,
+        loadStoredIdentityUsers: async (_company, _tenant, options) => {
+            options.visitSnapshot([user], {
+                signInCollection: { status: 'complete', windowDays: 1 },
+                fetchedAt: previousAt
+            }, previousAt);
+        },
+        console
+    });
+    const saved = await read(25, 'tenant-a', [{ ...user, mfaEnabled: null, mfaStatus: 'unavailable', rolesStatus: 'unavailable' }], {
+        signInCollection: { status: 'partial', windowDays: 1 }
+    }, currentAt);
+
+    assert.equal(saved.metrics.securityScore, 100);
+    assert.equal(saved.metrics.securityScoreStatus, 'fully_assessed');
+    assert.equal(saved.metrics.securityScoreComponents.signInRisk.eligibleUsers, 1);
+    assert.equal(saved.metrics.verifiedMetricTimestamps.securityScore, previousAt);
 });
 
 test('privileged MFA uses verified privileged accounts even when a non-admin MFA lookup fails', () => {

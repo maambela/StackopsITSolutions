@@ -11678,6 +11678,33 @@ function updateIdentityProjectCardFromDashboard(data) {
     project.identityVerifiedCounts = { scope, active: active.verified, admins: admins.verified };
     const securityScore = summary.securityScore ?? metrics.securityScore ?? 'Temporarily unavailable';
     const scoreOutdated = Number.isFinite(securityScore) && (timestamps.securityScore || metrics.mfaOutdated === true);
+    const scoreStatus = summary.securityScoreStatus ?? metrics.securityScoreStatus;
+    const scoreComponents = summary.securityScoreComponents ?? metrics.securityScoreComponents;
+    const scoreMfa = scoreComponents?.mfa;
+    const scorePrivileged = scoreComponents?.privilegedAccess;
+    const scoreRisk = scoreComponents?.signInRisk;
+    const directoryRiskCoverageLabel = scoreRisk?.directoryCoveragePercent === null
+        ? 'unavailable' : `${scoreRisk?.directoryCoveragePercent ?? 'unavailable'}%`;
+    const scoreDetails = scoreComponents
+        ? [
+            `Assessment: ${String(scoreStatus || 'unavailable').replaceAll('_', ' ')}`,
+            `Workforce MFA: ${scoreMfa?.assessedUsers ?? 0}/${scoreMfa?.population ?? 0} known; ${scoreMfa?.unknownUsers ?? 0} unknown`,
+            `Privileged role evidence: ${scorePrivileged?.roleEvidenceAssessedUsers ?? 0}/${scorePrivileged?.roleEvidencePopulation ?? 0}; privileged MFA: ${scorePrivileged?.assessedUsers ?? 0}/${scorePrivileged?.population ?? 0}; ${scorePrivileged?.unknownUsers ?? 0} unknown`,
+            `Sign-in risk: ${scoreRisk?.assessedUsers ?? 0}/${scoreRisk?.eligibleUsers ?? 0} eligible assessed; ${scoreRisk?.unknownEligibleUsers ?? 0} eligible unknown; ${directoryRiskCoverageLabel} of directory; ${scoreRisk?.unknownRiskUsers ?? 0} unknown risk overall; ${scoreRisk?.usersWithoutWindowActivity ?? 'unavailable'} without window activity`,
+            Array.isArray(summary.securityScoreRequirements ?? metrics.securityScoreRequirements) &&
+                (summary.securityScoreRequirements ?? metrics.securityScoreRequirements).length
+                ? `Unavailable requirements: ${(summary.securityScoreRequirements ?? metrics.securityScoreRequirements).join(', ').replaceAll('_', ' ')}`
+                : null
+        ].join(' · ')
+        : null;
+    const scoreStatusLabel = scoreStatus === 'partially_assessed'
+        ? ' (partially assessed)'
+        : scoreStatus === 'fully_assessed' ? ' (fully assessed)'
+            : scoreStatus === 'unavailable' ? ' (unavailable)' : '';
+    const directoryRiskCoverage = scoreRisk?.directoryCoveragePercent;
+    const scoreRiskSummary = scoreRisk
+        ? ` | Risk evidence: ${scoreRisk.assessedUsers}/${scoreRisk.eligibleUsers} eligible, ${directoryRiskCoverageLabel} directory, ${scoreRisk.unknownRiskUsers} unknown`
+        : '';
 
     project.status = 'active';
     project.securityScore = securityScore;
@@ -11690,10 +11717,12 @@ function updateIdentityProjectCardFromDashboard(data) {
         { label: "Total Users", value: `: ${totalUsers}`, icon: "fas fa-users" },
         { label: "Active (24h)", value: `: ${active.text}`, title: active.title, icon: "fas fa-user-check" },
         { label: "Admin Roles", value: `: ${admins.text}`, title: admins.title, icon: "fas fa-crown" },
-        { label: "Security Score", value: `: ${securityScore}${scoreOutdated ? '*' : ''}`, title: scoreOutdated
-            ? `Outdated · ${microsoftDashboardUpdateText({ fetchedAt: timestamps.securityScore || metrics.mfaObservedAt }, Infinity)}` : undefined, icon: "fas fa-shield-alt" }
+        { label: `Security Score${scoreStatusLabel}`, value: `: ${securityScore}${scoreOutdated ? '*' : ''}`, title: [
+            scoreDetails,
+            scoreOutdated ? `Outdated · ${microsoftDashboardUpdateText({ fetchedAt: timestamps.securityScore || metrics.mfaObservedAt }, Infinity)}` : null
+        ].filter(Boolean).join(' · ') || undefined, icon: "fas fa-shield-alt" }
     ];
-    project.cardFooter = `Users: ${totalUsers} | Active: ${active.text}${data.cachedFallback ? ' | Saved snapshot' : ''}`;
+    project.cardFooter = `Users: ${totalUsers} | Active: ${active.text}${scoreStatusLabel ? ` | Score${scoreStatusLabel}` : ''}${scoreRiskSummary}${data.cachedFallback ? ' | Saved snapshot' : ''}`;
     updateMicrosoftDashboardCardTimestamp(project, data);
     saveProjectCardToCache(project);
 }

@@ -1,3 +1,5 @@
+const { calculateIdentitySecurityScore } = require('./identity-security-score');
+
 function normalizeUserType(value) {
     const normalized = String(value ?? '').trim().toLowerCase();
     if (normalized === 'member') return 'Member';
@@ -148,12 +150,16 @@ function buildIdentityDashboardSource({ metricsRow = {}, usersRows = [], riskRow
     const activeUsers = signInCollectionStatus === 'complete'
         ? numberValue(metricsRow.active_users_24h, users.filter(user => user.lastSignIn.daysSince !== null && user.lastSignIn.daysSince <= 1).length)
         : null;
-    const securityScore = mfaCoverage === null || !riskAssessmentComplete ||
-        users.some(user => user.rolesStatus !== 'complete') ? null : Math.round(
-        (mfaCoverage * 0.4) +
-        ((100 - (totalUsers > 0 ? (highRiskUsers / totalUsers) * 100 : 0)) * 0.3) +
-        ((privilegedUsers <= 5 ? 100 : 50) * 0.3)
-    );
+    const signInAssessmentStatus = metricsRow.signInCollectionStatus ??
+        metricsRow.signInCollection?.status ?? null;
+    const signInWindowDays = metricsRow.signInWindowDays ??
+        metricsRow.signInCollection?.windowDays ?? null;
+    const securityScoreAssessment = calculateIdentitySecurityScore({
+        users,
+        signInCollectionStatus: signInAssessmentStatus,
+        signInWindowDays,
+        assessedAt: metricsRow.assessedAt || metricsRow.fetchedAt || null
+    });
     const dashboardMetrics = {
         totalUsers,
         workforceUsers: workforceUsers.length,
@@ -179,7 +185,10 @@ function buildIdentityDashboardSource({ metricsRow = {}, usersRows = [], riskRow
         signInIssues,
         unknownDevices,
         multiplePrivilegedRoles,
-        securityScore
+        securityScore: securityScoreAssessment.securityScore,
+        securityScoreStatus: securityScoreAssessment.securityScoreStatus,
+        securityScoreRequirements: securityScoreAssessment.securityScoreRequirements,
+        securityScoreComponents: securityScoreAssessment.securityScoreComponents
     };
     return {
         users,
@@ -195,6 +204,8 @@ function buildIdentityDashboardSource({ metricsRow = {}, usersRows = [], riskRow
             usersWithCompleteProfile: numberValue(metricsRow.users_with_complete_profile),
             privilegedUsersWithoutMFA: dashboardMetrics.adminsWithoutMfa,
             identityRiskScore: riskAssessmentComplete ? numberValue(metricsRow.identity_risk_score) : null,
+            securityScore: dashboardMetrics.securityScore,
+            securityScoreStatus: dashboardMetrics.securityScoreStatus,
             riskDistribution: {
                 HIGH: highRiskUsers,
                 MEDIUM: mediumRiskUsers,
@@ -205,7 +216,7 @@ function buildIdentityDashboardSource({ metricsRow = {}, usersRows = [], riskRow
     };
 }
 
-function buildSavedIdentityDashboard(users, metrics, tenantId, now = Date.now()) {
+function buildSavedIdentityDashboard(users, metrics, tenantId, now = Date.now(), assessedAt = null) {
     const tenant = String(tenantId || '').trim().toLowerCase();
     const displayUsers = users.map(user => {
         const saved = user.lastVerifiedMfa;
@@ -230,7 +241,15 @@ function buildSavedIdentityDashboard(users, metrics, tenantId, now = Date.now())
         (oldest !== null && now - oldest >= 30 * 60000));
     const enabled = workforce.filter(user => user.mfaEnabled === true).length;
     const mfaCoverage = complete ? Math.round(enabled / workforce.length * 100) : null;
-    const derivedSource = buildIdentityDashboardSource({ usersRows: displayUsers });
+    const derivedSource = buildIdentityDashboardSource({
+        metricsRow: {
+            ...metrics,
+            signInCollectionStatus: metrics?.signInCollectionStatus ?? metrics?.signInCollection?.status,
+            signInWindowDays: metrics?.signInWindowDays ?? metrics?.signInCollection?.windowDays,
+            assessedAt: assessedAt || metrics?.assessedAt || metrics?.fetchedAt || null
+        },
+        usersRows: displayUsers
+    });
     const derived = derivedSource.dashboardMetrics;
     const rolesComplete = displayUsers.length > 0 && displayUsers.every(user => user.rolesStatus === 'complete');
     const privileged = workforce.filter(user => privilegedRoleNames(user).length > 0);
@@ -250,14 +269,12 @@ function buildSavedIdentityDashboard(users, metrics, tenantId, now = Date.now())
     const privilegedMfaMinimum = privilegedMfaStatus === 'partial' && privilegedWithMfa &&
         privilegedWithKnownMfa.every(user => user.mfaStatus === 'complete')
         ? Math.floor(privilegedWithMfa / privileged.length * 100) : null;
-    const scoreInputsVerified = complete && derivedSource.users.length > 0 &&
-        derivedSource.users.every(user => user.rolesStatus === 'complete' && user.riskLevel !== 'UNKNOWN');
-    const highRiskUsers = displayUsers.filter(user => String(user.riskLevel).toUpperCase() === 'HIGH' ||
-        (user.mfaStatus === 'stale' && user.mfaEnabled === false && user.hasAdminRole === true)).length;
-    const securityScore = scoreInputsVerified ? Math.round(
-        (mfaCoverage * 0.4) + ((100 - highRiskUsers / displayUsers.length * 100) * 0.3) +
-        ((derived.privilegedUsers <= 5 ? 100 : 50) * 0.3)
-    ) : null;
+    const securityScoreAssessment = {
+        securityScore: derived.securityScore,
+        securityScoreStatus: derived.securityScoreStatus,
+        securityScoreRequirements: derived.securityScoreRequirements,
+        securityScoreComponents: derived.securityScoreComponents
+    };
     return {
         users: displayUsers,
         metrics: {
@@ -265,7 +282,7 @@ function buildSavedIdentityDashboard(users, metrics, tenantId, now = Date.now())
             totalUserDenominator: displayUsers.length,
             workforceUserDenominator: workforce.length,
             mfaDenominator: workforce.length,
-            securityScore, mfaOutdated,
+            ...securityScoreAssessment, mfaOutdated,
             privilegedUsers: displayUsers.every(user => user.rolesStatus === 'complete') ? derived.privilegedUsers : null,
             mfaObservedAt: oldest === null ? null : new Date(oldest).toISOString(),
             mfaEnabled: enabled,

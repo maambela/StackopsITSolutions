@@ -1,3 +1,5 @@
+const { calculateIdentitySecurityScore } = require('./identity-security-score');
+
 function defaultMapWithConcurrency(items, limit, worker) {
     const safeLimit = Math.max(1, Number(limit) || 1);
     let index = 0;
@@ -323,13 +325,13 @@ async function buildIdentityDashboardPayload({
         .sort((a, b) => b[1] - a[1])
         .slice(0, 5)
         .map(([location, count]) => ({ location, count }));
-    const securityScore = mfaPercentage === null || !riskAssessmentComplete ||
-        enrichedUsers.some(user => user.rolesStatus !== 'complete') ? null : Math.round(
-        (Number(mfaPercentage) * 0.4) +
-        ((100 - (totalUsers ? (highRiskUsers / totalUsers * 100) : 0)) * 0.3) +
-        ((adminUsers <= 5 ? 100 : 50) * 0.3)
-    );
     const fetchedAt = now();
+    const securityScoreAssessment = calculateIdentitySecurityScore({
+        users: enrichedUsers,
+        signInCollectionStatus,
+        signInWindowDays,
+        assessedAt: fetchedAt.toISOString()
+    });
 
     return {
         success: true,
@@ -374,12 +376,16 @@ async function buildIdentityDashboardPayload({
                 noRecordedSignIn: enrichedUsers.filter(user => user.lastSignIn.observationStatus === 'no_recorded_sign_in').length,
                 externalUser: externalUsers.length
             },
-            securityScore,
+            securityScore: securityScoreAssessment.securityScore,
+            securityScoreStatus: securityScoreAssessment.securityScoreStatus,
+            securityScoreRequirements: securityScoreAssessment.securityScoreRequirements,
+            securityScoreComponents: securityScoreAssessment.securityScoreComponents,
             identityRiskScore,
             identityHygieneScore,
             mediumRiskUsers,
             privilegedUsersWithoutMFA
         },
+        securityScoreAssessment,
         systemHealth,
         users: enrichedUsers,
         riskDistribution: {

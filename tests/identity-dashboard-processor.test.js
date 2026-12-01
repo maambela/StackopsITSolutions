@@ -250,6 +250,58 @@ test('Identity card distinguishes verified zero, a saved count, and a missing co
     assert.equal(count(null, null).title, 'Temporarily unavailable');
 });
 
+test('Identity card labels partial scores and exposes score evidence coverage', () => {
+    const source = fs.readFileSync(require.resolve('../js/clientportal'), 'utf8');
+    const start = source.indexOf('function identityCardCount');
+    const end = source.indexOf('async function fetchIdentityAccessData', start);
+    const project = { id: 2 };
+    const update = vm.runInNewContext(source.slice(start, end) + '\nupdateIdentityProjectCardFromDashboard;', {
+        mockProjects: [project],
+        readProjectCardCache: () => ({}),
+        saveProjectCardToCache() {},
+        updateMicrosoftDashboardCardTimestamp() {},
+        microsoftDashboardUpdateText: () => 'Last updated'
+    });
+    update({
+        companyId: 1,
+        sourceTenantId: 'tenant-a',
+        fetchedAt: FIXED_NOW.toISOString(),
+        summary: {
+            totalUsers: 145,
+            activeUsers24h: 43,
+            adminUsers: 6,
+            securityScore: 94,
+            securityScoreStatus: 'partially_assessed',
+            securityScoreComponents: {
+                mfa: { assessedUsers: 61, population: 61, unknownUsers: 0 },
+                privilegedAccess: {
+                    roleEvidenceAssessedUsers: 145,
+                    roleEvidencePopulation: 145,
+                    assessedUsers: 6,
+                    population: 6,
+                    unknownUsers: 0
+                },
+                signInRisk: {
+                    assessedUsers: 43,
+                    eligibleUsers: 43,
+                    unknownEligibleUsers: 0,
+                    directoryCoveragePercent: 29.7,
+                    unknownRiskUsers: 101,
+                    usersWithoutWindowActivity: 102
+                }
+            }
+        }
+    });
+
+    const scoreCard = project.cardMetrics.find(metric => metric.label.startsWith('Security Score'));
+    assert.equal(scoreCard.label, 'Security Score (partially assessed)');
+    assert.match(scoreCard.value, /94/);
+    assert.match(scoreCard.title, /61\/61 known/);
+    assert.match(scoreCard.title, /29.7% of directory/);
+    assert.match(scoreCard.title, /101 unknown risk overall/);
+    assert.match(project.cardFooter, /Risk evidence: 43\/43 eligible, 29.7% directory/);
+});
+
 test('sign-ins are matched by tenant user ID and absent events are not labeled never-signed-in', async () => {
     const payload = await build([
         { id: 'user-1', userPrincipalName: 'current@example.com', userType: 'Member' },
@@ -317,6 +369,62 @@ test('empty Identity inventory and incomplete risk evidence do not produce secur
     assert.equal(unknown.summary.unknownRiskUsers, 1);
     assert.equal(unknown.summary.securityScore, null);
     assert.equal(unknown.summary.identityRiskScore, null);
+});
+
+test('Identity score assesses the production-sized active population without classifying inactive users as safe', async () => {
+    const users = Array.from({ length: 145 }, (_, index) => ({
+        id: `user-${index}`,
+        userPrincipalName: `user-${index}@example.test`,
+        userType: index < 61 ? 'Member' : 'Guest',
+        mfaEnabled: index !== 60
+    }));
+    const roleAssignments = Array.from({ length: 6 }, (_, index) => ({
+        principalId: `user-${55 + index}`,
+        roleDefinition: { displayName: 'Global Administrator' }
+    }));
+    const signIns = Array.from({ length: 43 }, (_, index) => ({
+        userId: `user-${index}`,
+        createdDateTime: new Date(FIXED_NOW.getTime() - 6 * 60 * 60 * 1000).toISOString(),
+        status: { errorCode: 0 }
+    }));
+    const previousUsers = Array.from({ length: 18 }, (_, index) => ({
+        id: `user-${43 + index}`,
+        userPrincipalName: `user-${43 + index}@example.test`,
+        lastSignIn: {
+            dateTime: new Date(FIXED_NOW.getTime() - 3 * 86400000).toISOString(),
+            observationStatus: 'observed'
+        }
+    }));
+
+    const payload = await build(users, {
+        roleAssignments,
+        signIns,
+        previousUsers,
+        signInCollectionStatus: 'complete',
+        signInWindowDays: 1,
+        loadAuthMethods: async user => user.mfaEnabled ? [{ type: 'mfa' }] : []
+    });
+    const score = payload.summary.securityScoreComponents;
+
+    assert.equal(payload.summary.totalUsers, 145);
+    assert.equal(payload.summary.workforceUsers, 61);
+    assert.equal(payload.summary.mfaUnknownUsers, 0);
+    assert.equal(payload.summary.safeRiskUsers, 43);
+    assert.equal(payload.summary.highRiskUsers, 1);
+    assert.equal(payload.summary.unknownRiskUsers, 101);
+    assert.equal(payload.users.filter(user => user.lastSignIn.observationStatus === 'observed').length, 43);
+    assert.equal(payload.users.filter(user => user.lastSignIn.observationStatus === 'no_recent_sign_in').length, 18);
+    assert.equal(score.signInRisk.eligibleUsers, 43);
+    assert.equal(score.signInRisk.assessedUsers, 43);
+    assert.equal(score.signInRisk.evidenceCoveragePercent, 100);
+    assert.equal(score.signInRisk.directoryCoveragePercent, 29.7);
+    assert.equal(score.signInRisk.unknownRiskUsers, 101);
+    assert.equal(score.signInRisk.usersWithoutWindowActivity, 102);
+    assert.equal(payload.summary.securityScore, 94);
+    assert.equal(payload.summary.securityScoreStatus, 'partially_assessed');
+    assert.deepEqual(payload.summary.securityScoreRequirements, []);
+    assert.ok(payload.users.filter(user => user.lastSignIn.observationStatus !== 'observed')
+        .every(user => user.riskLevel !== 'SAFE'));
 });
 
 test('partial sign-in collection retains only dated prior evidence and does not report complete activity metrics', async () => {
