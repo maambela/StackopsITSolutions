@@ -1027,6 +1027,8 @@ const SUNBIRD_COMPLIANCE_CACHE_KEY = 'sunbirdComplianceSnapshot_v1';
 const SUNBIRD_OPERATIONS_CACHE_KEY = 'sunbirdOperationsSnapshot_v1';
 const SUNBIRD_CARD_CACHE_TTL_MS = 5 * 60 * 1000;
 let sunbirdApplicationsPayload = null;
+const sunbirdApplicationsRefreshes = new Set();
+let sunbirdApplicationsRefreshFailed = false;
 let sunbirdApplicationsTableState = { search: '', type: 'all', risk: 'all', sort: 'risk' };
 let lockedSunbirdApplicationsInsightEvidenceKey = null;
 let servicePrincipalsData = []; // Service Principals for app mapping
@@ -1336,27 +1338,13 @@ function populateIdentityCards(apiData) {
 
 // Fetch Applications data from API
 async function fetchApplicationsData() {
-    const project = mockProjects.find(item => item.isApplicationsCard);
+    const authToken = localStorage.getItem('authToken');
+    if (!authToken || !isSunbirdUser()) return;
+    const cached = readSunbirdApplicationsSnapshot();
+    if (!sunbirdApplicationsPayload && cached) publishSunbirdApplicationsSnapshot(cached);
+    const refresh = beginSunbirdApplicationsRefresh();
+    let verified = false;
     try {
-        const authToken = localStorage.getItem('authToken');
-        if (!authToken) {
-            console.error('[Applications] No auth token found');
-            return;
-        }
-
-        // Only fetch Applications for Sunbird users
-        if (!isSunbirdUser()) {
-            console.log('[Applications] Non-Sunbird user. Skipping fetch.');
-            return;
-        }
-        if (project && !project.dashboardFetchedAt) {
-            project.status = 'loading';
-            project.cardFooter = 'Updating…';
-            displayCurrentProject();
-        }
-        
-        console.log('[Applications] Fetching applications data...');
-
         const payloadResponse = await fetch('/api/db/applications?cacheOnly=1', {
             method: 'GET',
             cache: 'no-store',
@@ -1366,27 +1354,62 @@ async function fetchApplicationsData() {
             }
         });
 
-        if (payloadResponse.ok) {
-            const payloadData = await payloadResponse.json();
-            if (authToken !== localStorage.getItem('authToken')) return;
-            if (payloadData.success) {
-                if (isOlderMicrosoftDashboardData(payloadData, sunbirdApplicationsPayload)) return;
-                sunbirdApplicationsPayload = normalizeSunbirdApplicationsData(payloadData);
-                applicationsData = sunbirdApplicationsPayload.applications;
-                saveSunbirdApplicationsSnapshot(sunbirdApplicationsPayload);
-                populateApplicationsCard(sunbirdApplicationsPayload.summary, payloadData);
-                return;
-            }
-        }
-
-        throw new Error('Complete application inventory unavailable');
-        
+        if (!payloadResponse.ok) return;
+        const payloadData = await payloadResponse.json();
+        if (!sunbirdApplicationsRefreshes.has(refresh) || authToken !== localStorage.getItem('authToken')
+            || refresh.session !== microsoftDashboardRefreshScopeKey()) return;
+        const snapshot = verifiedSunbirdApplicationsSnapshot(payloadData);
+        verified = Boolean(snapshot);
+        if (snapshot) publishSunbirdApplicationsSnapshot(snapshot);
     } catch (error) {
-        console.error('[Applications] Exception:', error);
-        if (!sunbirdApplicationsPayload && !project?.dashboardFetchedAt) {
-            populateApplicationsCard({});
-        }
+        console.warn('[Applications] Saved evidence refresh failed:', error.message);
+    } finally {
+        finishSunbirdApplicationsRefresh(refresh, verified);
     }
+}
+
+function beginSunbirdApplicationsRefresh() {
+    const refresh = { session: microsoftDashboardRefreshScopeKey(), previous: sunbirdApplicationsPayload };
+    sunbirdApplicationsRefreshes.add(refresh);
+    renderSunbirdApplicationsRefreshState();
+    return refresh;
+}
+
+function finishSunbirdApplicationsRefresh(refresh, verified) {
+    if (!sunbirdApplicationsRefreshes.delete(refresh) || refresh.session !== microsoftDashboardRefreshScopeKey()) return;
+    if (!verified && sunbirdApplicationsPayload === refresh.previous) sunbirdApplicationsRefreshFailed = true;
+    renderSunbirdApplicationsRefreshState();
+}
+
+function sunbirdApplicationsRefreshText() {
+    if (sunbirdApplicationsRefreshes.size) return sunbirdApplicationsPayload ? 'Refreshing...' : 'Loading...';
+    if (!sunbirdApplicationsPayload) return sunbirdApplicationsRefreshFailed ? 'Unavailable' : 'Loading...';
+    const timestamp = microsoftDashboardUpdateText(sunbirdApplicationsPayload, microsoftDashboardFreshnessLimit('applications'));
+    return sunbirdApplicationsRefreshFailed && !timestamp.startsWith('Outdated') ? 'Outdated · ' + timestamp : timestamp;
+}
+
+function renderSunbirdApplicationsRefreshState() {
+    const subtitle = document.querySelector('#sunbird-applications-dashboard .sunbird-id-header h2 + p');
+    if (subtitle) subtitle.textContent = sunbirdApplicationsRefreshText();
+    if (!sunbirdApplicationsPayload) renderSunbirdApplicationsTable();
+    renderSunbirdApplicationsBillingState();
+    const project = mockProjects.find(item => item.isApplicationsCard);
+    if (project && !sunbirdApplicationsPayload) {
+        project.status = sunbirdApplicationsRefreshFailed && !sunbirdApplicationsRefreshes.size ? 'error' : 'loading';
+    }
+    const projectsView = document.getElementById('projects-view');
+    if (projectsView && projectsView.style.display !== 'none') displayCurrentProject();
+}
+
+function publishSunbirdApplicationsSnapshot(snapshot) {
+    if (!isNewerVerifiedMicrosoftDashboardSnapshot(snapshot, sunbirdApplicationsPayload, Boolean)) return false;
+    sunbirdApplicationsPayload = snapshot;
+    sunbirdApplicationsRefreshFailed = false;
+    applicationsData = snapshot.applications;
+    saveSunbirdApplicationsSnapshot(snapshot);
+    populateApplicationsCard(snapshot.summary, snapshot, false);
+    if (document.getElementById('sunbird-applications-dashboard')) renderSunbirdApplicationsDashboard();
+    return true;
 }
 
 // Populate Applications card in projects view
@@ -8268,10 +8291,19 @@ function calculateSunbirdApplicationRisk(app = {}, { assignmentsComplete = false
 function readSunbirdApplicationsSnapshot() {
     try {
         const parsed = readMicrosoftDashboardCache(SUNBIRD_APPLICATIONS_CACHE_KEY);
-        return parsed?.applications ? parsed : null;
+        return verifiedSunbirdApplicationsSnapshot(parsed);
     } catch (error) {
         return null;
     }
+}
+
+function verifiedSunbirdApplicationsSnapshot(data) {
+    if (data?.success !== true || data.complete === false || !Array.isArray(data.applications)
+        || !Number.isFinite(microsoftDashboardSourceTime(data))) return null;
+    const tenant = microsoftDashboardEvidenceScope?.split(':')[1];
+    if (tenant && String(data.sourceTenantId || data.sourceAudit?.sourceTenantId || '').toLowerCase() !== tenant) return null;
+    const snapshot = normalizeSunbirdApplicationsData(data);
+    return snapshot.inventoryComplete && snapshot.assignmentsComplete ? snapshot : null;
 }
 
 function saveSunbirdApplicationsSnapshot(data) {
@@ -8340,12 +8372,8 @@ function openSunbirdApplicationsDashboard() {
     setupSunbirdApplicationsDashboard();
 
     const cached = readSunbirdApplicationsSnapshot();
-    if (cached && !isOlderMicrosoftDashboardData(cached, sunbirdApplicationsPayload)) {
-        sunbirdApplicationsPayload = normalizeSunbirdApplicationsData(cached);
-        applicationsData = sunbirdApplicationsPayload.applications;
-    }
-    if (sunbirdApplicationsPayload) renderSunbirdApplicationsDashboard();
-    else setMicrosoftDashboardUpdate('sunbird-applications-dashboard', null, true);
+    if (cached) publishSunbirdApplicationsSnapshot(cached);
+    renderSunbirdApplicationsDashboard();
     loadSunbirdApplicationsDashboardData();
     startMicrosoftDashboardAutoRefresh();
 }
@@ -8355,7 +8383,7 @@ function renderSunbirdApplicationsShell() {
         <section class="sunbird-identity-dashboard sunbird-applications-dashboard" id="sunbird-applications-dashboard">
             <div class="sunbird-id-header">
                 <button id="sunbird-applications-back" class="sunbird-id-back-btn" type="button"><span class="sunbird-id-back-icon" aria-hidden="true">&larr;</span><span>Back</span></button>
-                <div><h2>Applications & Access</h2><p>Enterprise app inventory, access, permissions, and risk evidence.</p></div>
+                <div><h2>Applications & Access</h2><p role="status">Enterprise app inventory, access, permissions, and risk evidence.</p></div>
                 <div class="sunbird-id-microsoft-badge" aria-label="Microsoft Solutions"><span class="sunbird-id-ms-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Microsoft Solutions</span></div>
             </div>
             <div class="sunbird-id-metrics" id="sunbird-applications-metrics"></div>
@@ -8404,7 +8432,8 @@ async function loadSunbirdApplicationsDashboardData() {
 }
 
 function renderSunbirdApplicationsDashboard() {
-    setMicrosoftDashboardUpdate('sunbird-applications-dashboard', sunbirdApplicationsPayload, false);
+    const subtitle = document.querySelector('#sunbird-applications-dashboard .sunbird-id-header h2 + p');
+    if (subtitle) subtitle.textContent = sunbirdApplicationsRefreshText();
     if (!sunbirdApplicationsPayload) return;
     const model = buildSunbirdApplicationsModel();
     renderSunbirdApplicationsMetrics(model);
@@ -8500,9 +8529,13 @@ function renderSunbirdApplicationsFeedPanel(title, rows) {
     return `<article class="sunbird-id-signin-card"><h3>${escapeIdentityText(title)}</h3><div class="sunbird-id-signin-list">${rows.length ? rows.map(row => `<div class="sunbird-id-signin-item"><div><strong>${escapeIdentityText(row.title)}</strong><span>${escapeIdentityText(row.subtitle)}</span><div class="sunbird-id-issue-tags"><em>${escapeIdentityText(row.meta)}</em></div></div></div>`).join('') : '<div class="sunbird-id-empty compact">No matching application evidence.</div>'}</div></article>`;
 }
 
-function renderSunbirdApplicationsTable(model = buildSunbirdApplicationsModel()) {
+function renderSunbirdApplicationsTable(model = sunbirdApplicationsPayload ? buildSunbirdApplicationsModel() : null) {
     const body = document.getElementById('sunbird-applications-body');
     if (!body) return;
+    if (!model) {
+        body.innerHTML = `<tr><td colspan="9" class="sunbird-id-empty">${escapeIdentityText(sunbirdApplicationsRefreshText())}</td></tr>`;
+        return;
+    }
     const apps = getFilteredSunbirdApplications(model);
     if (!apps.length) {
         body.innerHTML = '<tr><td colspan="9" class="sunbird-id-empty">No applications match the current filters.</td></tr>';
@@ -11126,9 +11159,11 @@ async function refreshMicrosoftDashboardSnapshots() {
     const controller = new AbortController();
     microsoftDashboardRefreshController = controller;
     microsoftDashboardRefreshScope = scope;
+    let applicationsRefresh = isSunbirdUser() ? beginSunbirdApplicationsRefresh() : null;
     microsoftDashboardRefreshRequest = (async () => {
         let nextRefreshDelay = MICROSOFT_DASHBOARD_REFRESH_INTERVAL_MS;
         let stopAfterRequest = false;
+        let verifiedApplications = null;
         const timeout = setTimeout(() => controller.abort(), 15000);
         try {
             const response = await fetch('/api/db/microsoft-dashboard-snapshots', {
@@ -11179,9 +11214,13 @@ async function refreshMicrosoftDashboardSnapshots() {
             }
             microsoftDashboardRefreshCompanyId = Number(data.companyId);
             if (data.sourceTenantId) setMicrosoftDashboardEvidenceScope(`${Number(data.companyId)}:${String(data.sourceTenantId).toLowerCase()}`);
+            if (applicationsRefresh && !sunbirdApplicationsRefreshes.has(applicationsRefresh)) {
+                applicationsRefresh = beginSunbirdApplicationsRefresh();
+            }
             microsoftDashboardRefreshFailureCount = 0;
             if (data.collectionIntervals) microsoftDashboardCollectionIntervals = data.collectionIntervals;
-            applyMicrosoftDashboardSnapshots(data.snapshots || {});
+            verifiedApplications = verifiedSunbirdApplicationsSnapshot(data.snapshots?.applications);
+            applyMicrosoftDashboardSnapshots(data.snapshots || {}, verifiedApplications);
 
         } catch (error) {
             if (error.name !== 'AbortError' || document.visibilityState !== 'hidden') {
@@ -11197,6 +11236,7 @@ async function refreshMicrosoftDashboardSnapshots() {
             }
         } finally {
             clearTimeout(timeout);
+            if (applicationsRefresh) finishSunbirdApplicationsRefresh(applicationsRefresh, Boolean(verifiedApplications));
             updateMicrosoftDashboardFreshnessStatus();
             if (microsoftDashboardRefreshController === controller) {
                 microsoftDashboardRefreshController = null;
@@ -11219,6 +11259,8 @@ function setMicrosoftDashboardEvidenceScope(next) {
     microsoftDashboardEvidenceScope = next;
     sunbirdDashboardData = sunbirdDevicesDashboardData = sunbirdEmailDashboardData = null;
     cachedSunbirdBackupData = sunbirdApplicationsPayload = latestDevicesCardData = latestEmailCardData = null;
+    sunbirdApplicationsRefreshes.clear();
+    sunbirdApplicationsRefreshFailed = !next;
     const keepSecurity = next && String(sunbirdSecurityDashboardData?.sourceTenantId || '').toLowerCase() === next.split(':')[1];
     if (!keepSecurity) {
         sunbirdSecurityDashboardData = normalizeSunbirdSecurityData({ success: false, rawRecords: [], findingLoadState: next ? 'loading' : 'error' });
@@ -11242,8 +11284,10 @@ function setMicrosoftDashboardEvidenceScope(next) {
         const dashboard = document.getElementById(`sunbird-${domain}-dashboard`);
         if (!dashboard) continue;
         dashboard.querySelectorAll('tbody, .sunbird-id-metrics, .sunbird-id-insights, .sunbird-id-charts, .sunbird-id-signins').forEach(node => { node.replaceChildren(); });
-        setMicrosoftDashboardUpdate(`sunbird-${domain}-dashboard`, null, Boolean(next));
+        if (domain === 'applications') renderSunbirdApplicationsDashboard();
+        else setMicrosoftDashboardUpdate(`sunbird-${domain}-dashboard`, null, Boolean(next));
     }
+    renderSunbirdApplicationsBillingState();
     for (const modal of document.querySelectorAll('#dashboard-view .sunbird-id-modal.open')) {
         modal.replaceChildren();
         modal.classList.remove('open');
@@ -11331,7 +11375,6 @@ function updateMicrosoftDashboardFreshnessStatus() {
         ['sunbird-devices-dashboard', sunbirdDevicesDashboardData || latestDevicesCardData],
         ['sunbird-security-dashboard', sunbirdSecurityDashboardData],
         ['sunbird-email-dashboard', sunbirdEmailDashboardData || latestEmailCardData],
-        ['sunbird-applications-dashboard', sunbirdApplicationsPayload],
         ['sunbird-backup-dashboard', cachedSunbirdBackupData]
     ];
     sources.forEach(([id, data]) => {
@@ -11344,7 +11387,7 @@ function updateMicrosoftDashboardFreshnessStatus() {
     });
 }
 
-function applyMicrosoftDashboardSnapshots(snapshots) {
+function applyMicrosoftDashboardSnapshots(snapshots, verifiedApplications = verifiedSunbirdApplicationsSnapshot(snapshots.applications)) {
     const token = localStorage.getItem('authToken');
     const session = microsoftDashboardRefreshScopeKey();
     let changed = false;
@@ -11468,16 +11511,7 @@ function applyMicrosoftDashboardSnapshots(snapshots) {
             changed = true;
         }
 
-        const applications = snapshots.applications;
-        if (isNewerVerifiedMicrosoftDashboardSnapshot(applications, sunbirdApplicationsPayload,
-            data => data?.complete === true && data.success === true && Array.isArray(data.applications))) {
-            sunbirdApplicationsPayload = normalizeSunbirdApplicationsData(applications);
-            applicationsData = sunbirdApplicationsPayload.applications;
-            saveSunbirdApplicationsSnapshot(sunbirdApplicationsPayload);
-            populateApplicationsCard(sunbirdApplicationsPayload.summary, applications, false);
-            if (document.getElementById('sunbird-applications-dashboard')) renderSunbirdApplicationsDashboard();
-            changed = true;
-        }
+        if (verifiedApplications && publishSunbirdApplicationsSnapshot(verifiedApplications)) changed = true;
 
         const microsoft365 = snapshots.microsoft365;
         if (isNewerVerifiedMicrosoftDashboardSnapshot(microsoft365, cachedSunbirdBackupData,
@@ -11503,6 +11537,7 @@ function applyMicrosoftDashboardSnapshots(snapshots) {
 }
 
 function microsoftProjectCardFooter(project, fallback) {
+    if (project.isApplicationsCard) return sunbirdApplicationsRefreshText();
     if (project.dashboardFetchedAt) {
         return microsoftDashboardUpdateText({ fetchedAt: project.dashboardFetchedAt }, Infinity);
     }
@@ -11587,6 +11622,7 @@ function saveProjectCardToCache(project) {
 function applyCachedProjectCards() {
     const snapshot = readProjectCardCache();
     mockProjects.forEach(project => {
+        if (project.isApplicationsCard) return;
         const cached = snapshot[project.id];
         if (!cached || !Array.isArray(cached.cardMetrics)) return;
         if ([2, 3, 4, 5, 7, 8].includes(project.id) && (!microsoftDashboardEvidenceScope || cached.microsoftScope !== microsoftDashboardEvidenceScope)) return;
@@ -15694,7 +15730,7 @@ function createProjectCard(project) {
     if (metrics.length > 0) {
         const renderMetrics = isSummaryCard ? metrics.slice(0, 4) : metrics;
         metricsHTML = renderMetrics.map(metric => {
-            if (isSummaryCard && statusMeta.status === 'loading' && !project.isDevicesCard) {
+            if (isSummaryCard && statusMeta.status === 'loading' && !project.isDevicesCard && !project.isApplicationsCard) {
                 return `
                     <div class="project-info-item metric-loading">
                         <i class="${metric.icon}"></i>
@@ -15706,7 +15742,7 @@ function createProjectCard(project) {
                 `;
             }
 
-            const value = toMetricValue(metric.value, microsoftCard
+            const value = project.isApplicationsCard && !sunbirdApplicationsPayload ? sunbirdApplicationsRefreshText() : toMetricValue(metric.value, microsoftCard
                 ? (statusMeta.status === 'loading'
                     ? (project.isDevicesCard ? 'Loading…' : 'Updating…')
                     : 'Temporarily unavailable')
@@ -16026,6 +16062,9 @@ function buildBackupPreviewModel() {
 }
 
 function buildApplicationsPreviewModel() {
+    if (!sunbirdApplicationsPayload) {
+        return { topMetrics: [], riskBreakdown: [], keyInsight: sunbirdApplicationsRefreshText(), miniFeed: [] };
+    }
     const apps = Array.isArray(applicationsData) ? applicationsData : [];
     const total = apps.length;
     const external = apps.filter(app => app.isExternal).length;
@@ -19291,43 +19330,34 @@ async function renderSunbirdBackupRecoveryView(forceRefresh = false) {
 }
 
 async function renderSunbirdApplicationsView(forceRefresh = false) {
+    if (!isSunbirdBillingViewActive('applications')) return;
+    renderSunbirdApplicationsBillingState();
+    if (forceRefresh || !sunbirdApplicationsPayload) await fetchApplicationsData();
+}
+
+function renderSunbirdApplicationsBillingState() {
     const billingCard = document.getElementById('billing-card');
-    if (!billingCard) return;
-
-    try {
-        if (!isSunbirdBillingViewActive('applications')) return;
-        if (forceRefresh || !sunbirdApplicationsPayload) {
-            billingCard.innerHTML = renderSunbirdPremiumLoader('Loading applications access');
-        } else {
-            billingCard.innerHTML = renderSunbirdApplicationsBillingMarkup(buildSunbirdApplicationsModel());
-        }
-
-        if (forceRefresh || !sunbirdApplicationsPayload) {
-            await fetchApplicationsData();
-        }
-        if (!isSunbirdBillingViewActive('applications')) return;
-        if (!sunbirdApplicationsPayload) throw new Error('No verified application inventory is available');
-        billingCard.innerHTML = renderSunbirdApplicationsBillingMarkup(buildSunbirdApplicationsModel());
-    } catch (error) {
-        console.error('[Sunbird Applications View] Error:', error);
-        if (!isSunbirdBillingViewActive('applications')) return;
-        billingCard.innerHTML = `
+    if (!billingCard || !isSunbirdBillingViewActive('applications')) return;
+    const status = sunbirdApplicationsRefreshText();
+    if (sunbirdApplicationsPayload) {
+        billingCard.innerHTML = renderSunbirdApplicationsBillingMarkup(buildSunbirdApplicationsModel(), status);
+    } else {
+        billingCard.innerHTML = status === 'Loading...' ? renderSunbirdPremiumLoader(status) : `
             <div class="sunbird-panel-view">
                 <div class="billing-card-header">
                     <i class="fas fa-cubes"></i>
                     <h3>Applications & Access</h3>
                 </div>
-                <p class="sunbird-panel-error">Unable to load applications data right now.</p>
+                <p class="sunbird-panel-error" role="status">${escapeIdentityText(status)}</p>
                 ${renderSunbirdBillingCardFooter('applications', ['microsoft'])}
             </div>
         `;
-    } finally {
-        ensureSunbirdBillingCardDimensions();
-        syncSunbirdLeftMenuHeight();
     }
+    ensureSunbirdBillingCardDimensions();
+    syncSunbirdLeftMenuHeight();
 }
 
-function renderSunbirdApplicationsBillingMarkup(model) {
+function renderSunbirdApplicationsBillingMarkup(model, status) {
     const topApps = model.applications
         .slice()
         .sort((a, b) => (b.directAssignedUserCount || 0) - (a.directAssignedUserCount || 0))
@@ -19351,6 +19381,7 @@ function renderSunbirdApplicationsBillingMarkup(model) {
                 <i class="fas fa-cubes"></i>
                 <h3>Applications & Access</h3>
             </div>
+            ${status ? `<p class="sunbird-panel-loading" role="status">${escapeIdentityText(status)}</p>` : ''}
 
             <div class="sunbird-mini-stats sunbird-app-preview-stats">
                 <div class="sunbird-mini-stat"><span>${model.inventoryComplete ? 'Total Apps' : 'Observed Apps'}</span><strong>${model.inventoryComplete ? model.summary.totalApplications : model.summary.applicationRecordsCollected}</strong></div>

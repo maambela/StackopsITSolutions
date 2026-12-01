@@ -821,6 +821,86 @@ test('Applications client keeps legacy and partial inventories unassessed', () =
     assert.equal(ui.score(complete.applications, complete), 20);
 });
 
+test('Applications refresh keeps verified cards and assignment evidence until a newer complete snapshot is available', async () => {
+    const requests = [];
+    const subtitle = {};
+    const project = { id: 8, isApplicationsCard: true };
+    const dashboard = {};
+    const elements = { 'projects-view': { style: {} }, 'sunbird-applications-dashboard': dashboard };
+    const ui = vm.runInNewContext([
+        'let sunbirdApplicationsPayload = null, applicationsData = [], microsoftDashboardEvidenceScope = "1:tenant";',
+        'let sunbirdApplicationsRefreshFailed = false, microsoftDashboardCardsNeedRender = false;',
+        'const sunbirdApplicationsRefreshes = new Set();',
+        section(client, 'async function fetchApplicationsData()', '// Show detailed app access'),
+        section(client, 'function normalizeSunbirdApplicationsData', 'function saveSunbirdApplicationsSnapshot'),
+        section(client, 'function microsoftDashboardSourceTime', 'function isOlderMicrosoftDashboardData'),
+        section(client, 'function isNewerVerifiedMicrosoftDashboardSnapshot', 'function updateMicrosoftDashboardFreshnessStatus'),
+        section(client, 'function microsoftProjectCardFooter', 'function shouldIgnoreEmailDashboard'),
+        section(client, 'function buildSunbirdApplicationsModel', 'function openSunbirdApplicationsDashboard'),
+        section(client, 'function calculateSunbirdApplicationsGovernanceScore', 'window.openSunbirdApplicationsDashboard'),
+        section(client, 'function renderSunbirdApplicationsDashboard', 'function renderSunbirdApplicationsMetrics'),
+        '({ fetch: fetchApplicationsData, footer: () => microsoftProjectCardFooter(mockProjects[0]),',
+        'model: buildSunbirdApplicationsModel, payload: () => sunbirdApplicationsPayload })'
+    ].join('\n'), {
+        mockProjects: [project], SUNBIRD_APPLICATIONS_CACHE_KEY: 'fixture',
+        localStorage: { getItem: () => 'fixture' },
+        document: { getElementById: id => elements[id], querySelector: () => subtitle },
+        fetch: () => new Promise(resolve => requests.push(resolve)),
+        isSunbirdUser: () => true, microsoftDashboardRefreshScopeKey: () => 'scope',
+        microsoftDashboardFreshnessLimit: () => Infinity, microsoftDashboardUpdateText: () => 'Last updated earlier',
+        readMicrosoftDashboardCache: () => null, saveSunbirdApplicationsSnapshot() {}, saveProjectCardToCache() {},
+        updateMicrosoftDashboardCardTimestamp() {}, displayCurrentProject() {},
+        renderSunbirdApplicationsBillingState() {}, renderSunbirdApplicationsMetrics() {},
+        renderSunbirdApplicationsInsights() {}, renderSunbirdApplicationsCharts() {}, renderSunbirdApplicationsPanels() {},
+        renderSunbirdApplicationsTable() {}, buildSunbirdApplicationsPermissionBuckets: () => []
+    });
+    const complete = (date, count) => ({
+        success: true, sourceTenantId: 'tenant', fetchedAt: date,
+        applications: [{ id: 'app-1', directAssignedUserCount: count }],
+        evidenceCompleteness: {
+            applicationInventory: { status: 'complete', expectedCount: 1 },
+            assignments: { status: 'complete', expectedApplications: 1, completedApplications: 1 }
+        }
+    });
+    const load = ui.fetch();
+    assert.equal(ui.footer(), 'Loading...');
+    assert.equal(subtitle.textContent, 'Loading...');
+    requests.shift()({ ok: false });
+    await load;
+    assert.equal(ui.footer(), 'Unavailable');
+    assert.equal(subtitle.textContent, 'Unavailable');
+
+    const first = ui.fetch();
+    requests.shift()({ ok: true, json: async () => complete('2026-12-01T07:00:00Z', 24) });
+    await first;
+    const previous = ui.payload();
+    assert.equal(ui.model().applications[0].directAssignedUserCount, 24);
+    assert.equal(project.cardMetrics[3].value, ': 1');
+
+    const refresh = ui.fetch();
+    assert.equal(ui.footer(), 'Refreshing...');
+    assert.equal(subtitle.textContent, 'Refreshing...');
+    assert.equal(ui.model().applications[0].directAssignedUserCount, 24);
+    const partial = complete('2026-12-01T08:00:00Z', 0);
+    partial.evidenceCompleteness.assignments.status = 'partial';
+    requests.shift()({ ok: true, json: async () => partial });
+    await refresh;
+    assert.strictEqual(ui.payload(), previous);
+    assert.match(ui.footer(), /^Outdated/);
+    assert.match(subtitle.textContent, /^Outdated/);
+    assert.equal(project.cardMetrics[3].value, ': 1');
+
+    const failedOverlap = ui.fetch();
+    const recovered = ui.fetch();
+    const reject = requests.shift();
+    requests.shift()({ ok: true, json: async () => complete('2026-12-01T09:00:00Z', 30) });
+    await recovered;
+    reject({ ok: false });
+    await failedOverlap;
+    assert.equal(ui.model().applications[0].directAssignedUserCount, 30);
+    assert.equal(ui.footer(), 'Last updated earlier');
+});
+
 test('Backup report metrics distinguish unavailable, empty, stale, and invalid evidence', () => {
     const unknown = buildBackupDashboardSource({
         payload: { storage: { users: [{ user: 'user', storage: 'invalid', lastActivity: 'not-a-date' }] } }
