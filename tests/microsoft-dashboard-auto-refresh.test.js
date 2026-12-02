@@ -41,6 +41,8 @@ function createRefreshContext(overrides = {}) {
             return { ok: true, status: 200, json: async () => state.response };
         },
         isSessionValid: () => state.sessionValid,
+        isSunbirdUser: () => false,
+        verifiedSunbirdApplicationsSnapshot: () => null,
         isMicrosoftDashboardViewActive: () => state.viewActive !== false,
         microsoftDashboardRefreshScopeKey: () => state.scope,
         scheduleMicrosoftDashboardAutoRefresh: delay => scheduled.push(delay),
@@ -94,6 +96,7 @@ test('polling checks saved snapshots and applies newer verified data only', asyn
         AbortController,
         document: { getElementById: () => null },
         localStorage: { getItem: () => 'token-A' },
+        verifiedSunbirdApplicationsSnapshot: () => null,
         mockProjects: [],
         sunbirdDashboardData: { success: true, users: [{ id: 'old' }], fetchedAt: '2026-11-23T12:00:00Z' },
         latestDevicesCardData: null,

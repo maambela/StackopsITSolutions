@@ -15912,9 +15912,11 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
     cloudflarePending.catch(() => {});
     let token;
     let graphAuthFailure;
+    let graphCredentials;
 
     try {
         if (scopeError) throw scopeError;
+        graphCredentials = await getMicrosoftGraphCredentials({ securityAlerts: true });
         token = options.token || await getMicrosoftGraphToken({ securityAlerts: true });
         if (typeof token !== 'string' || !token.trim()) {
             throw Object.assign(new Error('Microsoft Graph access token is unavailable.'), { code: 'GRAPH_AUTH_UNAVAILABLE' });
@@ -15938,13 +15940,20 @@ async function buildSecurityEventsPayloadFromApi(options = {}) {
         token = null; // Cloudflare remains independently available when Graph credentials fail.
     }
 
+    const signInCollectionOptions = {
+        ...collectionOptions,
+        companyId,
+        sourceTenantId,
+        applicationId: graphCredentials?.clientId
+    };
+
     console.log('[security_alerts:prepare_fetch:start] Preparing Microsoft Graph and Cloudflare API security sources');
 
     const sourceSettled = await Promise.allSettled([
         runSecurityGraphSource(token, graphAuthFailure, bearer => fetchSecurityAlertRows(bearer, collectionOptions), { alerts: [] }),
         runSecurityGraphSource(token, graphAuthFailure, bearer => fetchSecurityIncidentRows(bearer, collectionOptions), { incidents: [] }),
         fetchSecurityThreatIndicatorRows(),
-        runSecurityGraphSource(token, graphAuthFailure, bearer => fetchSecuritySignInRows(bearer, collectionOptions), { signIns: [] }),
+        runSecurityGraphSource(token, graphAuthFailure, bearer => fetchSecuritySignInRows(bearer, signInCollectionOptions), { signIns: [] }),
         cloudflarePending.then(summary => ({
             label: 'Cloudflare security polling',
             summary,
@@ -19254,8 +19263,9 @@ const rawEvidencePoller = createRawEvidencePoller({
                 const range = securityEvidenceRange();
                 const sourceTenantId = await assertSharedGraphTenantForCompany(companyId);
                 const collection = rawEvidenceJournal.collection(companyId, { range, sourceTenantId });
+                const credentials = await getMicrosoftGraphCredentials({ securityAlerts: true });
                 const token = await getMicrosoftGraphToken({ securityAlerts: true });
-                return collect(token, { collection, range });
+                return collect(token, { companyId, sourceTenantId, applicationId: credentials.clientId, collection, range });
             }])),
         cloudflare: companyId => {
             const range = securityEvidenceRange();

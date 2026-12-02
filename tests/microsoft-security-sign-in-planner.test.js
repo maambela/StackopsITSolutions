@@ -165,3 +165,49 @@ test('coalesces equivalent concurrent collections and discards plans after tenan
     await collector.collect({ ...options, tenantId: 'Tenant-A', token: 'remapped-tenant-token' });
     assert.equal(calls, 3);
 });
+
+test('tenant remapping discards the previous tenant continuation before later collection resumes', async () => {
+    const collector = createSecuritySignInCollector();
+    const sent = [];
+    const tenantA = async url => {
+        sent.push(['tenant-a', url]);
+        if (!new URL(url).searchParams.has('$skiptoken')) {
+            return body([row('a1')], cursor);
+        }
+        return new Response('Temporary failure', { status: 403 });
+    };
+    const baseOptions = {
+        companyId: 1,
+        applicationId: 'App-A',
+        since: scope.since,
+        until: scope.until,
+        token: 'same-token'
+    };
+
+    const partial = await collector.collect({ ...baseOptions, tenantId: 'Tenant-A', fetchImpl: tenantA });
+    assert.equal(partial.status, 'partial');
+    assert.equal(partial.resumable, true);
+    assert.equal(sent[1][1], cursor);
+
+    const tenantB = await collector.collect({
+        ...baseOptions,
+        tenantId: 'Tenant-B',
+        token: 'tenant-b-token',
+        fetchImpl: async () => body([row('b1')])
+    });
+    assert.equal(tenantB.status, 'complete');
+
+    const recoveredA = await collector.collect({
+        ...baseOptions,
+        tenantId: 'Tenant-A',
+        fetchImpl: async url => {
+            sent.push(['tenant-a-recovered', url]);
+            return body([row('a2')]);
+        }
+    });
+    assert.equal(recoveredA.status, 'complete');
+    assert.equal(sent.at(-1)[0], 'tenant-a-recovered');
+    assert.notEqual(sent.at(-1)[1], cursor);
+    assert.equal(new URL(sent.at(-1)[1]).searchParams.get('$filter'),
+        'createdDateTime ge 2026-12-01T00:00:00.000Z and createdDateTime le 2026-12-01T02:00:00.000Z');
+});
