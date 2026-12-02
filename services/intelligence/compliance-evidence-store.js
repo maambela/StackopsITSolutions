@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { assertCollectionOwner } = require('./graph-collection-ownership');
 const { buildComplianceDashboardSource } = require('./compliance-dashboard-source');
 const { buildRiskEngine } = require('./risk-engine');
 
@@ -79,7 +80,10 @@ function deriveComplianceEvidence(payload = {}) {
     });
     const metrics = dashboardSource.dashboardMetrics;
     const sourceAudit = payload.sourceAudit || {};
-    const sourceStatuses = Object.values(sourceAudit.sources || {});
+    const sourceKeys = Array.isArray(sourceAudit.requiredSources)
+        ? sourceAudit.requiredSources
+        : Object.keys(sourceAudit.sources || {});
+    const sourceStatuses = sourceKeys.map(key => sourceAudit.sources?.[key]);
     const sourceCollectionComplete = sourceAudit.complete === true
         && sourceStatuses.length > 0
         && sourceStatuses.every(source => source?.status === 'available' || source?.complete === true);
@@ -150,6 +154,9 @@ function createComplianceEvidenceStore({ pool, logger = console, now = () => new
         if (!Number.isFinite(numericCompanyId) || numericCompanyId <= 0) throw new Error('A valid companyId is required');
         const evidence = deriveComplianceEvidence(payload);
         const collectedAt = now();
+        const sourceFetchedAt = Object.prototype.hasOwnProperty.call(payload || {}, 'sourceFetchedAt')
+            ? payload.sourceFetchedAt
+            : payload?.fetchedAt || collectedAt;
         logger.log('[Compliance Evidence] Preparing snapshot', {
             companyId: numericCompanyId,
             collectionTrigger,
@@ -164,6 +171,7 @@ function createComplianceEvidenceStore({ pool, logger = console, now = () => new
         let snapshotId = null;
         try {
             if (typeof connection.beginTransaction === 'function') await connection.beginTransaction();
+            await assertCollectionOwner(connection, companyId);
             const metrics = evidence.dashboardMetrics;
             const legacyComplianceScore = Number.isFinite(Number(metrics.complianceScore))
                 ? Number(metrics.complianceScore)
@@ -180,7 +188,7 @@ function createComplianceEvidenceStore({ pool, logger = console, now = () => new
                 [
                     numericCompanyId, tenantKey, collectionTrigger, sourceEndpoint,
                     evidence.collectionStatus, evidence.isComplete ? 1 : 0,
-                    mysqlDateTime(collectedAt), mysqlDateTime(payload?.fetchedAt || collectedAt),
+                    mysqlDateTime(collectedAt), mysqlDateTime(sourceFetchedAt),
                     evidence.evidenceRows.length, evidence.expectedRecordCount, evidence.omittedRecordCount, evidence.completenessPercent,
                     metrics.totalControls, metrics.apiControls, metrics.manualControlsExcluded, metrics.failingControls,
                     metrics.partialControls, metrics.passingControls, legacyComplianceScore, metrics.recommendationsCount,
@@ -212,6 +220,7 @@ function createComplianceEvidenceStore({ pool, logger = console, now = () => new
                     [snapshotId, numericCompanyId, tenantKey, row.kind, row.sourceId, row.title, row.area, row.status, JSON.stringify(row.processed), mysqlDateTime(collectedAt)]
                 );
             }
+            await assertCollectionOwner(connection, companyId);
             if (typeof connection.commit === 'function') await connection.commit();
         } catch (error) {
             if (typeof connection.rollback === 'function') await connection.rollback();

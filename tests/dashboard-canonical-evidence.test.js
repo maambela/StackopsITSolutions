@@ -97,7 +97,7 @@ test('canonical evidence is reused only for complete, fresh snapshots matching c
     const reader = createDashboardCanonicalEvidenceReader({ pool, now: () => NOW });
     const evidence = await reader.load(25, TENANT);
 
-    assert.equal(pool.peak, 5);
+    assert.equal(pool.peak, 6);
     assert.equal(evidence.identity.rolesComplete, true);
     assert.equal(evidence.identity.mfaComplete, true);
     assert.equal(evidence.devices.records[0].isEncrypted, null);
@@ -116,7 +116,7 @@ test('canonical evidence is reused only for complete, fresh snapshots matching c
     }));
 });
 
-test('tenant mismatch, stale snapshots, incomplete assignments and missing evidence rows are not reused', async () => {
+test('tenant mismatch, incomplete assignments and missing rows are rejected while old verified evidence is marked stale', async () => {
     const data = fixtures();
     data.StackCTRLDeviceEvidenceSnapshots[0].SourceAuditJson.tenantId = 'tenant-b';
     data.StackCTRLApplicationsEvidenceSnapshots[0].SourceAuditJson.evidenceCompleteness.assignments.completedApplications = 0;
@@ -132,7 +132,105 @@ test('tenant mismatch, stale snapshots, incomplete assignments and missing evide
     assert.equal(evidence.devices, null);
     assert.equal(evidence.applications, null);
     assert.equal(evidence.email, null);
-    assert.equal(evidence.backup, null);
+    assert.equal(evidence.backup.freshnessStatus, 'stale');
+});
+
+test('email alert and incident completeness is independent of unavailable mail activity', async () => {
+    const data = fixtures();
+    Object.assign(data.StackCTRLEmailEvidenceSnapshots[0], {
+        IsComplete: 0,
+        CollectionStatus: 'incomplete',
+        EvidenceRecordCount: 2,
+        ExpectedRecordCount: 2,
+        SourceAuditJson: {
+            sourceTenantId: TENANT,
+            sourceAudit: { alertsComplete: true, incidentsComplete: true, mailActivityOk: false }
+        }
+    });
+    const evidence = await createDashboardCanonicalEvidenceReader({
+        pool: createPool(data),
+        now: () => NOW
+    }).load(25, TENANT);
+
+    assert.deepEqual(evidence.email.alerts.map(item => item.id), ['alert-a']);
+    assert.deepEqual(evidence.email.incidents.map(item => item.id), ['incident-a']);
+    assert.equal(evidence.email.alertsComplete, true);
+    assert.equal(evidence.email.incidentsComplete, true);
+    assert.equal(evidence.email.mailActivityComplete, false);
+});
+
+test('verified tenant-scoped Security evidence is reusable with its source audit and provenance', async () => {
+    const data = fixtures({
+        StackCTRLSecurityEvidenceSnapshots: [{
+            ID: 6,
+            CompanyID: 25,
+            TenantKey: 'sunbird',
+            IsComplete: 1,
+            CollectionStatus: 'complete',
+            CollectedAt: '2026-03-10 11:30:00.000',
+            SourceFetchedAt: '2026-03-10 11:30:00.000',
+            EvidenceRecordCount: 1,
+            ExpectedRecordCount: 1,
+            OmittedRecordCount: 0,
+            SourceAuditJson: { tenantId: TENANT, requestId: 'security-source-1' },
+            DashboardMetricsJson: {}
+        }],
+        StackCTRLSecurityEvidence: [{
+            ID: 60,
+            SnapshotID: 6,
+            CompanyID: 25,
+            TenantKey: 'sunbird',
+            EvidenceKind: 'alert',
+            ProcessedEvidenceJson: { id: 'security-alert-a' }
+        }]
+    });
+    const evidence = await createDashboardCanonicalEvidenceReader({
+        pool: createPool(data),
+        now: () => NOW
+    }).load(25, TENANT);
+
+    assert.equal(evidence.security.alerts[0].id, 'security-alert-a');
+    assert.equal(evidence.security.sourceAudit.requestId, 'security-source-1');
+    assert.equal(evidence.security.provenance.snapshotId, 6);
+});
+
+test('verified empty inventories remain distinct from missing sources and policy previews stay bounded', async () => {
+    const data = fixtures();
+    for (const [snapshotTable, evidenceTable] of [
+        ['StackCTRLIdentityEvidenceSnapshots', 'StackCTRLIdentityUserEvidence'],
+        ['StackCTRLDeviceEvidenceSnapshots', 'StackCTRLDeviceEvidence'],
+        ['StackCTRLApplicationsEvidenceSnapshots', 'StackCTRLApplicationsEvidence']
+    ]) {
+        Object.assign(data[snapshotTable][0], { EvidenceRecordCount: 0, ExpectedRecordCount: 0 });
+        data[evidenceTable] = [];
+    }
+    data.StackCTRLApplicationsEvidenceSnapshots[0].SourceAuditJson = {
+        tenantId: TENANT,
+        evidenceCompleteness: {
+            applicationInventory: { status: 'complete', expectedCount: 0 },
+            assignments: { status: 'complete', expectedApplications: 0, completedApplications: 0 }
+        }
+    };
+    data.StackCTRLDeviceEvidenceSnapshots[0].SourceAuditJson = {
+        tenantId: TENANT,
+        policyCount: 9,
+        policies: [{ id: 'preview-1' }, { id: 'preview-2' }]
+    };
+
+    const evidence = await createDashboardCanonicalEvidenceReader({
+        pool: createPool(data),
+        now: () => NOW
+    }).load(25, TENANT);
+
+    assert.deepEqual(evidence.identity.users, []);
+    assert.equal(evidence.identity.inventoryComplete, true);
+    assert.equal(evidence.identity.rolesComplete, true);
+    assert.deepEqual(evidence.devices.records, []);
+    assert.equal(evidence.devices.inventoryComplete, true);
+    assert.equal(evidence.devices.policyCount, 9);
+    assert.equal(evidence.devices.policyPreview.length, 2);
+    assert.deepEqual(evidence.applications.records, []);
+    assert.equal(evidence.applications.inventoryComplete, true);
 });
 
 test('database read failures are logged and leave bounded fallback collection available', async () => {
@@ -144,9 +242,9 @@ test('database read failures are logged and leave bounded fallback collection av
     });
     const evidence = await reader.load(25, TENANT);
     assert.deepEqual(evidence, {
-        identity: null, devices: null, applications: null, email: null, backup: null
+        identity: null, devices: null, applications: null, email: null, backup: null, security: null
     });
-    assert.equal(warnings.length, 5);
+    assert.equal(warnings.length, 6);
 });
 
 test('reader rejects unscoped requests rather than guessing a tenant', async () => {

@@ -179,7 +179,7 @@ async function queryRows(pool, sql, params) {
     return rows.map(normalizeRow);
 }
 
-async function loadTenantSnapshots(pool, table, companyId, sourceTenantId, tenantKey = null) {
+async function loadTenantSnapshots(pool, table, companyId, sourceTenantId, tenantKey = null, completeFirst = false) {
     if (!sourceTenantId) return [];
     const tenantKeyFilter = tenantKey ? ' AND TenantKey = ?' : '';
     const auditPaths = [
@@ -197,7 +197,7 @@ async function loadTenantSnapshots(pool, table, companyId, sourceTenantId, tenan
         `SELECT * FROM ${table}
          WHERE CompanyID = ?${tenantKeyFilter}
            AND (${tenantAuditFilter})
-         ORDER BY CollectedAt DESC, ID DESC LIMIT 100`,
+         ORDER BY ${completeFirst ? 'IsComplete DESC, ' : ''}CollectedAt DESC, ID DESC LIMIT 100`,
         [
             companyId,
             ...(tenantKey ? [tenantKey] : []),
@@ -1198,7 +1198,7 @@ async load(pool, companyId, capability) {
 
             if (capability?.profileKey === 'sunbird') {
                 const snapshots = await loadTenantSnapshots(pool, 'StackCTRLGovernanceEvidenceSnapshots',
-                    companyId, capability.sourceTenantId);
+                    companyId, capability.sourceTenantId, null, true);
                 const snapshot = snapshots.find(candidate =>
                     Number(candidate.IsComplete) === 1 &&
                     ['complete', 'completed_with_warnings'].includes(candidate.CollectionStatus));
@@ -1345,7 +1345,7 @@ async load(pool, companyId, capability) {
 
             if (capability?.profileKey === 'sunbird') {
                 const snapshots = await loadTenantSnapshots(pool, 'StackCTRLComplianceEvidenceSnapshots',
-                    companyId, capability.sourceTenantId);
+                    companyId, capability.sourceTenantId, null, true);
                 const snapshot = snapshots.find(candidate =>
                     Number(candidate.IsComplete) === 1 &&
                     ['complete', 'completed_with_warnings'].includes(candidate.CollectionStatus));

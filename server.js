@@ -13283,7 +13283,7 @@ function compactSunbirdGovernancePayload(payload = {}, overrides = {}) {
     return {
         success: payload.success !== false,
         source: overrides.source || payload.source || 'api',
-        fetchedAt: overrides.fetchedAt || payload.fetchedAt || new Date().toISOString(),
+        fetchedAt: overrides.fetchedAt ?? payload.fetchedAt ?? null,
         sourceTenantId: payload.sourceTenantId || payload.sourceAudit?.sourceTenantId || null,
         collectionStatus: payload.collectionStatus || null,
         sourceAudit: compactSunbirdDashboardValue(payload.sourceAudit || {}),
@@ -13318,7 +13318,7 @@ function compactSunbirdCompliancePayload(payload = {}, overrides = {}) {
     return {
         success: payload.success !== false,
         source: overrides.source || payload.source || 'api',
-        fetchedAt: overrides.fetchedAt || payload.fetchedAt || new Date().toISOString(),
+        fetchedAt: overrides.fetchedAt ?? payload.fetchedAt ?? null,
         sourceTenantId: payload.sourceTenantId || payload.sourceAudit?.sourceTenantId || null,
         collectionStatus: payload.collectionStatus || null,
         sourceAudit: compactSunbirdDashboardValue(payload.sourceAudit || {}),
@@ -13381,14 +13381,15 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             throw error;
         }
         const canonical = await loadDashboardCanonicalEvidence(companyId, tenantId);
-        const cachedRoleEvidence = await loadFreshCachedRoleAssignments(companyId, tenantId);
-        const token = await getMicrosoftGraphToken();
-        let fetchedAt = new Date().toISOString();
+        const evaluatedAt = new Date().toISOString();
+        let fetchedAt = null;
         const rows = [];
         const sourceAvailability = {};
         const recordSource = (key, status, recordCount = null, error = null, provenance = null) => {
-            const sourceFetchedAt = provenance?.sourceFetchedAt || new Date().toISOString();
-            fetchedAt = sourceFetchedAt;
+            const sourceFetchedAt = provenance?.sourceFetchedAt || null;
+            if (sourceFetchedAt && (!fetchedAt || Date.parse(sourceFetchedAt) < Date.parse(fetchedAt))) {
+                fetchedAt = sourceFetchedAt;
+            }
             sourceAvailability[key] = {
                 status,
                 recordCount,
@@ -13397,11 +13398,14 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
                 ...(provenance ? { provenance } : {})
             };
         };
+        const canonicalStatus = source => !source
+            ? 'unavailable'
+            : source.freshnessStatus === 'fresh' ? 'available' : 'stale';
         const sourceKeyFor = dataSource => {
             if (/users$/i.test(dataSource)) return 'users';
             if (/directory roles/i.test(dataSource)) return 'roleAssignments';
             if (/incidents/i.test(dataSource)) return 'incidents';
-            if (/security alerts/i.test(dataSource)) return 'alerts';
+            if (/security alerts|email security evidence/i.test(dataSource)) return 'alerts';
             if (/sign-in/i.test(dataSource) || /telemetry/i.test(dataSource)) return 'signIns';
             if (/enterprise applications/i.test(dataSource)) return 'applications';
             if (/authentication methods/i.test(dataSource)) return 'mfa';
@@ -13426,7 +13430,7 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
                 reviewStatus: reviewedAt ? 'reviewed' : 'pending',
                 sourceKey,
                 sourceStatus,
-                sourceFetchedAt: sourceAvailability[sourceKey]?.fetchedAt || fetchedAt,
+                sourceFetchedAt: sourceAvailability[sourceKey]?.fetchedAt || null,
                 status,
                 connected: Boolean(connected && sourceStatus === 'available'),
                 evidence,
@@ -13469,40 +13473,96 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
         let incidents = [];
 
         let usersAvailable = false;
-        if (canonical.identity) {
+        if (canonical.identity?.inventoryComplete) {
             users = canonical.identity.users;
-            usersAvailable = true;
-            recordSource('users', 'available', users.length, null, canonical.identity.provenance);
-        } else try { users = await fetchMicrosoftUsers(token); usersAvailable = true; recordSource('users', 'available', users.length); }
-        catch (e) { recordSource('users', 'unavailable', null, e); console.warn('[Governance] Users unavailable:', e.message); }
-        if (cachedRoleEvidence) {
-            roleAssignments = cachedRoleEvidence.roleAssignments;
-            recordSource('roleAssignments', 'available', roleAssignments.length, null, cachedRoleEvidence.provenance);
-        } else try { roleAssignments = await fetchMicrosoftRoleAssignments(token); recordSource('roleAssignments', 'available', roleAssignments.length); }
-        catch (e) { recordSource('roleAssignments', 'unavailable', null, e); console.warn('[Governance] Roles unavailable:', e.message); }
-        const signInCollection = await fetchMicrosoftSignIns(token, 30, { withStatus: true, companyId });
-        const signInsComplete = signInCollection.status === 'complete';
-        const signIns = signInsComplete ? signInCollection.records : [];
-        recordSource('signIns', signInsComplete ? 'available' : 'unavailable', signInsComplete ? signIns.length : null);
-        if (canonical.devices) {
+            usersAvailable = canonicalStatus(canonical.identity) === 'available';
+            recordSource('users', canonicalStatus(canonical.identity), users.length, null, canonical.identity.provenance);
+        } else {
+            recordSource('users', 'unavailable');
+        }
+        if (canonical.identity?.rolesComplete) {
+            roleAssignments = canonical.identity.roleAssignments || [];
+            recordSource('roleAssignments', canonicalStatus(canonical.identity), roleAssignments.length, null, canonical.identity.provenance);
+        } else {
+            recordSource('roleAssignments', 'unavailable', null, null, canonical.identity?.provenance);
+        }
+        const signInHistory = canonical.security?.signInHistory;
+        const signInsComplete = signInHistory?.status === 'complete' &&
+            Number(signInHistory.windowDays) >= 30 &&
+            sameMicrosoftTenant(signInHistory.sourceTenantId, tenantId);
+        const signInCollection = signInsComplete
+            ? signInHistory
+            : { status: 'unavailable', records: [] };
+        const signIns = signInsComplete ? signInHistory.records : [];
+        recordSource('signIns', signInsComplete ? 'available' : 'unavailable',
+            signInsComplete ? signIns.length : null, null, signInsComplete ? signInHistory.provenance : null);
+        if (canonical.devices?.inventoryComplete) {
             devices = canonical.devices.records;
-            recordSource('devices', 'available', devices.length, null, canonical.devices.provenance);
-        } else try { devices = await fetchMicrosoftDevices(token); recordSource('devices', 'available', devices.length); }
-        catch (e) { recordSource('devices', 'unavailable', null, e); console.warn('[Governance] Devices unavailable:', e.message); }
-        if (canonical.applications) {
+            recordSource('devices', canonicalStatus(canonical.devices), devices.length, null, canonical.devices.provenance);
+        } else {
+            recordSource('devices', 'unavailable');
+        }
+        if (canonical.applications?.inventoryComplete && canonical.applications?.assignmentsComplete) {
             apps = canonical.applications.records;
-            recordSource('applications', 'available', apps.length, null, canonical.applications.provenance);
-        } else try { apps = await fetchMicrosoftServicePrincipals(token); recordSource('applications', 'available', apps.length); }
-        catch (e) { recordSource('applications', 'unavailable', null, e); console.warn('[Governance] Applications unavailable:', e.message); }
-        try { policies = await fetchCompliancePolicies(token); recordSource('policies', 'available', policies.length); }
-        catch (e) { recordSource('policies', 'unavailable', null, e); console.warn('[Governance] Compliance policies unavailable:', e.message); }
-        if (canonical.email) {
-            alerts = canonical.email.alerts;
-            recordSource('alerts', 'available', alerts.length, null, canonical.email.provenance);
-            incidents = canonical.email.incidents;
-            recordSource('incidents', 'available', incidents.length, null, canonical.email.provenance);
-        } else try { alerts = await fetchSecurityAlerts(token); recordSource('alerts', 'available', alerts.length); }
-        catch (e) { recordSource('alerts', 'unavailable', null, e); console.warn('[Governance] Security alerts unavailable:', e.message); }
+            recordSource('applications', canonicalStatus(canonical.applications), apps.length, null, canonical.applications.provenance);
+        } else {
+            recordSource('applications', 'unavailable', null, null, canonical.applications?.provenance);
+        }
+        const policiesAvailable = Number.isFinite(canonical.devices?.policyCount);
+        policies = policiesAvailable ? canonical.devices.policyPreview || [] : [];
+        recordSource('policies', policiesAvailable ? canonicalStatus(canonical.devices) : 'unavailable',
+            policiesAvailable ? canonical.devices.policyCount : null, null, canonical.devices?.provenance);
+        const emailAlertsAvailable = canonical.email?.alertsComplete === true;
+        const emailIncidentsAvailable = canonical.email?.incidentsComplete === true;
+        const securityFresh = canonicalStatus(canonical.security) === 'available';
+        const emailFresh = canonicalStatus(canonical.email) === 'available';
+        const verifiedEmailAlerts = emailAlertsAvailable && emailFresh ? canonical.email.alerts : [];
+        const verifiedEmailIncidents = emailIncidentsAvailable && emailFresh ? canonical.email.incidents : [];
+        const verifiedSecurityAlerts = securityFresh ? canonical.security.alerts : [];
+        const verifiedSecurityIncidents = securityFresh ? canonical.security.incidents : [];
+        const deduplicate = records => [...new Map(records.map((record, index) => [
+            String(record.id || record.alertId || record.incidentId || `${index}:${record.title || record.displayName || ''}`),
+            record
+        ])).values()];
+        const combinedProvenance = (primary, secondary, sourceKey) => {
+            const sources = [primary, secondary].filter(Boolean);
+            if (!sources.length) return null;
+            const timestamps = sources.map(source => source.sourceFetchedAt).filter(Boolean).sort();
+            return {
+                ...sources[0],
+                sourceKey,
+                sourceFetchedAt: timestamps[0] || null,
+                contributingSnapshots: sources.map(source => ({
+                    sourceKey: source.sourceKey,
+                    snapshotId: source.snapshotId,
+                    sourceFetchedAt: source.sourceFetchedAt
+                }))
+            };
+        };
+        alerts = deduplicate([
+            ...verifiedEmailAlerts,
+            ...verifiedSecurityAlerts
+        ]);
+        incidents = deduplicate([
+            ...verifiedEmailIncidents,
+            ...verifiedSecurityIncidents
+        ]);
+        const alertProvenance = combinedProvenance(
+            emailAlertsAvailable && emailFresh ? canonical.email.provenance : null,
+            securityFresh ? canonical.security.provenance : null,
+            'alerts'
+        );
+        const incidentProvenance = combinedProvenance(
+            emailIncidentsAvailable && emailFresh ? canonical.email.provenance : null,
+            securityFresh ? canonical.security.provenance : null,
+            'incidents'
+        );
+        const alertsAvailable = verifiedEmailAlerts.length > 0 || emailAlertsAvailable && emailFresh || securityFresh;
+        const incidentsAvailable = verifiedEmailIncidents.length > 0 || emailIncidentsAvailable && emailFresh || securityFresh;
+        recordSource('alerts', alertsAvailable ? 'available' : 'unavailable',
+            alertsAvailable ? alerts.length : null, null, alertProvenance);
+        recordSource('incidents', incidentsAvailable ? 'available' : 'unavailable',
+            incidentsAvailable ? incidents.length : null, null, incidentProvenance);
 
         const adminIds = new Set();
         roleAssignments.forEach(assignment => {
@@ -13541,21 +13601,16 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             severity: alert.severity || 'unknown',
             status: alert.status || 'unknown'
         });
-        const alertsDataSource = canonical.email
-            ? 'Microsoft Graph Email Security alerts and incidents'
-            : 'Microsoft Graph security alerts';
+        const alertsDataSource = 'StackCTRL verified Security and Email Security evidence';
 
         const workforceUsers = users.filter(user => isWorkforceMicrosoftUser(user));
         let mfa = [];
         if (canonical.identity?.mfaComplete) {
             mfa = workforceUsers.map(user => ({ enabled: user.mfaEnabled, observedAt: user.mfaObservedAt || null }));
-            recordSource('mfa', 'available', mfa.length, null, canonical.identity.provenance);
-        } else try {
-            mfa = await collectWorkforceMfa(token, workforceUsers, companyId, tenantId);
-            recordSource('mfa', mfa.some(item => item === null) ? 'partial' : 'available', mfa.filter(item => item !== null).length);
-        } catch (error) {
-            recordSource('mfa', 'unavailable', null, error);
-            console.warn('[Governance] MFA evidence unavailable:', error.message);
+            recordSource('mfa', canonicalStatus(canonical.identity), mfa.length, null, canonical.identity.provenance);
+        } else {
+            mfa = workforceUsers.map(() => null);
+            recordSource('mfa', 'unavailable', null, null, canonical.identity?.provenance);
         }
         const mfaRegistered = mfa.filter(item => item?.enabled === true).length;
         const usersWithoutMfa = workforceUsers.filter((_, index) => mfa[index]?.enabled === false).map(userBrief);
@@ -13593,8 +13648,10 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             activity: 'Review users',
             dataSource: 'Microsoft Graph users',
             frequency: 'Quarterly',
-            status: users.length ? 'Connected' : 'No Graph Evidence',
-            evidence: `${users.length} user accounts are available for review, including ${externalUserRows.length} guest/external accounts.`,
+            status: !usersAvailable ? 'Unavailable' : users.length ? 'Connected' : 'Verified Empty Inventory',
+            evidence: !usersAvailable
+                ? 'A complete, fresh Identity user inventory is unavailable.'
+                : `${users.length} user accounts are available for review, including ${externalUserRows.length} guest/external accounts.`,
             evidenceData: {
                 total_users: users.length,
                 external_users: externalUserRows.length,
@@ -13608,7 +13665,7 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             activity: 'Review roles',
             dataSource: 'Microsoft Graph directory roles',
             frequency: 'Quarterly',
-            status: sourceAvailability.roleAssignments?.status === 'available' ? 'Connected' : 'No Graph Evidence',
+            status: sourceAvailability.roleAssignments?.status === 'available' ? 'Connected' : 'Unavailable',
             evidence: `${adminIds.size} privileged accounts were detected from role assignments. Review these accounts against approved admin access.`,
             evidenceData: {
                 role_assignments: roleAssignments.length,
@@ -13622,8 +13679,12 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             activity: 'Full stack review',
             dataSource: alertsDataSource,
             frequency: 'Annual',
-            status: highAlertRows.length > 0 ? 'Attention Required' : 'Connected',
-            evidence: `${alerts.length} security alert records were checked, with ${highAlertRows.length} high or critical alerts.`,
+            status: sourceAvailability.alerts?.status !== 'available'
+                ? 'Unavailable'
+                : highAlertRows.length > 0 ? 'Attention Required' : alerts.length ? 'Connected' : 'Verified Empty Inventory',
+            evidence: sourceAvailability.alerts?.status !== 'available'
+                ? 'No fresh, tenant-verified alert evidence is available.'
+                : `${alerts.length} verified security and email alert records were checked, with ${highAlertRows.length} high or critical alerts.`,
             evidenceData: {
                 total_alerts: alerts.length,
                 total_incidents: incidents.length,
@@ -13663,8 +13724,12 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             activity: 'App review',
             dataSource: 'Microsoft Graph enterprise applications',
             frequency: 'Annual',
-            status: externalAppRows.length > 10 || highPermissionAppRows.length > 0 ? 'Attention Required' : 'Connected',
-            evidence: `${apps.length} enterprise applications were found. ${externalAppRows.length} are non-Microsoft publishers and ${highPermissionAppRows.length} have broad permission surfaces.`,
+            status: sourceAvailability.applications?.status !== 'available'
+                ? 'Unavailable'
+                : externalAppRows.length > 10 || highPermissionAppRows.length > 0 ? 'Attention Required' : 'Connected',
+            evidence: sourceAvailability.applications?.status !== 'available'
+                ? 'A complete, fresh application inventory with verified assignments is unavailable.'
+                : `${apps.length} enterprise applications were found. ${externalAppRows.length} are non-Microsoft publishers and ${highPermissionAppRows.length} have broad permission surfaces.`,
             evidenceData: {
                 total_enterprise_apps: apps.length,
                 external_publishers: externalAppRows.length,
@@ -13679,8 +13744,12 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             activity: 'Post-incident',
             dataSource: alertsDataSource,
             frequency: 'Triggered',
-            status: alerts.length || incidents.length ? 'Connected' : 'No Open Evidence',
-            evidence: alerts.length || incidents.length
+            status: sourceAvailability.incidents?.status !== 'available'
+                ? 'Unavailable'
+                : alerts.length || incidents.length ? 'Connected' : 'Verified Empty Inventory',
+            evidence: sourceAvailability.incidents?.status !== 'available'
+                ? 'No fresh, tenant-verified incident evidence is available.'
+                : alerts.length || incidents.length
                 ? `${alerts.length} alert and ${incidents.length} incident records are available to support incident review and post-incident follow-up.`
                 : 'No security alerts or incidents were returned by the verified source for this review window.',
             evidenceData: {
@@ -13689,7 +13758,7 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
                 alerts: alerts.slice(0, 20).map(alertBrief),
                 incidents: incidents.slice(0, 20).map(alertBrief)
             },
-            sourceKey: canonical.email ? 'incidents' : 'alerts'
+            sourceKey: 'incidents'
         });
 
         addRow({
@@ -13699,7 +13768,7 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             frequency: 'Quarterly',
             status: mfaCoverage === null ? 'Unavailable' : mfaCoverage >= 90 ? 'Connected' : 'Attention Required',
             connected: mfaComplete,
-            evidence: !usersAvailable ? 'Microsoft Graph workforce inventory is unavailable.' : mfaUnknown > 0
+            evidence: !usersAvailable ? 'A complete, fresh Identity workforce inventory is unavailable.' : mfaUnknown > 0
                 ? `MFA evidence is unavailable for ${mfaUnknown} internal user(s). Overall coverage is unavailable.`
                 : `${mfaRegistered} of ${workforceUsers.length} Sunbird internal users have a registered MFA method. Guests are excluded.`,
             evidenceData: {
@@ -13720,12 +13789,16 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             activity: 'Device posture',
             dataSource: 'Microsoft Graph Intune devices',
             frequency: 'Monthly',
-            status: nonCompliantDeviceRows.length > 0 || staleDeviceRows.length > 0
+            status: sourceAvailability.devices?.status !== 'available'
+                ? 'Unavailable'
+                : nonCompliantDeviceRows.length > 0 || staleDeviceRows.length > 0
                 ? 'Attention Required'
                 : unknownComplianceDeviceRows.length > 0 || unknownSyncDeviceRows.length > 0
                     ? 'Partial Evidence'
                     : 'Connected',
-            evidence: `${devices.length} managed devices were found. ${nonCompliantDeviceRows.length} are non-compliant, ${unknownComplianceDeviceRows.length} have unknown compliance, ${staleDeviceRows.length} have not synced in more than 30 days, and ${unknownSyncDeviceRows.length} have unknown sync status.`,
+            evidence: sourceAvailability.devices?.status !== 'available'
+                ? 'A fresh, tenant-verified Device Protection inventory is unavailable.'
+                : `${devices.length} managed devices were found. ${nonCompliantDeviceRows.length} are non-compliant, ${unknownComplianceDeviceRows.length} have unknown compliance, ${staleDeviceRows.length} have not synced in more than 30 days, and ${unknownSyncDeviceRows.length} have unknown sync status.`,
             evidenceData: {
                 managed_devices: devices.length,
                 non_compliant_devices: nonCompliantDeviceRows.length,
@@ -13743,9 +13816,9 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             activity: 'Sign-in logs',
             dataSource: 'Microsoft Graph sign-in logs',
             frequency: 'Monthly',
-            status: !signInsComplete ? 'Unavailable' : signIns.length ? 'Connected' : 'No Graph Evidence',
+            status: !signInsComplete ? 'Unavailable' : signIns.length ? 'Connected' : 'Verified Empty Inventory',
             connected: signInsComplete,
-            evidence: !signInsComplete ? 'Microsoft Graph sign-in evidence is unavailable or incomplete.' :
+            evidence: !signInsComplete ? 'A complete, tenant-scoped 30-day sign-in event history is unavailable; this assessment remains unknown.' :
                 `${signIns.length} sign-in records were available for the last 30 days, including ${failedSignInRows.length} failed sign-in attempts.`,
             evidenceData: {
                 sign_in_events_30_days: signInsComplete ? signIns.length : null,
@@ -13765,10 +13838,10 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
                     reportSourceDates: canonical.backup.sourceAudit.reportSourceDates,
                     fetchedAt: canonical.backup.provenance.sourceFetchedAt
                 }
-                : await fetchBackupRecoveryPayloadFromApi();
+                : null;
             const summary = backup.summary || {};
             const reportsComplete = backup.sourceAudit?.complete === true;
-            recordSource('usageReports', reportsComplete ? 'available' : 'partial',
+            recordSource('usageReports', reportsComplete && canonicalStatus(canonical.backup) === 'available' ? 'available' : 'unavailable',
                 Number.isFinite(Number(summary.servicesCovered)) ? Number(summary.servicesCovered) : null,
                 null,
                 canonical.backup?.provenance || null);
@@ -13777,9 +13850,11 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
                 activity: 'Backup check',
                 dataSource: 'Microsoft Graph usage reports',
                 frequency: 'Monthly',
-                status: reportsComplete ? 'Available for data-footprint review' : 'Partial usage report evidence',
+                status: reportsComplete && canonicalStatus(canonical.backup) === 'available' ? 'Available for data-footprint review' : 'Unavailable',
                 connected: reportsComplete,
-                evidence: summary.totalStorageGB == null || summary.activeUsersCount == null
+                evidence: !backup
+                    ? 'Fresh, tenant-verified Microsoft 365 usage evidence is unavailable. Usage reports do not establish backup configuration or recovery readiness.'
+                    : summary.totalStorageGB == null || summary.activeUsersCount == null
                     ? 'Microsoft 365 usage-report coverage is incomplete. These reports do not establish backup configuration or recovery readiness.'
                     : `Microsoft 365 usage reports show ${summary.totalStorageGB} GB of storage and ${summary.activeUsersCount} active users. These reports do not establish backup configuration or recovery readiness.`,
                 evidenceData: {
@@ -13818,12 +13893,18 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             activity: 'CA and compliance policies',
             dataSource: 'Microsoft Graph compliance policies',
             frequency: 'Quarterly',
-            status: policies.length ? 'Connected' : 'No Graph Evidence',
-            evidence: `${policies.length} Intune compliance policies returned by Microsoft Graph. Conditional Access policy detail may require additional Graph permissions before it can be included.`,
+            status: !policiesAvailable || canonicalStatus(canonical.devices) !== 'available'
+                ? 'Unavailable'
+                : policies.length ? 'Connected' : 'Verified Empty Inventory',
+            evidence: !policiesAvailable || canonicalStatus(canonical.devices) !== 'available'
+                ? 'Verified Device Protection policy-count metadata is unavailable.'
+                : `${canonical.devices.policyCount} Intune compliance policies are reported by the verified Device Protection collection. The stored policy preview is not a complete inventory. Conditional Access policy detail is not included.`,
             evidenceData: {
-                compliance_policies: policies.length,
-                graph_endpoint: '/deviceManagement/deviceCompliancePolicies',
-                note: 'Conditional Access policies require policy/read permissions not currently used by this endpoint.'
+                compliance_policies: policiesAvailable ? canonical.devices.policyCount : null,
+                policy_preview_count: policies.length,
+                policy_preview_is_complete_inventory: false,
+                source_provenance: canonical.devices?.provenance || null,
+                note: 'Conditional Access policy detail is unsupported by the persisted evidence.'
             }
         });
 
@@ -13848,22 +13929,40 @@ async function fetchGovernancePayloadFromApi(companyId, collectorContext = {}) {
             'Security awareness completion is not available from Microsoft Graph in this dashboard. Evidence should come from the training platform or signed attendance/completion records.'
         );
 
-        fetchedAt = new Date().toISOString();
         return {
             success: true,
             rows,
-            source: 'api',
+            source: 'database_evidence',
             fetchedAt,
             collectionStatus: Object.values(sourceAvailability).every(source => source.status === 'available')
                 ? 'complete'
                 : 'completed_with_warnings',
             sourceAudit: {
-                source: 'stackctrl_governance_dashboard',
+                source: 'stackctrl_database_first_governance_evaluation',
                 sourceTenantId: tenantId,
                 fetchedAt,
-                complete: Object.keys(sourceAvailability).length > 0
-                    && Object.values(sourceAvailability).every(source => source.status === 'available'),
+                evaluatedAt,
+                complete: ['users', 'roleAssignments', 'mfa', 'devices', 'applications', 'alerts', 'incidents', 'usageReports']
+                    .every(sourceKey => sourceAvailability[sourceKey]?.status === 'available'),
+                requiredSources: ['users', 'roleAssignments', 'mfa', 'devices', 'applications', 'alerts', 'incidents', 'usageReports'],
                 sources: sourceAvailability,
+                optionalSources: {
+                    emailActivity: {
+                        status: canonical.email?.mailActivityComplete && emailFresh ? 'available' : 'unavailable',
+                        provenance: canonical.email?.provenance || null
+                    },
+                    devicePolicyPreview: {
+                        status: policiesAvailable && canonicalStatus(canonical.devices) === 'available' ? 'available' : 'unavailable',
+                        provenance: canonical.devices?.provenance || null,
+                        previewIsCompleteInventory: false
+                    }
+                },
+                unsupportedSources: {
+                    thirtyDaySignInHistory: {
+                        status: signInsComplete ? 'available' : 'unknown',
+                        reason: signInsComplete ? null : 'No complete tenant-scoped 30-day event history is persisted by an upstream domain.'
+                    }
+                },
                 warnings: Object.entries(sourceAvailability)
                     .filter(([, source]) => source.status !== 'available')
                     .map(([sourceKey, source]) => `${sourceKey} source ${source.status}.`)
@@ -13887,68 +13986,27 @@ app.get('/api/sunbird/governance', authenticateToken, async (req, res) => {
 
         companyId = tenant.companyId || req.user.companyId || null;
         operation.step('tenant_resolved', { companyId });
-        const cached = await getSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId);
-        if (cached?.payload?.success && Array.isArray(cached.payload.rows)) {
-            operation.step('cache_hit', { cacheAgeMs: cached.ageMs, rows: cached.payload.rows.length });
-            cached.payload = compactSunbirdGovernancePayload(cached.payload, {
-                source: 'db',
-                fetchedAt: cached.lastUpdated
-            });
-            if (governanceEvidenceService && companyId) {
-                persistGovernanceDashboardEvidence(companyId, cached.payload, 'dashboard_request', '/api/sunbird/governance')
-                    .catch(error => console.warn('[Governance Evidence] Cached dashboard payload could not be stored:', error.message));
-            }
-            sendSunbirdJson(res, cached.payload, operation);
-            operation.finish(200, { source: 'cache', rows: cached.payload.rows.length });
-            return;
-        }
-
-        operation.step('live_collection_start');
+        operation.step('database_evaluation_start');
         const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi(companyId));
-        operation.step('live_collection_complete', { rows: payload.rows.length });
-        if (payload.sourceAudit?.complete === true) {
-            await upsertSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId, payload);
-            operation.step('cache_write_complete');
-        } else {
-            operation.step('incomplete_collection_not_published', {
-                sources: Object.keys(payload.sourceAudit?.sources || {}).length
-            });
-        }
-        if (governanceEvidenceService && companyId) {
-            persistGovernanceDashboardEvidence(companyId, payload, 'dashboard_request', '/api/sunbird/governance')
-                .catch(error => console.warn('[Governance Evidence] Dashboard persist failed:', error.message));
-        }
-        if (payload.sourceAudit?.complete !== true) {
-            const previous = await getSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId, { allowStale: true });
-            if (previous?.payload?.success && Array.isArray(previous.payload.rows)) {
-                const stalePayload = compactSunbirdGovernancePayload(previous.payload, {
-                    source: 'db-stale',
-                    fetchedAt: previous.lastUpdated,
-                    warning: 'Serving the last verified governance evidence because the latest collection was incomplete.'
-                });
-                sendSunbirdJson(res, stalePayload, operation);
-                operation.finish(200, { source: 'stale', rows: stalePayload.rows.length });
-                return;
-            }
-        }
+        operation.step('database_evaluation_complete', {
+            rows: payload.rows.length,
+            complete: payload.sourceAudit?.complete === true
+        });
         sendSunbirdJson(res, payload, operation);
-        operation.finish(200, { source: payload.sourceAudit?.complete === true ? 'live' : 'live-partial', rows: payload.rows.length });
+        operation.finish(200, {
+            source: 'database_evidence',
+            rows: payload.rows.length,
+            complete: payload.sourceAudit?.complete === true
+        });
     } catch (error) {
         console.error('[Governance API] Critical Error:', error);
-        const stale = await getSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId, { allowStale: true });
-        if (stale?.payload?.success && Array.isArray(stale.payload.rows)) {
-            const payload = compactSunbirdGovernancePayload(stale.payload, {
-                source: 'db-stale',
-                fetchedAt: stale.lastUpdated,
-                warning: 'Serving stale cached governance data because live refresh failed.'
-            });
-            operation.step('stale_cache_served', { rows: payload.rows.length, error: error.message });
-            sendSunbirdJson(res, payload, operation);
-            operation.finish(200, { source: 'stale', rows: payload.rows.length });
-            return;
-        }
-        operation.finish(500, { error: error.message });
-        res.status(500).json({ error: 'Failed to aggregate governance data' });
+        const statusCode = Number(error.statusCode) === 403 ? 403 : 503;
+        operation.finish(statusCode, { error: error.message });
+        res.status(statusCode).json({
+            success: false,
+            status: 'unavailable',
+            error: 'Verified Governance evidence is unavailable.'
+        });
     }
 });
 
@@ -13962,14 +14020,15 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
             throw error;
         }
         const canonical = await loadDashboardCanonicalEvidence(companyId, tenantId);
-        const cachedRoleEvidence = await loadFreshCachedRoleAssignments(companyId, tenantId);
-        const token = await getMicrosoftGraphToken();
         const controls = [];
-        let fetchedAt = new Date().toISOString();
+        const evaluatedAt = new Date().toISOString();
+        let fetchedAt = null;
         const sourceAvailability = {};
         const recordSource = (key, status, recordCount = null, error = null, provenance = null) => {
-            const sourceFetchedAt = provenance?.sourceFetchedAt || new Date().toISOString();
-            fetchedAt = sourceFetchedAt;
+            const sourceFetchedAt = provenance?.sourceFetchedAt || null;
+            if (sourceFetchedAt && (!fetchedAt || Date.parse(sourceFetchedAt) < Date.parse(fetchedAt))) {
+                fetchedAt = sourceFetchedAt;
+            }
             sourceAvailability[key] = {
                 status,
                 recordCount,
@@ -13978,12 +14037,11 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
                 ...(provenance ? { provenance } : {})
             };
         };
-        let directoryUsers = canonical.identity?.users || null;
-        const getDirectoryUsers = async () => {
-            if (directoryUsers) return directoryUsers;
-            directoryUsers = await fetchMicrosoftUsers(token);
-            return directoryUsers;
-        };
+        const canonicalStatus = source => !source
+            ? 'unavailable'
+            : source.freshnessStatus === 'fresh' ? 'available' : 'stale';
+        const directoryUsers = canonical.identity?.users || [];
+        const getDirectoryUsers = async () => directoryUsers;
         const addUnavailableControl = (name, area, sourceKey, error) => {
             controls.push({
                 name,
@@ -13994,7 +14052,7 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
                 insight: `${name} evidence is unavailable; no pass/fail assessment was made.`,
                 evidenceData: {
                     status: 'Unavailable',
-                    data_source: 'Microsoft Graph',
+                    data_source: 'StackCTRL persisted domain evidence',
                     source_key: sourceKey,
                     source_status: 'unavailable',
                     evidence_completeness: 'unavailable',
@@ -14003,21 +14061,6 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
             });
         };
 
-        // Helper function for Graph API calls
-        const fetchGraph = async (endpoint) => {
-            const version = endpoint.startsWith('/beta') ? '' : '/v1.0';
-            try {
-                return await fetchMicrosoftGraphJson(
-                    `https://graph.microsoft.com${version}${endpoint}`,
-                    token,
-                    `Microsoft Graph compliance ${endpoint}`,
-                    { shared: false }
-                );
-            } catch (error) {
-                console.warn('[Compliance Graph] Endpoint unavailable:', endpoint, error.message);
-                return { value: [] };
-            }
-        };
         const userBrief = user => ({
             name: user.displayName || user.userPrincipalName || user.mail || 'Unknown user',
             email: user.mail || user.userPrincipalName || 'N/A',
@@ -14064,17 +14107,19 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
         // 1. MFA ON ALL ACCOUNTS (API)
         try {
             const users = await getDirectoryUsers();
-            recordSource('identityUsers', 'available', users.length, null, canonical.identity?.provenance || null);
+            recordSource('identityUsers', canonicalStatus(canonical.identity), canonical.identity ? users.length : null, null, canonical.identity?.provenance || null);
             const workforceUsers = users.filter(user => isWorkforceMicrosoftUser(user));
             const totalUsers = workforceUsers.length;
             const mfa = canonical.identity?.mfaComplete
                 ? workforceUsers.map(user => ({ enabled: user.mfaEnabled, observedAt: user.mfaObservedAt || null }))
-                : await collectWorkforceMfa(token, workforceUsers, companyId, tenantId);
+                : workforceUsers.map(() => null);
             const mfaRegistered = mfa.filter(item => item?.enabled === true).length;
             const usersWithoutMfa = workforceUsers.filter((_, index) => mfa[index]?.enabled === false).map(userBrief);
             const mfaKnown = mfa.filter(item => item?.enabled === true || item?.enabled === false).length;
             const mfaUnknown = workforceUsers.length - mfaKnown;
-            recordSource('identityMfa', mfaUnknown > 0 ? 'partial' : 'available', mfaKnown, null,
+            recordSource('identityMfa', canonical.identity?.mfaComplete
+                ? canonicalStatus(canonical.identity)
+                : canonical.identity ? 'partial' : 'unavailable', mfaKnown, null,
                 canonical.identity?.mfaComplete ? canonical.identity.provenance : null);
             const coverage = totalUsers > 0 && mfaUnknown === 0 ? Math.round((mfaRegistered / totalUsers) * 100) : null;
             const insight = coverage === null ? 'Microsoft Graph MFA coverage is unavailable or has an empty workforce inventory.' : coverage === 100 ? "🟢 Sunbird internal-user MFA fully enforced" :
@@ -14082,9 +14127,10 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
 
             controls.push({
                 name: "MFA on all accounts", area: "Identity", insight: `${insight} (scope: Sunbird internal users only; Guests excluded)`,
-                sourceStatus: mfaUnknown > 0 ? 'partial' : 'available',
+                sourceStatus: canonical.identity?.mfaComplete && canonicalStatus(canonical.identity) === 'available'
+                    ? 'available' : canonical.identity ? 'partial' : 'unavailable',
                 evidenceCompleteness: coverage === null ? 'unknown' : 'complete',
-                evidenceData: { scope: 'sunbird_internal_users', total_users: totalUsers,
+                evidenceData: { scope: 'sunbird_internal_users', total_users: canonical.identity ? totalUsers : null,
                     status: coverage === null ? 'Unavailable' : 'Complete', source_status: mfaUnknown > 0 ? 'partial' : 'available',
                     evidence_completeness: coverage === null ? 'unknown' : 'complete', source_key: 'identityMfa', mfa_unknown: mfaUnknown,
                     mfa_registered: coverage === null ? null : mfaRegistered, mfa_missing: coverage === null ? null : usersWithoutMfa.length,
@@ -14098,25 +14144,28 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
 
         // 2. ADMIN COUNT (API)
         try {
-            const roleAssignments = cachedRoleEvidence?.roleAssignments || await fetchMicrosoftRoleAssignments(token);
-            recordSource('privilegedRoles', 'available', roleAssignments.length, null,
-                cachedRoleEvidence?.provenance || null);
+            if (!canonical.identity?.rolesComplete) throw new Error('Complete tenant-scoped role evidence is unavailable.');
+            const roleAssignments = canonical.identity.roleAssignments;
+            const rolesStatus = canonicalStatus(canonical.identity);
+            recordSource('privilegedRoles', rolesStatus, roleAssignments.length, null,
+                canonical.identity.provenance);
             const users = await getDirectoryUsers();
             const userMap = new Map(users.map(user => [user.id, userBrief(user)]));
             const adminSet = new Set();
             roleAssignments.forEach(assignment => {
                 const roleName = assignment.roleDefinition?.displayName || '';
-                if (roleName.toLowerCase().includes('admin') || roleName.toLowerCase().includes('global')) {
+                if ((assignment.roleDefinition?.displayName || assignment.roleName || '').toLowerCase().includes('admin') ||
+                    (assignment.roleDefinition?.displayName || assignment.roleName || '').toLowerCase().includes('global')) {
                     adminSet.add(assignment.principalId);
                 }
             });
             const adminCount = adminSet.size;
             controls.push({
                 name: "Admin accounts limited", area: "Identity",
-                insight: adminCount > 5 ? "🔴 Too many privileged users" : "🟢 Admin count within limits",
-                sourceStatus: 'available',
-                evidenceCompleteness: 'complete',
-                evidenceData: { status: 'Complete', source_status: 'available', evidence_completeness: 'complete', source_key: 'privilegedRoles', privileged_users: adminCount, recommended_limit: "5", admin_accounts: Array.from(adminSet).map(id => userMap.get(id) || { name: id, email: 'Directory principal', id }).slice(0, 50) }
+                insight: rolesStatus !== 'available' ? 'Privileged role evidence is unknown or stale.' : adminCount > 5 ? "🔴 Too many privileged users" : "🟢 Admin count within limits",
+                sourceStatus: rolesStatus,
+                evidenceCompleteness: rolesStatus === 'available' ? 'complete' : 'unknown',
+                evidenceData: { status: rolesStatus === 'available' ? 'Complete' : 'Unknown', source_status: rolesStatus, evidence_completeness: rolesStatus === 'available' ? 'complete' : 'unknown', source_key: 'privilegedRoles', privileged_users: rolesStatus === 'available' ? adminCount : null, recommended_limit: "5", admin_accounts: rolesStatus === 'available' ? Array.from(adminSet).map(id => userMap.get(id) || { name: id, email: 'Directory principal', id }).slice(0, 50) : [] }
             });
         } catch (e) {
             console.error('Admin Count Error', e);
@@ -14126,17 +14175,31 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
 
         // 3. LEGACY AUTHENTICATION (API)
         try {
-            const collection = await fetchMicrosoftSignIns(token, 30, { withStatus: true, companyId });
-            if (collection.status !== 'complete') throw new Error('Microsoft Graph sign-in evidence is unavailable or incomplete.');
-            const signIns = collection.records;
-            recordSource('signIns', 'available', signIns.length);
-            const legacySignIns = signIns.filter(s => s.clientAppUsed && s.clientAppUsed !== 'Browser' && s.clientAppUsed !== 'Mobile Apps and Desktop clients');
+            const history = canonical.security?.signInHistory;
+            const historyVerified = history?.status === 'complete' &&
+                Number(history.windowDays) >= 30 &&
+                sameMicrosoftTenant(history.sourceTenantId, tenantId);
+            const signIns = historyVerified ? history.records : [];
+            const legacySignIns = signIns.filter(signIn => signIn.clientAppUsed &&
+                signIn.clientAppUsed !== 'Browser' && signIn.clientAppUsed !== 'Mobile Apps and Desktop clients');
+            recordSource('signIns', historyVerified ? canonicalStatus(canonical.security) : 'unavailable',
+                historyVerified ? signIns.length : null, null, history?.provenance || canonical.security?.provenance);
             controls.push({
                 name: "Legacy authentication activity", area: "Identity",
-                insight: legacySignIns.length > 0 ? "🔴 Legacy auth activity observed" : "Legacy-auth status cannot be established from an empty sign-in result.",
-                sourceStatus: 'available',
-                evidenceCompleteness: legacySignIns.length > 0 ? 'complete' : 'unknown',
-                evidenceData: { status: legacySignIns.length > 0 ? 'Complete' : 'Unknown', source_status: 'available', evidence_completeness: legacySignIns.length > 0 ? 'complete' : 'unknown', source_key: 'signIns', events_analyzed: signIns.length, legacy_auth_events: legacySignIns.length, legacy_sign_ins: legacySignIns.slice(0, 50).map(signInBrief) }
+                insight: !historyVerified
+                    ? 'Legacy-auth status is unknown because complete, tenant-scoped 30-day sign-in history is unavailable.'
+                    : legacySignIns.length > 0 ? "🔴 Legacy auth activity observed" : "Legacy-auth status cannot be established from an empty sign-in result.",
+                sourceStatus: historyVerified && canonicalStatus(canonical.security) === 'available' ? 'available' : 'unavailable',
+                evidenceCompleteness: historyVerified && legacySignIns.length > 0 ? 'complete' : 'unknown',
+                evidenceData: {
+                    status: historyVerified && legacySignIns.length > 0 ? 'Complete' : 'Unknown',
+                    source_status: historyVerified && canonicalStatus(canonical.security) === 'available' ? 'available' : 'unavailable',
+                    evidence_completeness: historyVerified && legacySignIns.length > 0 ? 'complete' : 'unknown',
+                    source_key: 'signIns',
+                    events_analyzed: historyVerified ? signIns.length : null,
+                    legacy_auth_events: historyVerified ? legacySignIns.length : null,
+                    legacy_sign_ins: legacySignIns.slice(0, 50).map(signInBrief)
+                }
             });
         } catch (e) {
             console.error('Legacy Auth Error', e);
@@ -14158,8 +14221,9 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
         
         // 5. DEVICE COMPLIANCE, ENCRYPTION & WORK PROFILE (API)
         try {
-            const devices = canonical.devices?.records || await fetchMicrosoftDevices(token);
-            recordSource('devices', 'available', devices.length, null, canonical.devices?.provenance || null);
+            const devices = canonical.devices?.records || [];
+            const deviceSourceStatus = canonicalStatus(canonical.devices);
+            recordSource('devices', deviceSourceStatus, canonical.devices ? devices.length : null, null, canonical.devices?.provenance || null);
             const normalizedDevices = devices.map(normalizeDeviceRow);
             const totalDevices = devices.length;
             const knownComplianceDevices = normalizedDevices.filter(device => ['compliant', 'noncompliant'].includes(device.complianceState));
@@ -14178,26 +14242,26 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
 
             controls.push({
                 name: "Device compliance", area: "Devices",
-                insight: compCoverage === null ? 'Device compliance evidence is unknown.' : nonCompliantDevices.length ? "🔴 Non-compliant devices observed" : "🟢 All assessed devices compliant",
-                sourceStatus: 'available',
-                evidenceCompleteness: knownComplianceDevices.length === totalDevices && totalDevices > 0 ? 'complete' : 'partial',
-                evidenceData: { source_status: 'available', evidence_completeness: knownComplianceDevices.length === totalDevices && totalDevices > 0 ? 'complete' : 'partial', source_key: 'devices', total_devices: totalDevices, assessed_devices: knownComplianceDevices.length, unknown_compliance_devices: totalDevices - knownComplianceDevices.length, compliant_devices: compliant, non_compliant: nonCompliantDevices.length, compliance_rate: compCoverage === null ? null : `${compCoverage}%`, non_compliant_devices: nonCompliantDevices.slice(0, 50).map(deviceBrief) }
+                insight: deviceSourceStatus !== 'available' ? 'Device compliance evidence is unknown or stale.' : compCoverage === null ? 'Device compliance evidence is unknown.' : nonCompliantDevices.length ? "🔴 Non-compliant devices observed" : "🟢 All assessed devices compliant",
+                sourceStatus: deviceSourceStatus,
+                evidenceCompleteness: deviceSourceStatus === 'available' && knownComplianceDevices.length === totalDevices && totalDevices > 0 ? 'complete' : deviceSourceStatus === 'available' ? 'partial' : 'unknown',
+                evidenceData: { source_status: deviceSourceStatus, evidence_completeness: deviceSourceStatus === 'available' && knownComplianceDevices.length === totalDevices && totalDevices > 0 ? 'complete' : deviceSourceStatus === 'available' ? 'partial' : 'unknown', source_key: 'devices', total_devices: canonical.devices ? totalDevices : null, assessed_devices: deviceSourceStatus === 'available' ? knownComplianceDevices.length : null, unknown_compliance_devices: deviceSourceStatus === 'available' ? totalDevices - knownComplianceDevices.length : null, compliant_devices: deviceSourceStatus === 'available' ? compliant : null, non_compliant: deviceSourceStatus === 'available' ? nonCompliantDevices.length : null, compliance_rate: compCoverage === null || deviceSourceStatus !== 'available' ? null : `${compCoverage}%`, non_compliant_devices: nonCompliantDevices.slice(0, 50).map(deviceBrief) }
             });
 
             controls.push({
                 name: "Device encryption", area: "Devices",
-                insight: encCoverage === null ? 'Device encryption evidence is unknown.' : unencryptedDevices.length ? "🔴 Unencrypted devices observed" : "🟢 All assessed devices encrypted",
-                sourceStatus: 'available',
-                evidenceCompleteness: knownEncryptionDevices.length === totalDevices && totalDevices > 0 ? 'complete' : 'partial',
-                evidenceData: { source_status: 'available', evidence_completeness: knownEncryptionDevices.length === totalDevices && totalDevices > 0 ? 'complete' : 'partial', source_key: 'devices', total_devices: totalDevices, assessed_devices: knownEncryptionDevices.length, unknown_encryption_devices: totalDevices - knownEncryptionDevices.length, encrypted_devices: encrypted, unencrypted_devices: unencryptedDevices.length, encryption_rate: encCoverage === null ? null : `${encCoverage}%`, unencrypted_device_list: unencryptedDevices.slice(0, 50).map(deviceBrief) }
+                insight: deviceSourceStatus !== 'available' ? 'Device encryption evidence is unknown or stale.' : encCoverage === null ? 'Device encryption evidence is unknown.' : unencryptedDevices.length ? "🔴 Unencrypted devices observed" : "🟢 All assessed devices encrypted",
+                sourceStatus: deviceSourceStatus,
+                evidenceCompleteness: deviceSourceStatus === 'available' && knownEncryptionDevices.length === totalDevices && totalDevices > 0 ? 'complete' : deviceSourceStatus === 'available' ? 'partial' : 'unknown',
+                evidenceData: { source_status: deviceSourceStatus, evidence_completeness: deviceSourceStatus === 'available' && knownEncryptionDevices.length === totalDevices && totalDevices > 0 ? 'complete' : deviceSourceStatus === 'available' ? 'partial' : 'unknown', source_key: 'devices', total_devices: canonical.devices ? totalDevices : null, assessed_devices: deviceSourceStatus === 'available' ? knownEncryptionDevices.length : null, unknown_encryption_devices: deviceSourceStatus === 'available' ? totalDevices - knownEncryptionDevices.length : null, encrypted_devices: deviceSourceStatus === 'available' ? encrypted : null, unencrypted_devices: deviceSourceStatus === 'available' ? unencryptedDevices.length : null, encryption_rate: encCoverage === null || deviceSourceStatus !== 'available' ? null : `${encCoverage}%`, unencrypted_device_list: unencryptedDevices.slice(0, 50).map(deviceBrief) }
             });
 
             controls.push({
                 name: "Work profile on devices", area: "Devices",
-                insight: manCoverage === null ? 'Device management evidence is unknown.' : unmanagedDevices.length ? "🔴 Unmanaged devices observed" : "🟢 All assessed devices managed",
-                sourceStatus: 'available',
-                evidenceCompleteness: knownManagementDevices.length === totalDevices && totalDevices > 0 ? 'complete' : 'partial',
-                evidenceData: { source_status: 'available', evidence_completeness: knownManagementDevices.length === totalDevices && totalDevices > 0 ? 'complete' : 'partial', source_key: 'devices', total_devices: totalDevices, assessed_devices: knownManagementDevices.length, unknown_management_devices: totalDevices - knownManagementDevices.length, managed_devices: managed, unmanaged_devices: unmanagedDevices.length, unmanaged_device_list: unmanagedDevices.slice(0, 50).map(deviceBrief) }
+                insight: deviceSourceStatus !== 'available' ? 'Device management evidence is unknown or stale.' : manCoverage === null ? 'Device management evidence is unknown.' : unmanagedDevices.length ? "🔴 Unmanaged devices observed" : "🟢 All assessed devices managed",
+                sourceStatus: deviceSourceStatus,
+                evidenceCompleteness: deviceSourceStatus === 'available' && knownManagementDevices.length === totalDevices && totalDevices > 0 ? 'complete' : deviceSourceStatus === 'available' ? 'partial' : 'unknown',
+                evidenceData: { source_status: deviceSourceStatus, evidence_completeness: deviceSourceStatus === 'available' && knownManagementDevices.length === totalDevices && totalDevices > 0 ? 'complete' : deviceSourceStatus === 'available' ? 'partial' : 'unknown', source_key: 'devices', total_devices: canonical.devices ? totalDevices : null, assessed_devices: deviceSourceStatus === 'available' ? knownManagementDevices.length : null, unknown_management_devices: deviceSourceStatus === 'available' ? totalDevices - knownManagementDevices.length : null, managed_devices: deviceSourceStatus === 'available' ? managed : null, unmanaged_devices: deviceSourceStatus === 'available' ? unmanagedDevices.length : null, unmanaged_device_list: unmanagedDevices.slice(0, 50).map(deviceBrief) }
             });
         } catch (e) {
             console.error('Device Controls Error', e);
@@ -14218,17 +14282,20 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
         
         // 7. APPROVED APPLICATIONS ONLY (API)
         try {
-            const apps = canonical.applications?.records || await fetchMicrosoftServicePrincipals(token);
-            recordSource('applications', 'available', apps.length, null, canonical.applications?.provenance || null);
+            const apps = canonical.applications?.records || [];
+            const applicationSourceStatus = canonicalStatus(canonical.applications);
+            recordSource('applications', applicationSourceStatus, canonical.applications ? apps.length : null, null, canonical.applications?.provenance || null);
             const externalApps = apps.filter(app => !app.publisherName || !app.publisherName.toLowerCase().includes('microsoft'));
             controls.push({
                 name: "External application inventory", area: "Applications",
-                insight: apps.length
-                    ? `${externalApps.length} external publisher(s) found; approval status requires an approved-app register.`
-                    : 'Application approval status is unknown because the inventory is empty.',
-                sourceStatus: 'available',
+                insight: !canonical.applications
+                    ? 'A complete, tenant-verified application inventory is unavailable.'
+                    : apps.length
+                        ? `${externalApps.length} external publisher(s) found; approval status requires an approved-app register.`
+                        : 'Application approval status is unknown because the verified inventory is empty.',
+                sourceStatus: applicationSourceStatus,
                 evidenceCompleteness: 'unknown',
-                evidenceData: { source_status: 'available', evidence_completeness: 'unknown', source_key: 'applications', total_enterprise_apps: apps.length, external_publishers: externalApps.length, external_applications: externalApps.slice(0, 50).map(appBrief), limitation: 'Microsoft Graph inventory alone does not establish whether an application is approved.' }
+                evidenceData: { source_status: applicationSourceStatus, evidence_completeness: 'unknown', source_key: 'applications', total_enterprise_apps: canonical.applications ? apps.length : null, external_publishers: canonical.applications ? externalApps.length : null, external_applications: externalApps.slice(0, 50).map(appBrief), source_provenance: canonical.applications?.provenance || null, limitation: 'Application inventory alone does not establish whether an application is approved.' }
             });
         } catch (e) {
             console.error('Apps Control Error', e);
@@ -14298,20 +14365,31 @@ async function fetchComplianceControlsFromApi(companyId, collectorContext = {}) 
         return {
             success: true,
             controls,
-            source: 'api',
+            source: 'database_evidence',
             fetchedAt,
-            collectionStatus: Object.values(sourceAvailability).every(source => source.status === 'available')
+            collectionStatus: ['identityUsers', 'identityMfa', 'privilegedRoles', 'devices', 'applications']
+                .every(sourceKey => sourceAvailability[sourceKey]?.status === 'available')
                 ? 'complete'
                 : 'completed_with_warnings',
             sourceAudit: {
-                source: 'stackctrl_compliance_validation',
+                source: 'stackctrl_database_first_compliance_evaluation',
                 sourceTenantId: tenantId,
                 fetchedAt,
-                complete: Object.keys(sourceAvailability).length > 0
-                    && Object.values(sourceAvailability).every(source => source.status === 'available'),
+                evaluatedAt,
+                complete: ['identityUsers', 'identityMfa', 'privilegedRoles', 'devices', 'applications']
+                    .every(sourceKey => sourceAvailability[sourceKey]?.status === 'available'),
+                requiredSources: ['identityUsers', 'identityMfa', 'privilegedRoles', 'devices', 'applications'],
                 sources: sourceAvailability,
+                unsupportedSources: {
+                    thirtyDaySignInHistory: {
+                        status: sourceAvailability.signIns?.status === 'available' ? 'available' : 'unknown',
+                        reason: sourceAvailability.signIns?.status === 'available'
+                            ? null
+                            : 'No complete tenant-scoped 30-day event history is persisted by an upstream domain.'
+                    }
+                },
                 warnings: Object.entries(sourceAvailability)
-                    .filter(([, source]) => source.status !== 'available')
+                    .filter(([sourceKey, source]) => sourceKey !== 'signIns' && source.status !== 'available')
                     .map(([sourceKey, source]) => `${sourceKey} source ${source.status}.`)
             }
         };
@@ -14334,69 +14412,28 @@ app.get('/api/sunbird/compliance-controls', authenticateToken, async (req, res) 
 
         companyId = tenant.companyId || req.user.companyId || null;
         operation.step('tenant_resolved', { companyId });
-        const cached = await getSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId);
-        if (cached?.payload?.success && Array.isArray(cached.payload.controls)) {
-            operation.step('cache_hit', { cacheAgeMs: cached.ageMs, controls: cached.payload.controls.length });
-            cached.payload = compactSunbirdCompliancePayload(cached.payload, {
-                source: 'db',
-                fetchedAt: cached.lastUpdated
-            });
-            if (complianceEvidenceService && companyId) {
-                persistComplianceDashboardEvidence(companyId, cached.payload, 'dashboard_request', '/api/sunbird/compliance-controls')
-                    .catch(error => console.warn('[Compliance Evidence] Cached dashboard payload could not be stored:', error.message));
-            }
-            sendSunbirdJson(res, cached.payload, operation);
-            operation.finish(200, { source: 'cache', controls: cached.payload.controls.length });
-            return;
-        }
-
-        operation.step('live_collection_start');
+        operation.step('database_evaluation_start');
         const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi(companyId));
-        operation.step('live_collection_complete', { controls: payload.controls.length });
-        if (payload.sourceAudit?.complete === true) {
-            await upsertSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId, payload);
-            operation.step('cache_write_complete');
-        } else {
-            operation.step('incomplete_collection_not_published', {
-                sources: Object.keys(payload.sourceAudit?.sources || {}).length
-            });
-        }
-        if (complianceEvidenceService && companyId) {
-            persistComplianceDashboardEvidence(companyId, payload, 'dashboard_request', '/api/sunbird/compliance-controls')
-                .catch(error => console.warn('[Compliance Evidence] Dashboard persist failed:', error.message));
-        }
-        if (payload.sourceAudit?.complete !== true) {
-            const previous = await getSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId, { allowStale: true });
-            if (previous?.payload?.success && Array.isArray(previous.payload.controls)) {
-                const stalePayload = compactSunbirdCompliancePayload(previous.payload, {
-                    source: 'db-stale',
-                    fetchedAt: previous.lastUpdated,
-                    warning: 'Serving the last verified compliance evidence because the latest collection was incomplete.'
-                });
-                sendSunbirdJson(res, stalePayload, operation);
-                operation.finish(200, { source: 'stale', controls: stalePayload.controls.length });
-                return;
-            }
-        }
+        operation.step('database_evaluation_complete', {
+            controls: payload.controls.length,
+            complete: payload.sourceAudit?.complete === true
+        });
         sendSunbirdJson(res, payload, operation);
-        operation.finish(200, { source: payload.sourceAudit?.complete === true ? 'live' : 'live-partial', controls: payload.controls.length });
+        operation.finish(200, {
+            source: 'database_evidence',
+            controls: payload.controls.length,
+            complete: payload.sourceAudit?.complete === true
+        });
 
     } catch (error) {
         console.error('[Compliance API] Critical Error:', error);
-        const stale = await getSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId, { allowStale: true });
-        if (stale?.payload?.success && Array.isArray(stale.payload.controls)) {
-            const payload = compactSunbirdCompliancePayload(stale.payload, {
-                source: 'db-stale',
-                fetchedAt: stale.lastUpdated,
-                warning: 'Serving stale cached compliance data because live refresh failed.'
-            });
-            operation.step('stale_cache_served', { controls: payload.controls.length, error: error.message });
-            sendSunbirdJson(res, payload, operation);
-            operation.finish(200, { source: 'stale', controls: payload.controls.length });
-            return;
-        }
-        operation.finish(500, { error: error.message });
-        res.status(500).json({ error: 'Failed to aggregate compliance data' });
+        const statusCode = Number(error.statusCode) === 403 ? 403 : 503;
+        operation.finish(statusCode, { error: error.message });
+        res.status(statusCode).json({
+            success: false,
+            status: 'unavailable',
+            error: 'Verified Compliance evidence is unavailable.'
+        });
     }
 });
 
@@ -18675,7 +18712,10 @@ async function persistGovernanceDashboardEvidence(companyId, rawPayload, collect
     await requireEvidenceSchema(governanceEvidenceSchemaReady, 'Governance');
     const sourcePayloadRowCount = Array.isArray(rawPayload?.rows) ? rawPayload.rows.length : 0;
     console.log('[Governance Evidence] Collector received payload', { companyId, collectionTrigger, sourcePayloadRowCount });
-    const dashboardPayload = buildGovernanceDashboardPayload({ tenantKey: 'sunbird', payload: rawPayload });
+    const dashboardPayload = {
+        ...buildGovernanceDashboardPayload({ tenantKey: 'sunbird', payload: rawPayload }),
+        sourceFetchedAt: rawPayload?.fetchedAt ?? null
+    };
     const result = await governanceEvidenceService.persistProcessedEvidence({ companyId, tenantKey: 'sunbird', payload: dashboardPayload, collectionTrigger, sourceEndpoint });
     console.log('[Governance Evidence] Collector completed', { companyId, collectionTrigger, sourcePayloadRowCount, apiConnectedRowsKept: result.recordCount, manualRowsExcluded: result.omittedRecordCount, snapshotId: result.snapshotId, collectionStatus: result.collectionStatus, isComplete: result.isComplete });
     return result;
@@ -18685,7 +18725,10 @@ async function persistComplianceDashboardEvidence(companyId, rawPayload, collect
     await requireEvidenceSchema(complianceEvidenceSchemaReady, 'Compliance Validation');
     const sourcePayloadRowCount = Array.isArray(rawPayload?.controls) ? rawPayload.controls.length : 0;
     console.log('[Compliance Evidence] Collector received payload', { companyId, collectionTrigger, sourcePayloadRowCount });
-    const dashboardPayload = buildComplianceDashboardPayload({ tenantKey: 'sunbird', payload: rawPayload });
+    const dashboardPayload = {
+        ...buildComplianceDashboardPayload({ tenantKey: 'sunbird', payload: rawPayload }),
+        sourceFetchedAt: rawPayload?.fetchedAt ?? null
+    };
     const result = await complianceEvidenceService.persistProcessedEvidence({ companyId, tenantKey: 'sunbird', payload: dashboardPayload, collectionTrigger, sourceEndpoint });
     console.log('[Compliance Evidence] Collector completed', { companyId, collectionTrigger, sourcePayloadRowCount, apiConnectedRowsKept: result.recordCount, manualRowsExcluded: result.omittedRecordCount, snapshotId: result.snapshotId, collectionStatus: result.collectionStatus, isComplete: result.isComplete });
     return result;
@@ -18703,22 +18746,50 @@ async function persistOperationsDashboardEvidence(companyId, rawPayload, collect
 
 async function performGovernanceEvidenceCollection(companyId, collectionTrigger, collectorContext = {}) {
     if (!governanceEvidenceService) throw new Error('Governance evidence storage is not initialized');
-    const sourceEndpoint = 'Microsoft Graph processed by StackCTRL Governance';
+    const sourceEndpoint = 'StackCTRL persisted domain evidence';
     try {
+        collectorContext.signal?.throwIfAborted();
         const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi(companyId, collectorContext));
-        if (payload.sourceAudit?.complete === true) {
-            await upsertSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId, payload);
-        }
+        collectorContext.signal?.throwIfAborted();
         return persistGovernanceDashboardEvidence(companyId, payload, collectionTrigger, sourceEndpoint);
     } catch (error) {
         console.error('[Governance Evidence] Collector failed', { companyId, collectionTrigger, errorMessage: error.message });
-        await governanceEvidenceService.recordCollectionFailure({ companyId, tenantKey: 'sunbird', collectionTrigger, sourceEndpoint, error }).catch(() => {});
+        if (!collectorContext.signal?.aborted && error.code !== 'GRAPH_COLLECTION_OWNERSHIP_LOST') {
+            await governanceEvidenceService.recordCollectionFailure({ companyId, tenantKey: 'sunbird', collectionTrigger, sourceEndpoint, error }).catch(() => {});
+        }
         throw error;
     }
 }
 
 async function collectAndPersistGovernanceEvidence(companyId, collectionTrigger = 'scheduled_daily', collectorContext = {}) {
-    return governanceEvidenceCollectors.run({ companyId, sourceKey: 'governance', collectionTrigger, runId: collectorContext.runId || null, pipelineExecutionId: collectorContext.pipelineExecutionId || null, signal: collectorContext.signal || null, timeout: collectorContext.timeoutMs || STACKCTRL_COLLECTOR_TIMEOUT_MS, execute: ({ signal }) => performGovernanceEvidenceCollection(companyId, collectionTrigger, { ...collectorContext, signal }) });
+    const tenantId = await assertSharedGraphTenantForCompany(companyId);
+    if (collectorContext.sourceTenantId && !sameMicrosoftTenant(collectorContext.sourceTenantId, tenantId)) {
+        const error = new Error('The Governance collection tenant no longer matches the authorized company mapping.');
+        error.statusCode = 403;
+        error.code = 'SECURITY_ALERTS_TENANT_MISMATCH';
+        throw error;
+    }
+    return governanceEvidenceCollectors.run({
+        companyId,
+        sourceKey: 'governance',
+        collectionTrigger,
+        runId: collectorContext.runId || null,
+        pipelineExecutionId: collectorContext.pipelineExecutionId || null,
+        signal: collectorContext.signal || null,
+        timeout: collectorContext.timeoutMs || STACKCTRL_COLLECTOR_TIMEOUT_MS,
+        execute: ({ signal }) => runOwnedDashboardCollection(
+            companyId,
+            'governance',
+            signal,
+            collectorContext.timeoutMs,
+            () => performGovernanceEvidenceCollection(companyId, collectionTrigger, {
+                ...collectorContext,
+                sourceTenantId: tenantId,
+                signal
+            }),
+            tenantId
+        )
+    });
 }
 
 async function collectGovernanceEvidenceForConfiguredTenants({ trigger = 'scheduled_daily' } = {}) {
@@ -18734,22 +18805,50 @@ async function collectGovernanceEvidenceForConfiguredTenants({ trigger = 'schedu
 
 async function performComplianceEvidenceCollection(companyId, collectionTrigger, collectorContext = {}) {
     if (!complianceEvidenceService) throw new Error('Compliance evidence storage is not initialized');
-    const sourceEndpoint = 'Microsoft Graph processed by StackCTRL Compliance Validation';
+    const sourceEndpoint = 'StackCTRL persisted domain evidence';
     try {
+        collectorContext.signal?.throwIfAborted();
         const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi(companyId, collectorContext));
-        if (payload.sourceAudit?.complete === true) {
-            await upsertSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId, payload);
-        }
+        collectorContext.signal?.throwIfAborted();
         return persistComplianceDashboardEvidence(companyId, payload, collectionTrigger, sourceEndpoint);
     } catch (error) {
         console.error('[Compliance Evidence] Collector failed', { companyId, collectionTrigger, errorMessage: error.message });
-        await complianceEvidenceService.recordCollectionFailure({ companyId, tenantKey: 'sunbird', collectionTrigger, sourceEndpoint, error }).catch(() => {});
+        if (!collectorContext.signal?.aborted && error.code !== 'GRAPH_COLLECTION_OWNERSHIP_LOST') {
+            await complianceEvidenceService.recordCollectionFailure({ companyId, tenantKey: 'sunbird', collectionTrigger, sourceEndpoint, error }).catch(() => {});
+        }
         throw error;
     }
 }
 
 async function collectAndPersistComplianceEvidence(companyId, collectionTrigger = 'scheduled_daily', collectorContext = {}) {
-    return complianceEvidenceCollectors.run({ companyId, sourceKey: 'compliance', collectionTrigger, runId: collectorContext.runId || null, pipelineExecutionId: collectorContext.pipelineExecutionId || null, signal: collectorContext.signal || null, timeout: collectorContext.timeoutMs || STACKCTRL_COLLECTOR_TIMEOUT_MS, execute: ({ signal }) => performComplianceEvidenceCollection(companyId, collectionTrigger, { ...collectorContext, signal }) });
+    const tenantId = await assertSharedGraphTenantForCompany(companyId);
+    if (collectorContext.sourceTenantId && !sameMicrosoftTenant(collectorContext.sourceTenantId, tenantId)) {
+        const error = new Error('The Compliance collection tenant no longer matches the authorized company mapping.');
+        error.statusCode = 403;
+        error.code = 'SECURITY_ALERTS_TENANT_MISMATCH';
+        throw error;
+    }
+    return complianceEvidenceCollectors.run({
+        companyId,
+        sourceKey: 'compliance',
+        collectionTrigger,
+        runId: collectorContext.runId || null,
+        pipelineExecutionId: collectorContext.pipelineExecutionId || null,
+        signal: collectorContext.signal || null,
+        timeout: collectorContext.timeoutMs || STACKCTRL_COLLECTOR_TIMEOUT_MS,
+        execute: ({ signal }) => runOwnedDashboardCollection(
+            companyId,
+            'compliance',
+            signal,
+            collectorContext.timeoutMs,
+            () => performComplianceEvidenceCollection(companyId, collectionTrigger, {
+                ...collectorContext,
+                sourceTenantId: tenantId,
+                signal
+            }),
+            tenantId
+        )
+    });
 }
 
 async function collectComplianceEvidenceForConfiguredTenants({ trigger = 'scheduled_daily' } = {}) {
@@ -19066,42 +19165,30 @@ async function refreshStackCTRLIntelligenceSource(sourceKey, companyId, collecto
             return getCloudflareNetworkSecuritySummary({ getSecret });
         }
         case 'governance': {
-            if (governanceEvidenceService) {
-                try {
-                    await collectAndPersistGovernanceEvidence(companyId, 'enterprise_refresh', collectorContext);
-                    return null;
-                } catch (error) {
-                    const refreshError = new Error(`Governance evidence refresh failed: ${error.message}`);
-                    refreshError.statusCode = error.statusCode || 500;
-                    refreshError.isRefreshError = true;
-                    refreshError.sourceKey = 'governance';
-                    throw refreshError;
-                }
+            try {
+                if (!governanceEvidenceService) throw new Error('Governance evidence storage is unavailable');
+                await collectAndPersistGovernanceEvidence(companyId, 'enterprise_refresh', collectorContext);
+                return null;
+            } catch (error) {
+                const refreshError = new Error(`Governance evidence refresh failed: ${error.message}`);
+                refreshError.statusCode = error.statusCode || 500;
+                refreshError.isRefreshError = true;
+                refreshError.sourceKey = 'governance';
+                throw refreshError;
             }
-            const payload = compactSunbirdGovernancePayload(await fetchGovernancePayloadFromApi(companyId, collectorContext));
-            if (payload.sourceAudit?.complete === true) {
-                await upsertSunbirdPayloadCache('SunbirdGovernancePayloadCache', companyId, payload);
-            }
-            return null;
         }
         case 'compliance': {
-            if (complianceEvidenceService) {
-                try {
-                    await collectAndPersistComplianceEvidence(companyId, 'enterprise_refresh', collectorContext);
-                    return null;
-                } catch (error) {
-                    const refreshError = new Error(`Compliance evidence refresh failed: ${error.message}`);
-                    refreshError.statusCode = error.statusCode || 500;
-                    refreshError.isRefreshError = true;
-                    refreshError.sourceKey = 'compliance';
-                    throw refreshError;
-                }
+            try {
+                if (!complianceEvidenceService) throw new Error('Compliance evidence storage is unavailable');
+                await collectAndPersistComplianceEvidence(companyId, 'enterprise_refresh', collectorContext);
+                return null;
+            } catch (error) {
+                const refreshError = new Error(`Compliance evidence refresh failed: ${error.message}`);
+                refreshError.statusCode = error.statusCode || 500;
+                refreshError.isRefreshError = true;
+                refreshError.sourceKey = 'compliance';
+                throw refreshError;
             }
-            const payload = compactSunbirdCompliancePayload(await fetchComplianceControlsFromApi(companyId, collectorContext));
-            if (payload.sourceAudit?.complete === true) {
-                await upsertSunbirdPayloadCache('SunbirdComplianceControlsCache', companyId, payload);
-            }
-            return null;
         }
         case 'operations': {
             if (operationsEvidenceService) {

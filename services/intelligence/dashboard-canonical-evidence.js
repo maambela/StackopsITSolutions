@@ -1,5 +1,13 @@
 const MAX_EVIDENCE_AGE_MS = 24 * 60 * 60 * 1000;
 const SNAPSHOT_CANDIDATE_LIMIT = 12;
+const SOURCE_FRESHNESS_MS = {
+    identity: 60 * 60 * 1000,
+    devices: 60 * 60 * 1000,
+    email_security: 60 * 60 * 1000,
+    security_alerts: 30 * 60 * 1000,
+    applications: 6 * 60 * 60 * 1000,
+    backup: 6 * 60 * 60 * 1000
+};
 
 function parseJson(value, fallback = null) {
     if (value && typeof value === 'object') return value;
@@ -17,7 +25,7 @@ function tenantMatches(snapshot, tenantId, tenantField) {
     return String(sourceTenantId || '').trim().toLowerCase() === String(tenantId || '').trim().toLowerCase();
 }
 
-function freshness(snapshot, now) {
+function freshness(snapshot, now, freshnessMs) {
     const audit = parseJson(snapshot.SourceAuditJson, {});
     const fetchedAt = audit?.dashboardFetchedAt || snapshot.SourceFetchedAt || snapshot.CollectedAt;
     const databaseTimestamp = typeof fetchedAt === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?$/.test(fetchedAt)
@@ -25,8 +33,12 @@ function freshness(snapshot, now) {
         : fetchedAt;
     const fetchedTime = new Date(databaseTimestamp).getTime();
     const ageMs = now - fetchedTime;
-    if (!Number.isFinite(fetchedTime) || ageMs < 0 || ageMs > MAX_EVIDENCE_AGE_MS) return null;
-    return { fetchedAt: new Date(fetchedTime).toISOString(), ageMs };
+    if (!Number.isFinite(fetchedTime) || ageMs < 0) return null;
+    return {
+        fetchedAt: new Date(fetchedTime).toISOString(),
+        ageMs,
+        status: ageMs <= freshnessMs ? 'fresh' : 'stale'
+    };
 }
 
 function hasCompleteReports(reports) {
@@ -47,18 +59,19 @@ function createDashboardCanonicalEvidenceReader({ pool, logger = console, now = 
         tenantKey = 'sunbird',
         tenantId,
         tenantField = 'tenantId',
-        statuses = ['complete']
+        statuses = ['complete'],
+        includeIncomplete = false
     }) {
         const [snapshots] = await pool.query(
             `SELECT * FROM ${snapshotTable}
-             WHERE CompanyID = ? AND TenantKey = ? AND IsComplete = 1
+             WHERE CompanyID = ? AND TenantKey = ? ${includeIncomplete ? '' : 'AND IsComplete = 1'}
                AND CollectionStatus IN (${statuses.map(() => '?').join(', ')})
              ORDER BY CollectedAt DESC, ID DESC LIMIT ?`,
             [companyId, tenantKey, ...statuses, SNAPSHOT_CANDIDATE_LIMIT]
         );
         for (const snapshot of snapshots || []) {
             if (!tenantMatches(snapshot, tenantId, tenantField)) continue;
-            const timing = freshness(snapshot, now());
+            const timing = freshness(snapshot, now(), SOURCE_FRESHNESS_MS[sourceKey] || MAX_EVIDENCE_AGE_MS);
             if (!timing) continue;
 
             const [rows] = await pool.query(
@@ -86,9 +99,12 @@ function createDashboardCanonicalEvidenceReader({ pool, logger = console, now = 
                     snapshotId: snapshot.ID,
                     collectedAt: snapshot.CollectedAt,
                     sourceFetchedAt: timing.fetchedAt,
+                    freshnessStatus: timing.status,
                     sourceEndpoint: snapshot.SourceEndpoint || null,
                     collectionTrigger: snapshot.CollectionTrigger || null,
-                    ageMs: timing.ageMs
+                    ageMs: timing.ageMs,
+                    isComplete: Boolean(Number(snapshot.IsComplete)),
+                    expectedRecordCount: Number(snapshot.ExpectedRecordCount)
                 }
             };
         }
@@ -107,14 +123,14 @@ function createDashboardCanonicalEvidenceReader({ pool, logger = console, now = 
             try {
                 return await readSource({ sourceKey, tenantId, companyId: Number(companyId), ...options });
             } catch (error) {
-                logger.warn(`[Canonical Evidence] ${sourceKey} could not be read; retaining bounded Graph fallback.`, {
+                logger.warn(`[Canonical Evidence] ${sourceKey} evidence could not be read.`, {
                     companyId: Number(companyId),
                     error: error.message
                 });
                 return null;
             }
         };
-        const [identitySnapshot, deviceSnapshot, applicationsSnapshot, emailSnapshot, backupSnapshot] = await Promise.all([
+        const [identitySnapshot, deviceSnapshot, applicationsSnapshot, emailSnapshot, backupSnapshot, securitySnapshot] = await Promise.all([
             loadOne('identity', {
                 snapshotTable: 'StackCTRLIdentityEvidenceSnapshots',
                 evidenceTable: 'StackCTRLIdentityUserEvidence'
@@ -131,11 +147,18 @@ function createDashboardCanonicalEvidenceReader({ pool, logger = console, now = 
             loadOne('email_security', {
                 snapshotTable: 'StackCTRLEmailEvidenceSnapshots',
                 evidenceTable: 'StackCTRLEmailEvidence',
-                tenantField: 'sourceTenantId'
+                tenantField: 'sourceTenantId',
+                statuses: ['complete', 'incomplete'],
+                includeIncomplete: true
             }),
             loadOne('backup', {
                 snapshotTable: 'StackCTRLBackupEvidenceSnapshots',
                 evidenceTable: 'StackCTRLBackupEvidence'
+            }),
+            loadOne('security_alerts', {
+                snapshotTable: 'StackCTRLSecurityEvidenceSnapshots',
+                evidenceTable: 'StackCTRLSecurityEvidence',
+                statuses: ['complete', 'completed_with_warnings']
             })
         ]);
 
@@ -145,16 +168,27 @@ function createDashboardCanonicalEvidenceReader({ pool, logger = console, now = 
             user.isWorkforce === true || user.isWorkforce === false ||
             ['member', 'guest'].includes(String(user.userType || '').toLowerCase())
         );
-        const identity = identitySnapshot && identityUsers.length > 0
+        const identityVerifiedEmpty = identitySnapshot &&
+            identityUsers.length === 0 &&
+            Number(identitySnapshot.provenance.expectedRecordCount) === 0;
+        const identity = identitySnapshot && (identityUsers.length > 0 || identityVerifiedEmpty)
             ? {
                 users: identityUsers,
-                rolesComplete: identityUsers.every(user => user.rolesStatus === 'complete' && Array.isArray(user.roles)),
+                inventoryComplete: true,
+                rolesComplete: identityUsers.length
+                    ? identityUsers.every(user => user.rolesStatus === 'complete' && Array.isArray(user.roles))
+                    : identityVerifiedEmpty,
+                roleAssignments: identityUsers.flatMap(user => (user.roles || []).map(role => ({
+                    principalId: user.id,
+                    roleName: typeof role === 'string' ? role : role?.name || role?.roleName || ''
+                })).filter(assignment => assignment.principalId && assignment.roleName)),
                 mfaComplete: workforceUsers.length > 0 && identityUserTypesKnown && workforceUsers.every(user =>
                     typeof user.mfaEnabled === 'boolean' &&
                     user.mfaStatus === 'complete' &&
                     String(user.mfaSourceTenantId || '').trim().toLowerCase() === String(tenantId).trim().toLowerCase()
                 ),
-                provenance: identitySnapshot.provenance
+                provenance: identitySnapshot.provenance,
+                freshnessStatus: identitySnapshot.provenance.freshnessStatus
             }
             : null;
 
@@ -165,37 +199,78 @@ function createDashboardCanonicalEvidenceReader({ pool, logger = console, now = 
         const applicationAssignmentsComplete = applicationCoverage.assignments?.status === 'complete'
             && Number(applicationCoverage.assignments.expectedApplications) === applicationsSnapshot?.records.length
             && Number(applicationCoverage.assignments.completedApplications) === applicationsSnapshot?.records.length;
-        const applications = applicationsSnapshot && applicationsSnapshot.records.length > 0 &&
+        const applications = applicationsSnapshot &&
             applicationInventoryComplete && applicationAssignmentsComplete
-            ? { records: applicationsSnapshot.records, provenance: applicationsSnapshot.provenance }
+            ? {
+                records: applicationsSnapshot.records,
+                inventoryComplete: true,
+                assignmentsComplete: true,
+                provenance: applicationsSnapshot.provenance,
+                freshnessStatus: applicationsSnapshot.provenance.freshnessStatus
+            }
             : null;
 
         const emailAudit = emailSnapshot?.sourceAudit?.sourceAudit || emailSnapshot?.sourceAudit || {};
-        const email = emailSnapshot && emailAudit.alertsComplete === true &&
-            emailAudit.incidentsComplete === true &&
-            emailAudit.mailActivityOk === true
+        const alerts = emailSnapshot?.rows.filter(row => row.EvidenceKind === 'alert')
+            .map(row => parseJson(row.ProcessedEvidenceJson)) || [];
+        const incidents = emailSnapshot?.rows.filter(row => row.EvidenceKind === 'incident')
+            .map(row => parseJson(row.ProcessedEvidenceJson)) || [];
+        const email = emailSnapshot && (emailAudit.alertsComplete === true || emailAudit.incidentsComplete === true)
             ? {
-                alerts: emailSnapshot.rows.filter(row => row.EvidenceKind === 'alert')
-                    .map(row => parseJson(row.ProcessedEvidenceJson)),
-                incidents: emailSnapshot.rows.filter(row => row.EvidenceKind === 'incident')
-                    .map(row => parseJson(row.ProcessedEvidenceJson)),
-                provenance: emailSnapshot.provenance
+                alerts: emailAudit.alertsComplete === true ? alerts : null,
+                incidents: emailAudit.incidentsComplete === true ? incidents : null,
+                alertsComplete: emailAudit.alertsComplete === true,
+                incidentsComplete: emailAudit.incidentsComplete === true,
+                mailActivityComplete: emailAudit.mailActivityOk === true,
+                provenance: emailSnapshot.provenance,
+                freshnessStatus: emailSnapshot.provenance.freshnessStatus
             }
             : null;
 
         const backupAudit = backupSnapshot?.sourceAudit || {};
         const backup = backupSnapshot && hasCompleteReports(backupAudit.reports)
-            ? { metrics: backupSnapshot.metrics, sourceAudit: backupAudit, provenance: backupSnapshot.provenance }
+            ? {
+                metrics: backupSnapshot.metrics,
+                sourceAudit: backupAudit,
+                provenance: backupSnapshot.provenance,
+                freshnessStatus: backupSnapshot.provenance.freshnessStatus
+            }
+            : null;
+
+        const policyCount = deviceSnapshot?.sourceAudit?.policyCount;
+        const policyCountAvailable = policyCount !== null && policyCount !== undefined &&
+            Number.isFinite(Number(policyCount));
+        const security = securitySnapshot
+            ? {
+                records: securitySnapshot.records,
+                alerts: securitySnapshot.rows.filter(row => row.EvidenceKind === 'alert')
+                    .map(row => parseJson(row.ProcessedEvidenceJson)),
+                incidents: securitySnapshot.rows.filter(row => row.EvidenceKind === 'incident')
+                    .map(row => parseJson(row.ProcessedEvidenceJson)),
+                sourceAudit: securitySnapshot.sourceAudit,
+                provenance: securitySnapshot.provenance,
+                freshnessStatus: securitySnapshot.provenance.freshnessStatus
+            }
             : null;
 
         return {
             identity,
-            devices: deviceSnapshot && deviceSnapshot.records.length > 0
-                ? { records: deviceSnapshot.records, provenance: deviceSnapshot.provenance }
+            devices: deviceSnapshot
+                ? {
+                    records: deviceSnapshot.records,
+                    inventoryComplete: true,
+                    policyCount: policyCountAvailable ? Number(policyCount) : null,
+                    policyPreview: Array.isArray(deviceSnapshot.sourceAudit.policies)
+                        ? deviceSnapshot.sourceAudit.policies
+                        : [],
+                    provenance: deviceSnapshot.provenance,
+                    freshnessStatus: deviceSnapshot.provenance.freshnessStatus
+                }
                 : null,
             applications,
             email,
-            backup
+            backup,
+            security
         };
     }
 

@@ -286,15 +286,22 @@ test('latest complete API-connected snapshots are available to Enterprise adapte
     }
 });
 
-test('dashboard_request and enterprise_refresh invoke all three evidence collectors', () => {
+test('Governance and Compliance GET routes are read-only and Enterprise refresh uses the collectors', () => {
     const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-    for (const domain of ['Governance', 'Compliance', 'Operations']) {
-        assert.match(server, new RegExp(`persist${domain}DashboardEvidence\\(companyId, cached\\.payload, 'dashboard_request'`));
-        const refreshCall = domain === 'Operations'
-            ? `collectAndPersist${domain}Evidence\\(companyId, 'enterprise_refresh'\\)`
-            : `collectAndPersist${domain}Evidence\\(companyId, 'enterprise_refresh', collectorContext\\)`;
-        assert.match(server, new RegExp(refreshCall));
+    for (const [domain, route, nextRoute] of [
+        ['Governance', "app.get('/api/sunbird/governance'", "async function fetchComplianceControlsFromApi"],
+        ['Compliance', "app.get('/api/sunbird/compliance-controls'", "async function fetchOperationsPayloadFromApi"]
+    ]) {
+        const start = server.indexOf(route);
+        const end = server.indexOf(nextRoute, start + route.length);
+        assert.ok(start >= 0 && end > start);
+        const handler = server.slice(start, end);
+        assert.doesNotMatch(handler, new RegExp(`persist${domain}DashboardEvidence`));
+        assert.doesNotMatch(handler, /upsertSunbirdPayloadCache|dashboard_request/);
+        assert.match(server, new RegExp(`collectAndPersist${domain}Evidence\\(companyId, 'enterprise_refresh', collectorContext\\)`));
     }
+    assert.match(server, /persistOperationsDashboardEvidence\(companyId, cached\.payload, 'dashboard_request'/);
+    assert.match(server, /collectAndPersistOperationsEvidence\(companyId, 'enterprise_refresh'\)/);
     assert.match(server, /GOVERNANCE_EVIDENCE_COLLECTION_INTERVAL_MS \|\| \(30 \* 60 \* 1000\)/);
     assert.match(server, /COMPLIANCE_EVIDENCE_COLLECTION_INTERVAL_MS \|\| \(30 \* 60 \* 1000\)/);
     assert.match(server, /OPERATIONS_EVIDENCE_COLLECTION_INTERVAL_MS \|\| \(30 \* 60 \* 1000\)/);
