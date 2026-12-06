@@ -58,6 +58,1175 @@
             }
         }
     </style>
+    <style id="stackctrl-story-design">
+        .stackctrl-story {
+            --story-accent: #ff7802;
+            --story-ink: #f4f1ed;
+            --story-muted: rgba(244, 241, 237, 0.7);
+            --story-line: rgba(255, 255, 255, 0.12);
+            color: var(--story-ink);
+            width: 100%;
+            max-width: none;
+            margin: 0 auto;
+            padding: clamp(22px, 3vw, 42px) clamp(8px, 1.4vw, 22px) clamp(38px, 5vw, 64px);
+            font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        .stackctrl-story * {
+            box-sizing: border-box;
+        }
+
+        .solutions-wrapper,
+        .solutions-wrapper *,
+        .solutions-sidebar,
+        .solutions-content,
+        .solution-content-section,
+        .stackctrl-story {
+            box-sizing: border-box;
+        }
+
+        .solutions-wrapper,
+        .solutions-sidebar,
+        .solutions-content,
+        .solution-content-section,
+        .stackctrl-story {
+            max-width: 100%;
+        }
+
+        .solutions-wrapper {
+            width: min(1760px, calc(100% - 48px));
+        }
+
+        .stackctrl-story-hero {
+            display: grid;
+            grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+            gap: clamp(24px, 3vw, 44px);
+            align-items: center;
+            padding: 8px 0 clamp(32px, 4vw, 52px);
+        }
+
+        .stackctrl-story-kicker,
+        .stackctrl-story-index {
+            color: var(--story-accent);
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.19em;
+            text-transform: uppercase;
+        }
+
+        .stackctrl-story-hero h1 {
+            margin: 12px 0 14px;
+            max-width: 520px;
+            color: #fff;
+            font-size: clamp(1.9rem, 3vw, 2.8rem);
+            font-weight: 500;
+            letter-spacing: -0.04em;
+            line-height: 1.08;
+        }
+
+        .stackctrl-story-hero h1 span {
+            color: var(--story-accent);
+        }
+
+        .stackctrl-story-hero h2 {
+            margin: 0 0 14px;
+            color: #fff;
+            font-size: clamp(1.05rem, 1.8vw, 1.35rem);
+            font-weight: 500;
+            line-height: 1.4;
+        }
+
+        .stackctrl-story-hero p,
+        .stackctrl-story-heading p,
+        .stackctrl-story-capability p,
+        .stackctrl-story-portal-copy p {
+            color: var(--story-muted);
+            font-size: 0.98rem;
+            font-weight: 300;
+            line-height: 1.75;
+        }
+
+        .stackctrl-story-hero p {
+            max-width: 620px;
+            margin: 0;
+        }
+
+        .stackctrl-story-hero figure {
+            position: relative;
+            margin: 0;
+            padding: 9px;
+            border: 1px solid rgba(255, 120, 2, 0.35);
+            border-radius: 22px;
+            background: linear-gradient(145deg, rgba(255, 120, 2, 0.16), rgba(255, 255, 255, 0.035) 48%, rgba(0, 0, 0, 0.5));
+            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45), 0 0 48px rgba(255, 120, 2, 0.09);
+        }
+
+        .stackctrl-story-hero figure::before {
+            position: absolute;
+            inset: -1px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: inherit;
+            content: "";
+            pointer-events: none;
+        }
+
+        .stackctrl-story-hero figure img,
+        .stackctrl-story-portal-visual img {
+            display: block;
+            width: 100%;
+            height: auto;
+            border-radius: 15px;
+        }
+
+        .stackctrl-story-hero figcaption {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            padding: 11px 8px 3px;
+            color: rgba(255, 255, 255, 0.66);
+            font-size: 0.77rem;
+            letter-spacing: 0.035em;
+        }
+
+        .stackctrl-story-hero figcaption::before {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #61d68a;
+            box-shadow: 0 0 12px rgba(97, 214, 138, 0.7);
+            content: "";
+        }
+
+        .stackctrl-story-modules {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin: 25px 0 0;
+            padding: 0;
+            list-style: none;
+        }
+
+        .stackctrl-story-modules li {
+            padding: 7px 10px;
+            border: 1px solid var(--story-line);
+            border-radius: 4px;
+            background: rgba(255, 255, 255, 0.045);
+            color: rgba(255, 255, 255, 0.76);
+            font-size: 0.72rem;
+            letter-spacing: 0.015em;
+        }
+
+        .stackctrl-story-capabilities {
+            padding: clamp(28px, 4vw, 48px) 0 clamp(44px, 6vw, 72px);
+            border-top: 1px solid var(--story-line);
+        }
+
+        .stackctrl-story-heading {
+            display: grid;
+            grid-template-columns: minmax(0, 0.75fr) minmax(280px, 0.5fr);
+            gap: 28px;
+            align-items: end;
+            margin-bottom: 25px;
+        }
+
+        .stackctrl-story-heading h2 {
+            margin: 9px 0 0;
+            color: #fff;
+            font-size: clamp(1.75rem, 3.2vw, 2.8rem);
+            font-weight: 500;
+            letter-spacing: -0.04em;
+            line-height: 1.1;
+        }
+
+        .stackctrl-story-heading p {
+            margin: 0;
+        }
+
+        .stackctrl-story-capability-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            border-top: 1px solid var(--story-line);
+            border-left: 1px solid var(--story-line);
+        }
+
+        .stackctrl-story-capability {
+            min-height: 205px;
+            padding: clamp(19px, 2.4vw, 30px);
+            border-right: 1px solid var(--story-line);
+            border-bottom: 1px solid var(--story-line);
+            background: linear-gradient(140deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.012));
+            transition: background-color 180ms ease, transform 180ms ease;
+        }
+
+        .stackctrl-story-capability:hover {
+            background-color: rgba(255, 120, 2, 0.07);
+            transform: translateY(-3px);
+        }
+
+        .stackctrl-story-capability i {
+            color: var(--story-accent);
+            font-size: 1.15rem;
+        }
+
+        .stackctrl-story-capability h3 {
+            margin: 21px 0 8px;
+            color: #fff;
+            font-size: 1.05rem;
+            font-weight: 500;
+        }
+
+        .stackctrl-story-capability p {
+            margin: 0;
+            font-size: 0.87rem;
+            line-height: 1.65;
+        }
+
+        .stackctrl-story-portal {
+            display: grid;
+            grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+            gap: clamp(24px, 4vw, 50px);
+            align-items: center;
+            padding: clamp(22px, 3vw, 34px);
+            border: 1px solid rgba(255, 120, 2, 0.28);
+            background: linear-gradient(115deg, rgba(255, 120, 2, 0.095), rgba(255, 255, 255, 0.035) 55%, rgba(0, 0, 0, 0.18));
+        }
+
+        .stackctrl-story-portal-visual {
+            margin: 0;
+            padding: 7px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(0, 0, 0, 0.36);
+        }
+
+        .stackctrl-story-portal-copy h2 {
+            margin: 9px 0 12px;
+            color: #fff;
+            font-size: clamp(1.65rem, 3vw, 2.4rem);
+            font-weight: 500;
+            letter-spacing: -0.04em;
+            line-height: 1.1;
+        }
+
+        .stackctrl-story-portal-copy p {
+            margin: 0 0 14px;
+            font-size: 0.9rem;
+        }
+
+        .stackctrl-story-portal-copy p:last-child {
+            margin-bottom: 0;
+        }
+
+        .stackctrl-story-visuals {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 16px;
+            padding: 0 0 clamp(36px, 4vw, 54px);
+        }
+
+        .stackctrl-story-visual-card {
+            min-width: 0;
+            overflow: hidden;
+            border: 1px solid var(--story-line);
+            background: linear-gradient(145deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.018));
+            box-shadow: 0 16px 38px rgba(0, 0, 0, 0.24);
+        }
+
+        .stackctrl-story-visual-card img {
+            display: block;
+            width: 100%;
+            aspect-ratio: 1.16;
+            object-fit: cover;
+            border-bottom: 1px solid var(--story-line);
+        }
+
+        .stackctrl-story-visual-card > a {
+            display: block;
+            background: #090a0c;
+        }
+
+        .stackctrl-story-visual-card > a:focus-visible {
+            outline: 2px solid #3b9cff;
+            outline-offset: -4px;
+        }
+
+        .stackctrl-story-visual-card div {
+            padding: 17px 19px 20px;
+        }
+
+        .stackctrl-story-visual-card h3 {
+            margin: 0 0 6px;
+            color: #fff;
+            font-size: 1rem;
+            font-weight: 500;
+        }
+
+        .stackctrl-story-visual-card p {
+            margin: 0;
+            color: var(--story-muted);
+            font-size: 0.82rem;
+            line-height: 1.6;
+        }
+
+        .stackctrl-story-sample-note {
+            margin: -22px 0 34px;
+            color: rgba(244, 241, 237, 0.58);
+            font-size: 0.74rem;
+            line-height: 1.5;
+        }
+
+        /* Image-led story adapted from the Client Dashboard's StackCTRL benefits experience. */
+        .stackctrl-why {
+            position: relative;
+            padding: clamp(44px, 7vw, 88px) 0 clamp(46px, 7vw, 82px);
+            border-top: 1px solid var(--story-line);
+        }
+
+        .stackctrl-why::before {
+            position: absolute;
+            z-index: -1;
+            top: 14%;
+            right: -16%;
+            width: min(680px, 76vw);
+            height: 520px;
+            border-radius: 50%;
+            background: radial-gradient(ellipse, rgba(0, 110, 255, 0.13), rgba(255, 120, 2, 0.055) 42%, transparent 72%);
+            filter: blur(22px);
+            content: "";
+        }
+
+        .stackctrl-why-heading {
+            max-width: 700px;
+            margin-bottom: clamp(28px, 4vw, 48px);
+        }
+
+        .stackctrl-why-heading h2,
+        .stackctrl-integrations-heading h2 {
+            margin: 10px 0 10px;
+            color: #fff;
+            font-size: clamp(1.9rem, 3.4vw, 3.05rem);
+            font-weight: 500;
+            letter-spacing: -0.045em;
+            line-height: 1.06;
+        }
+
+        .stackctrl-why-heading p,
+        .stackctrl-integration-card p {
+            margin: 0;
+            color: var(--story-muted);
+            font-size: 0.96rem;
+            font-weight: 300;
+            line-height: 1.7;
+        }
+
+        .stackctrl-why-layout {
+            display: grid;
+            grid-template-columns: minmax(0, 0.82fr) minmax(420px, 1.18fr);
+            gap: clamp(30px, 6vw, 84px);
+            align-items: start;
+        }
+
+        .stackctrl-benefit-list {
+            display: grid;
+            gap: clamp(26px, 4vw, 54px);
+        }
+
+        .stackctrl-benefit {
+            display: grid;
+            grid-template-columns: 40px minmax(0, 1fr);
+            column-gap: 16px;
+            padding-top: 18px;
+            border-top: 1px solid rgba(255, 255, 255, 0.15);
+            opacity: 1;
+        }
+
+        .stackctrl-benefit-mark {
+            display: grid;
+            width: 34px;
+            height: 34px;
+            place-items: center;
+            border: 1px solid rgba(255, 255, 255, 0.4);
+            border-radius: 7px;
+            background: linear-gradient(145deg, rgba(59, 156, 255, 0.18), rgba(255, 255, 255, 0.035));
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.34), 0 5px 18px rgba(0, 0, 0, 0.24);
+            color: #9bd1ff;
+            font-size: 0.65rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+        }
+
+        .stackctrl-benefit h3 {
+            margin: 2px 0 7px;
+            color: #fff;
+            font-size: clamp(1.03rem, 1.4vw, 1.18rem);
+            font-weight: 500;
+        }
+
+        .stackctrl-benefit p {
+            margin: 0;
+            color: var(--story-muted);
+            font-size: 0.9rem;
+            font-weight: 300;
+            line-height: 1.68;
+        }
+
+        .stackctrl-benefit-mobile-image {
+            display: none;
+            width: 100%;
+            height: clamp(150px, 47vw, 228px);
+            margin-top: 15px;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 12px;
+            box-shadow: 0 16px 34px rgba(0, 0, 0, 0.32);
+            object-fit: cover;
+        }
+
+        .stackctrl-why-visual {
+            position: sticky;
+            top: clamp(92px, 11vh, 122px);
+            min-height: min(68vh, 650px);
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.26);
+            border-radius: 21px;
+            background: #101112;
+            box-shadow: 0 26px 75px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(0, 110, 255, 0.16) inset;
+        }
+
+        .stackctrl-why-visual::after {
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(145deg, rgba(255, 120, 2, 0.14), transparent 34%, rgba(0, 0, 0, 0.27) 100%);
+            content: "";
+            pointer-events: none;
+        }
+
+        .stackctrl-why-visual img {
+            display: block;
+            width: 100%;
+            height: 100%;
+            min-height: inherit;
+            object-fit: cover;
+        }
+
+        .stackctrl-why-visual figcaption {
+            position: absolute;
+            z-index: 1;
+            right: 20px;
+            bottom: 18px;
+            margin: 0;
+            color: rgba(255, 255, 255, 0.88);
+            font-size: 0.68rem;
+            letter-spacing: 0.13em;
+            text-transform: uppercase;
+        }
+
+        .stackctrl-integrations {
+            padding: clamp(42px, 6vw, 74px) 0 0;
+            border-top: 1px solid var(--story-line);
+        }
+
+        .stackctrl-integrations-heading {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: end;
+            justify-content: space-between;
+            gap: 18px 34px;
+            margin-bottom: 26px;
+        }
+
+        .stackctrl-integrations-heading p {
+            max-width: 440px;
+            margin: 0;
+            color: var(--story-muted);
+            font-size: 0.92rem;
+            line-height: 1.65;
+        }
+
+        .stackctrl-integration-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 15px;
+        }
+
+        .stackctrl-integration-card {
+            min-width: 0;
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 16px;
+            background: linear-gradient(145deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.018));
+            box-shadow: 0 14px 34px rgba(0, 0, 0, 0.24);
+            transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+        }
+
+        .stackctrl-integration-card:hover {
+            transform: translateY(-5px);
+            border-color: rgba(255, 159, 76, 0.64);
+            box-shadow: 0 22px 48px rgba(0, 0, 0, 0.36), 0 0 24px rgba(255, 120, 2, 0.08);
+        }
+
+        .stackctrl-integration-card img {
+            display: block;
+            width: 100%;
+            aspect-ratio: 1.75;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.13);
+            object-fit: cover;
+        }
+
+        .stackctrl-integration-card div {
+            padding: 17px 18px 20px;
+        }
+
+        .stackctrl-integration-card h3 {
+            margin: 0 0 7px;
+            color: #fff;
+            font-size: 1rem;
+            font-weight: 500;
+        }
+
+        .stackctrl-integration-card p {
+            font-size: 0.83rem;
+            line-height: 1.58;
+        }
+
+        @media (max-width: 1000px) {
+            .stackctrl-story-hero {
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+            }
+
+            .stackctrl-story-visuals {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .stackctrl-story-visual-card:last-child {
+                grid-column: 1 / -1;
+            }
+
+            .stackctrl-why-layout {
+                grid-template-columns: minmax(0, 0.88fr) minmax(360px, 1.12fr);
+                gap: 34px;
+            }
+
+            .solutions-wrapper {
+                width: calc(100% - 32px);
+            }
+
+            .stackctrl-integration-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+
+        @media (max-width: 760px) {
+            .stackctrl-story-hero,
+            .stackctrl-story-portal {
+                grid-template-columns: 1fr;
+            }
+
+            .stackctrl-story-hero {
+                gap: 25px;
+            }
+
+            .stackctrl-story-heading {
+                grid-template-columns: 1fr;
+                gap: 10px;
+            }
+
+            .stackctrl-story-capability-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .stackctrl-story-visuals {
+                grid-template-columns: 1fr;
+            }
+
+            .stackctrl-story-visual-card:last-child {
+                grid-column: auto;
+            }
+
+            .stackctrl-why-layout {
+                display: block;
+            }
+
+            .stackctrl-benefit-list {
+                gap: 24px;
+            }
+
+            .stackctrl-benefit-mobile-image {
+                display: block;
+                height: clamp(190px, 61vw, 290px);
+                object-fit: contain;
+                background: #101112;
+            }
+
+            .stackctrl-why-visual {
+                display: none;
+            }
+        }
+
+        @media (max-width: 480px) {
+            .stackctrl-story-capability-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .stackctrl-story-capability {
+                min-height: unset;
+            }
+
+            .stackctrl-story-portal {
+                padding: 16px;
+            }
+
+            .stackctrl-integrations-heading {
+                display: block;
+            }
+
+            .stackctrl-integrations-heading p {
+                margin-top: 10px;
+            }
+
+            .stackctrl-integration-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .stackctrl-story-capability {
+                transition: none;
+            }
+        }
+    </style>
+    <style id="liquid-solution-refresh">
+        /* StackCTRL + ProQ Pilot: spacious, liquid-glass showcase panels. */
+        .liquid-stackctrl, .proq-liquid {
+            --liquid-text: rgba(255,255,255,.96);
+            --liquid-muted: rgba(235,244,255,.66);
+            --liquid-line: rgba(195,222,255,.2);
+            --liquid-glass: linear-gradient(135deg, rgba(255,255,255,.095), rgba(132,185,255,.035) 45%, rgba(7,13,24,.32));
+            width: 100%; max-width: none; color: var(--liquid-text);
+            padding: clamp(18px,2.5vw,42px) 0 clamp(48px,6vw,88px);
+            font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+        }
+        .liquid-stackctrl *, .proq-liquid * { box-sizing: border-box; font-weight: 100; }
+        .liquid-stackctrl :is(h1,h2,h3,p,span,a), .proq-liquid :is(h1,h2,h3,p,span,a) { font-weight: 100; }
+        .liquid-stackctrl img, .proq-liquid img { display:block; width:100%; }
+        .liquid-kicker { display:block; margin-bottom:15px; color:rgba(255,255,255,.7); font-size:.67rem; letter-spacing:.22em; text-transform:uppercase; }
+        .liquid-platform-hero { display:grid; grid-template-columns:minmax(300px,.82fr) minmax(500px,1.3fr); gap:clamp(28px,5vw,88px); align-items:center; padding:clamp(22px,4vw,64px); border:1px solid var(--liquid-line); border-radius:34px; background:var(--liquid-glass); box-shadow:inset 0 1px 0 rgba(255,255,255,.13), 0 30px 90px rgba(0,0,0,.25); overflow:hidden; }
+        .liquid-platform-hero::before { content:""; position:absolute; pointer-events:none; }
+        .liquid-platform-hero h1 { margin:0; color:#fff; font-size:clamp(2.25rem,4.1vw,4.65rem); letter-spacing:-.07em; line-height:.94; }
+        .liquid-platform-hero h1 span { color:rgba(218,238,255,.82); }
+        .liquid-platform-hero h2 { max-width:620px; margin:20px 0 13px; color:rgba(255,255,255,.94); font-size:clamp(1.1rem,1.65vw,1.55rem); line-height:1.35; }
+        .liquid-platform-hero p { max-width:650px; margin:0; color:var(--liquid-muted); font-size:clamp(.9rem,1.1vw,1.05rem); line-height:1.8; }
+        .liquid-chip-row { display:flex; flex-wrap:wrap; gap:9px; margin:29px 0 0; padding:0; list-style:none; }
+        .liquid-chip-row li { padding:8px 12px; border:1px solid rgba(223,240,255,.21); border-radius:999px; background:rgba(255,255,255,.05); color:rgba(255,255,255,.78); font-size:.7rem; letter-spacing:.04em; }
+        .liquid-hero-media { position:relative; min-height:clamp(315px,31vw,510px); margin:0; padding:10px; border:1px solid rgba(218,238,255,.32); border-radius:29px; background:rgba(7,13,24,.62); box-shadow:0 22px 64px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.13); overflow:hidden; }
+        .liquid-hero-media img { height:100%; min-height:inherit; border-radius:21px; object-fit:cover; filter:saturate(.86) contrast(1.04); }
+        .liquid-hero-media figcaption { position:absolute; right:25px; bottom:22px; padding:8px 12px; border:1px solid rgba(255,255,255,.18); border-radius:999px; background:rgba(8,12,20,.6); backdrop-filter:blur(12px); color:rgba(255,255,255,.86); font-size:.65rem; letter-spacing:.1em; }
+        .liquid-section-head { display:flex; align-items:end; justify-content:space-between; gap:30px; padding:clamp(60px,8vw,112px) 0 clamp(28px,4vw,48px); }
+        .liquid-section-head h2 { max-width:720px; margin:0; color:#fff; font-size:clamp(2rem,3.5vw,3.65rem); letter-spacing:-.06em; line-height:1; }
+        .liquid-section-head p { max-width:440px; margin:0; color:var(--liquid-muted); font-size:.95rem; line-height:1.75; }
+        .liquid-stack-why { position:relative; }
+        .liquid-why-layout { display:grid; grid-template-columns:minmax(270px,.72fr) minmax(540px,1.35fr); gap:clamp(32px,7vw,110px); align-items:start; }
+        .liquid-benefits { display:grid; gap:20px; }
+        .liquid-benefit { padding:22px 0 25px; border-top:1px solid rgba(223,240,255,.19); }
+        .liquid-benefit:last-child { border-bottom:1px solid rgba(223,240,255,.19); }
+        .liquid-benefit-index { display:block; margin-bottom:10px; color:rgba(210,232,255,.61); font-size:.65rem; letter-spacing:.18em; }
+        .liquid-benefit h3 { margin:0 0 7px; color:#fff; font-size:clamp(1.15rem,1.5vw,1.42rem); letter-spacing:-.035em; }
+        .liquid-benefit p { margin:0; color:var(--liquid-muted); font-size:.91rem; line-height:1.68; }
+        .liquid-benefit img { display:none; margin-top:16px; border:1px solid var(--liquid-line); border-radius:22px; background:#0a0f18; object-fit:cover; }
+        .liquid-why-visual { position:sticky; top:110px; min-height:600px; margin:0; }
+        .liquid-image-main { position:absolute; inset:0 4% 5% 0; overflow:hidden; border:1px solid rgba(221,240,255,.3); border-radius:32px; background:#070b12; box-shadow:0 30px 80px rgba(0,0,0,.43), inset 0 1px 0 rgba(255,255,255,.13); }
+        .liquid-image-main img { height:100%; object-fit:cover; filter:saturate(.82); }
+        .liquid-image-float { position:absolute; overflow:hidden; border:1px solid rgba(222,240,255,.35); border-radius:23px; background:#0a0e15; box-shadow:0 20px 45px rgba(0,0,0,.45); }
+        .liquid-image-float img { height:100%; object-fit:cover; filter:saturate(.78); }
+        .liquid-image-float.one { right:0; bottom:2%; width:38%; height:31%; }
+        .liquid-image-float.two { right:3%; top:5%; width:34%; height:26%; }
+        .liquid-image-float.three { right:12%; bottom:18%; width:29%; height:22%; }
+        .liquid-story-ribbon { display:grid; grid-template-columns:1.16fr .84fr; gap:20px; }
+        .liquid-story-panel { position:relative; min-height:330px; overflow:hidden; border:1px solid var(--liquid-line); border-radius:31px; background:var(--liquid-glass); box-shadow:inset 0 1px 0 rgba(255,255,255,.11); }
+        .liquid-story-panel img { height:100%; object-fit:cover; opacity:.43; filter:saturate(.72); }
+        .liquid-story-panel > div { position:absolute; inset:auto 0 0; padding:clamp(22px,3vw,38px); background:linear-gradient(transparent,rgba(5,9,16,.91) 46%); }
+        .liquid-story-panel h3 { margin:0 0 8px; color:#fff; font-size:clamp(1.3rem,2vw,1.9rem); letter-spacing:-.045em; }
+        .liquid-story-panel p { max-width:560px; margin:0; color:rgba(242,248,255,.75); font-size:.92rem; line-height:1.7; }
+        .liquid-story-panel.tall { grid-row:span 2; min-height:680px; }
+        .liquid-connection-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:19px; }
+        .liquid-connection { overflow:hidden; border:1px solid var(--liquid-line); border-radius:28px; background:var(--liquid-glass); box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 18px 42px rgba(0,0,0,.18); transition:transform .28s ease,border-color .28s ease; }
+        .liquid-connection:hover { transform:translateY(-6px); border-color:rgba(218,238,255,.52); }
+        .liquid-connection img { aspect-ratio:1.58; object-fit:cover; border-bottom:1px solid var(--liquid-line); filter:saturate(.8); }
+        .liquid-connection div { padding:21px 22px 25px; }
+        .liquid-connection h3 { margin:0 0 8px; color:#fff; font-size:1.2rem; letter-spacing:-.035em; }
+        .liquid-connection p { margin:0; color:var(--liquid-muted); font-size:.87rem; line-height:1.65; }
+        /* ProQ Pilot shares the same glass chassis, with a procurement-story flow. */
+        .proq-liquid { --liquid-line:rgba(226,239,255,.23); }
+        .proq-liquid .liquid-platform-hero { grid-template-columns:minmax(300px,.84fr) minmax(520px,1.28fr); }
+        .proq-liquid .liquid-hero-media img { object-position:center; }
+        .proq-journey { display:grid; grid-template-columns:.86fr 1.14fr; gap:clamp(24px,4vw,58px); align-items:start; }
+        .proq-journey-list { display:grid; gap:24px; }
+        .proq-journey-step { padding:0 0 24px; border-bottom:1px solid rgba(230,241,255,.19); }
+        .proq-journey-step span { display:block; margin-bottom:10px; color:rgba(224,238,255,.65); font-size:.66rem; letter-spacing:.18em; }
+        .proq-journey-step h3 { margin:0 0 8px; color:#fff; font-size:1.34rem; letter-spacing:-.04em; }
+        .proq-journey-step p { margin:0; color:var(--liquid-muted); font-size:.9rem; line-height:1.72; }
+        .proq-journey-visuals { display:grid; grid-template-columns:1.18fr .82fr; gap:16px; }
+        .proq-journey-visuals figure { min-height:242px; margin:0; overflow:hidden; border:1px solid var(--liquid-line); border-radius:29px; background:#090d14; box-shadow:inset 0 1px 0 rgba(255,255,255,.12); }
+        .proq-journey-visuals figure:first-child { grid-row:span 2; min-height:500px; }
+        .proq-journey-visuals img { height:100%; object-fit:cover; filter:saturate(.82); }
+        .proq-payment { display:grid; grid-template-columns:minmax(260px,.72fr) minmax(330px,1.28fr); gap:28px; align-items:center; margin-top:clamp(40px,6vw,78px); padding:clamp(26px,4vw,56px); overflow:hidden; border:1px solid rgba(211,229,255,.29); border-radius:34px; background:linear-gradient(135deg,rgba(139,175,255,.13),rgba(255,255,255,.055) 50%,rgba(8,13,22,.45)); box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 25px 70px rgba(0,0,0,.24); }
+        .proq-payment h2 { margin:11px 0 10px; color:#fff; font-size:clamp(1.9rem,3vw,3.1rem); letter-spacing:-.06em; line-height:1; }
+        .proq-payment p { margin:0; color:var(--liquid-muted); font-size:.94rem; line-height:1.72; }
+        .stitch-wordmark { margin-bottom:18px; color:#fff; font-size:clamp(2.2rem,4vw,4.4rem); font-weight:100; letter-spacing:-.11em; line-height:.8; }
+        .proq-payment-flow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; padding:0; list-style:none; }
+        .proq-payment-flow li { min-height:132px; padding:18px; border:1px solid rgba(232,242,255,.24); border-radius:22px; background:rgba(255,255,255,.06); color:rgba(255,255,255,.78); font-size:.83rem; line-height:1.5; }
+        .proq-payment-flow b { display:block; margin-bottom:8px; color:#fff; font-size:.66rem; font-weight:100; letter-spacing:.12em; text-transform:uppercase; }
+        @media (max-width:1180px) { .liquid-platform-hero { grid-template-columns:minmax(260px,.86fr) minmax(420px,1.14fr); gap:32px; padding:30px; } .liquid-why-layout { grid-template-columns:minmax(250px,.78fr) minmax(430px,1.22fr); gap:40px; } .liquid-why-visual { min-height:520px; } }
+        @media (max-width:900px) { .liquid-platform-hero,.proq-liquid .liquid-platform-hero,.liquid-why-layout,.proq-journey,.proq-payment { grid-template-columns:1fr; } .liquid-hero-media { min-height:360px; } .liquid-why-visual { position:relative; top:auto; min-height:540px; order:-1; } .liquid-story-ribbon { grid-template-columns:1fr 1fr; } .liquid-story-panel.tall { grid-row:auto; min-height:420px; grid-column:1/-1; } .proq-journey-visuals { order:-1; } }
+        @media (max-width:650px) { .liquid-platform-hero { padding:20px; border-radius:27px; } .liquid-hero-media { min-height:250px; padding:7px; border-radius:23px; } .liquid-hero-media img { border-radius:17px; } .liquid-section-head { display:block; padding-top:54px; } .liquid-section-head p { margin-top:18px; } .liquid-why-visual { display:none; } .liquid-benefit img { display:block; height:clamp(190px,62vw,300px); } .liquid-story-ribbon,.liquid-connection-grid,.proq-journey-visuals,.proq-payment-flow { grid-template-columns:1fr; } .liquid-story-panel,.liquid-story-panel.tall { min-height:315px; grid-column:auto; } .proq-journey-visuals figure:first-child { grid-row:auto; min-height:300px; } .proq-journey-visuals figure { min-height:220px; } .proq-payment { padding:25px; border-radius:28px; } .proq-payment-flow li { min-height:auto; } }
+        @media (prefers-reduced-motion:reduce) { .liquid-connection { transition:none; } }
+    </style>
+    <style id="liquid-solution-qa-polish">
+        /* Interactive StackCTRL narrative: one full, legible view at a time. */
+        .liquid-stackctrl .liquid-benefits, .liquid-stackctrl .liquid-why-visual { display:none; }
+        .liquid-stackctrl .liquid-benefit-selector { display:grid; gap:20px; }
+        .liquid-stackctrl .liquid-benefit-selector .liquid-benefit { cursor:pointer; border-radius:20px; padding:22px 20px 25px; border:1px solid transparent; transition:background .24s ease,border-color .24s ease,transform .24s ease; }
+        .liquid-stackctrl .liquid-benefit-selector .liquid-benefit:hover, .liquid-stackctrl .liquid-benefit-selector .liquid-benefit:focus-visible, .liquid-stackctrl .liquid-benefit-selector .liquid-benefit[aria-pressed="true"] { border-color:rgba(218,238,255,.38); background:linear-gradient(135deg,rgba(178,217,255,.11),rgba(255,255,255,.035)); transform:translateX(8px); outline:none; }
+        .liquid-stackctrl .liquid-benefit-selector .liquid-benefit:focus-visible { box-shadow:0 0 0 3px rgba(155,208,255,.28); }
+        .liquid-stackctrl .liquid-benefit-selector .liquid-benefit img { display:none; }
+        .liquid-stackctrl .liquid-active-visual { position:sticky; top:110px; min-height:600px; margin:0; overflow:hidden; border:1px solid rgba(221,240,255,.3); border-radius:32px; background:#070b12; box-shadow:0 30px 80px rgba(0,0,0,.43), inset 0 1px 0 rgba(255,255,255,.13); }
+        .liquid-stackctrl .liquid-active-visual img { height:100%; min-height:600px; object-fit:contain; background:#080d16; filter:saturate(.94) brightness(1.08); transition:opacity .2s ease; }
+        .liquid-stackctrl .liquid-active-visual figcaption { position:absolute; right:22px; bottom:21px; padding:9px 13px; border:1px solid rgba(255,255,255,.2); border-radius:999px; background:rgba(8,13,22,.72); color:#fff; font-size:.72rem; letter-spacing:.1em; }
+        .liquid-stackctrl .liquid-connection .liquid-kicker { margin-bottom:10px; color:rgba(232,243,255,.85); font-size:.7rem; }
+        .liquid-stackctrl .liquid-story-panel img { opacity:.62; filter:saturate(.92) brightness(1.06); }
+        .liquid-stackctrl .liquid-story-panel > div { background:linear-gradient(transparent 8%,rgba(5,9,16,.88) 68%); }
+        .liquid-stackctrl .liquid-story-panel p, .liquid-stackctrl .liquid-benefit p, .proq-liquid .proq-journey-step p, .proq-liquid .liquid-story-panel p { color:rgba(244,249,255,.84); font-size:clamp(.96rem,1.08vw,1.06rem); }
+        /* ProQ's procurement rail gives it a different, request-to-delivery rhythm. */
+        .proq-liquid .proq-journey { grid-template-columns:1fr; gap:30px; }
+        .proq-liquid .proq-journey-list { grid-template-columns:repeat(4,minmax(0,1fr)); gap:0; overflow:hidden; border:1px solid var(--liquid-line); border-radius:30px; background:var(--liquid-glass); }
+        .proq-liquid .proq-journey-step { min-height:220px; padding:25px 22px; border:0; border-right:1px solid rgba(230,241,255,.18); position:relative; }
+        .proq-liquid .proq-journey-step:last-child { border-right:0; }
+        .proq-liquid .proq-journey-step::before { content:""; position:absolute; top:18px; right:-4px; width:7px; height:7px; border-radius:50%; background:rgba(235,246,255,.7); box-shadow:0 0 15px rgba(188,222,255,.7); }
+        .proq-liquid .proq-journey-step:last-child::before { display:none; }
+        .proq-liquid .proq-journey-visuals { grid-template-columns:1.45fr .75fr .75fr; min-height:390px; }
+        .proq-liquid .proq-journey-visuals figure:first-child { grid-row:auto; min-height:390px; }
+        .proq-liquid .proq-journey-visuals figure { min-height:390px; }
+        .proq-liquid .proq-journey-visuals img { object-fit:contain; background:#0a0f18; filter:saturate(.96) brightness(1.11); }
+        .proq-liquid .liquid-story-ribbon { grid-template-columns:1.35fr .65fr; }
+        .proq-liquid .liquid-story-panel img { opacity:.66; filter:saturate(.9) brightness(1.12); }
+        .proq-liquid .liquid-story-panel > div { background:linear-gradient(transparent 12%,rgba(5,9,16,.86) 70%); }
+        @media (max-width:900px) { .proq-liquid .proq-journey-list { grid-template-columns:repeat(2,minmax(0,1fr)); } .proq-liquid .proq-journey-step:nth-child(2) { border-right:0; } .proq-liquid .proq-journey-step:nth-child(-n+2) { border-bottom:1px solid rgba(230,241,255,.18); } .proq-liquid .proq-journey-visuals { grid-template-columns:1.25fr .75fr; } .proq-liquid .proq-journey-visuals figure:first-child { grid-row:span 2; } .proq-liquid .proq-journey-visuals figure { min-height:220px; } }
+        @media (max-width:650px) { .liquid-stackctrl .liquid-active-visual { display:none; } .liquid-stackctrl .liquid-benefit-selector .liquid-benefit { padding:19px 0 24px; border-radius:0; } .liquid-stackctrl .liquid-benefit-selector .liquid-benefit img { display:block; height:clamp(205px,63vw,320px); margin-top:17px; border:1px solid var(--liquid-line); border-radius:22px; object-fit:contain; background:#090f18; } .liquid-stackctrl .liquid-benefit-selector .liquid-benefit:hover, .liquid-stackctrl .liquid-benefit-selector .liquid-benefit:focus-visible, .liquid-stackctrl .liquid-benefit-selector .liquid-benefit[aria-pressed="true"] { transform:none; padding-inline:15px; } .proq-liquid .proq-journey-list, .proq-liquid .proq-journey-visuals { grid-template-columns:1fr; } .proq-liquid .proq-journey-step, .proq-liquid .proq-journey-step:nth-child(2) { min-height:auto; border-right:0; border-bottom:1px solid rgba(230,241,255,.18); } .proq-liquid .proq-journey-step:last-child { border-bottom:0; } .proq-liquid .proq-journey-step::before { top:auto; right:22px; bottom:-4px; } .proq-liquid .proq-journey-visuals figure:first-child { grid-row:auto; min-height:280px; } .proq-liquid .proq-journey-visuals figure { min-height:230px; } .proq-liquid .liquid-story-ribbon { grid-template-columns:1fr; } }
+    </style>
+    <style id="stackctrl-alert-intelligence-refresh">
+        /* A quieter StackCTRL scale with an explicit assisted-alerting path. */
+        .liquid-stackctrl .liquid-platform-hero { grid-template-columns:minmax(280px,.92fr) minmax(420px,1.08fr); gap:clamp(22px,3.4vw,52px); padding:clamp(20px,2.6vw,40px); }
+        .liquid-stackctrl .liquid-platform-hero h1 { font-size:clamp(2.1rem,3.35vw,3.7rem); letter-spacing:-.062em; }
+        .liquid-stackctrl .liquid-platform-hero h2 { max-width:540px; margin:16px 0 11px; font-size:clamp(1.02rem,1.35vw,1.32rem); }
+        .liquid-stackctrl .liquid-platform-hero p { max-width:560px; font-size:clamp(.88rem,.98vw,.98rem); line-height:1.72; }
+        .liquid-stackctrl .liquid-chip-row { gap:7px; margin-top:23px; }
+        .liquid-stackctrl .liquid-chip-row li { padding:7px 11px; }
+        .liquid-stackctrl .liquid-hero-media { min-height:clamp(280px,27vw,430px); padding:8px; border-radius:27px; }
+        .liquid-stackctrl .liquid-hero-media img { min-height:inherit; border-radius:20px; }
+        .liquid-alert-intelligence { padding-top:clamp(42px,6vw,78px); }
+        .liquid-alert-intelligence .liquid-section-head { padding:0 0 clamp(22px,3vw,34px); }
+        .liquid-alert-intelligence .liquid-section-head h2 { max-width:650px; font-size:clamp(1.85rem,3.1vw,3.2rem); }
+        .liquid-alert-flow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:clamp(14px,2vw,28px); }
+        .liquid-alert-step { position:relative; min-height:242px; padding:clamp(22px,2.2vw,32px); border:1px solid rgba(207,230,255,.24); border-radius:28px; background:linear-gradient(140deg,rgba(175,215,255,.10),rgba(255,255,255,.035) 48%,rgba(5,10,18,.28)); box-shadow:inset 0 1px 0 rgba(255,255,255,.13),0 18px 48px rgba(0,0,0,.18); }
+        .liquid-alert-step:not(:last-child)::after { position:absolute; z-index:1; top:50%; right:calc(clamp(14px,2vw,28px) / -2 - 8px); width:16px; height:1px; background:rgba(211,233,255,.46); box-shadow:7px 0 0 -3px rgba(211,233,255,.8); content:""; }
+        .liquid-alert-mark { display:flex; align-items:center; gap:11px; margin-bottom:27px; color:rgba(232,246,255,.86); font-size:.68rem; letter-spacing:.15em; text-transform:uppercase; }
+        .liquid-alert-mark i { display:grid; width:34px; height:34px; place-items:center; border:1px solid rgba(218,238,255,.28); border-radius:13px; background:rgba(255,255,255,.07); color:#fff; font-size:1rem; }
+        .liquid-alert-step h3 { margin:0 0 10px; color:#fff; font-size:clamp(1.18rem,1.55vw,1.5rem); letter-spacing:-.045em; line-height:1.1; }
+        .liquid-alert-step p { margin:0; color:rgba(239,247,255,.78); font-size:.93rem; line-height:1.72; }
+        .liquid-stackctrl .liquid-connection-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+        .liquid-stackctrl .liquid-connection .liquid-kicker { margin-bottom:8px; color:rgba(230,244,255,.78); }
+        .liquid-stackctrl .liquid-kicker--with-icon { display:flex; align-items:center; gap:7px; }
+        .liquid-stackctrl .liquid-kicker--with-icon i { color:rgba(238,255,247,.92); font-size:.9rem; }
+        .liquid-stackctrl .liquid-connection--cloudflare .liquid-connection-media { display:grid; box-sizing:border-box; width:100%; aspect-ratio:1.8; padding:0; place-items:center; border-bottom:1px solid var(--liquid-line); background:radial-gradient(circle at 50% 45%,rgba(255,255,255,.09),rgba(8,13,22,.94) 72%); }
+        .liquid-stackctrl .liquid-connection--cloudflare .liquid-connection-media img { display:block; width:72px; height:56px; padding:0; aspect-ratio:auto; object-fit:contain; object-position:center; border:0; background:none; }
+        @media (max-width:1250px) { .liquid-stackctrl .liquid-connection-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+        @media (max-width:900px) { .liquid-stackctrl .liquid-platform-hero { grid-template-columns:1fr; } .liquid-stackctrl .liquid-hero-media { min-height:340px; } .liquid-alert-flow { grid-template-columns:1fr; } .liquid-alert-step { min-height:0; } .liquid-alert-step:not(:last-child)::after { top:auto; right:auto; bottom:calc(clamp(14px,2vw,28px) / -2 - 8px); left:50%; width:1px; height:16px; box-shadow:0 7px 0 -3px rgba(211,233,255,.8); } }
+        @media (max-width:650px) { .liquid-stackctrl .liquid-platform-hero { padding:20px; } .liquid-stackctrl .liquid-hero-media { min-height:245px; } .liquid-stackctrl .liquid-connection-grid { grid-template-columns:1fr; } .liquid-stackctrl .liquid-connection-grid > :nth-child(n+4) { min-height:0; } }
+    </style>
+    <style id="stackctrl-quiet-scale-refinement">
+        /* Keep StackCTRL's supporting sections calm and subordinate to the main platform story. */
+        .liquid-stackctrl .liquid-stack-why > .liquid-section-head,
+        .liquid-stackctrl .liquid-alert-intelligence > .liquid-section-head,
+        .liquid-stackctrl > section[aria-labelledby="liquid-stack-connected-title"] > .liquid-section-head {
+            padding: clamp(38px, 5vw, 64px) 0 clamp(18px, 2.4vw, 28px);
+            gap: clamp(18px, 2.5vw, 30px);
+        }
+
+        .liquid-stackctrl .liquid-stack-why > .liquid-section-head h2,
+        .liquid-stackctrl .liquid-alert-intelligence > .liquid-section-head h2,
+        .liquid-stackctrl > section[aria-labelledby="liquid-stack-connected-title"] > .liquid-section-head h2 {
+            max-width: 610px;
+            font-size: clamp(1.55rem, 2.4vw, 2.45rem);
+            font-weight: 100;
+            letter-spacing: -0.052em;
+            line-height: 1.06;
+        }
+
+        .liquid-stackctrl .liquid-stack-why > .liquid-section-head p,
+        .liquid-stackctrl .liquid-alert-intelligence > .liquid-section-head p,
+        .liquid-stackctrl > section[aria-labelledby="liquid-stack-connected-title"] > .liquid-section-head p {
+            max-width: 390px;
+            font-size: clamp(.82rem, .95vw, .9rem);
+            font-weight: 100;
+            line-height: 1.68;
+        }
+
+        .liquid-stackctrl .liquid-alert-intelligence {
+            padding-top: clamp(30px, 4vw, 50px);
+        }
+
+        .liquid-stackctrl .liquid-alert-flow {
+            gap: clamp(12px, 1.6vw, 20px);
+        }
+
+        .liquid-stackctrl .liquid-alert-step {
+            min-height: 196px;
+            padding: clamp(17px, 1.7vw, 24px);
+            border-radius: 24px;
+        }
+
+        .liquid-stackctrl .liquid-alert-mark {
+            gap: 9px;
+            margin-bottom: 18px;
+            font-size: .62rem;
+            font-weight: 100;
+            letter-spacing: .13em;
+        }
+
+        .liquid-stackctrl .liquid-alert-mark i {
+            width: 29px;
+            height: 29px;
+            border-radius: 11px;
+            font-size: .84rem;
+        }
+
+        .liquid-stackctrl .liquid-alert-step h3 {
+            margin-bottom: 8px;
+            font-size: clamp(1.02rem, 1.25vw, 1.22rem);
+            font-weight: 100;
+            letter-spacing: -0.035em;
+        }
+
+        .liquid-stackctrl .liquid-alert-step p {
+            font-size: .84rem;
+            font-weight: 100;
+            line-height: 1.62;
+        }
+
+        .liquid-stackctrl .liquid-connection-grid {
+            gap: 15px;
+        }
+
+        .liquid-stackctrl .liquid-connection {
+            border-radius: 24px;
+        }
+
+        .liquid-stackctrl .liquid-connection > img {
+            aspect-ratio: 1.75;
+        }
+
+        .liquid-stackctrl .liquid-connection > div {
+            padding: 16px 18px 19px;
+        }
+
+        .liquid-stackctrl .liquid-connection .liquid-kicker {
+            margin-bottom: 7px;
+            font-size: .62rem;
+            font-weight: 100;
+            letter-spacing: .16em;
+        }
+
+        .liquid-stackctrl .liquid-connection h3 {
+            margin-bottom: 6px;
+            font-size: clamp(.98rem, 1.1vw, 1.06rem);
+            font-weight: 100;
+            letter-spacing: -0.025em;
+        }
+
+        .liquid-stackctrl .liquid-connection p {
+            font-size: .8rem;
+            font-weight: 100;
+            line-height: 1.56;
+        }
+
+        @media (max-width: 900px) {
+            .liquid-stackctrl .liquid-stack-why > .liquid-section-head,
+            .liquid-stackctrl .liquid-alert-intelligence > .liquid-section-head,
+            .liquid-stackctrl > section[aria-labelledby="liquid-stack-connected-title"] > .liquid-section-head {
+                padding-top: 36px;
+            }
+        }
+
+        @media (max-width: 650px) {
+            .liquid-stackctrl .liquid-stack-why > .liquid-section-head,
+            .liquid-stackctrl .liquid-alert-intelligence > .liquid-section-head,
+            .liquid-stackctrl > section[aria-labelledby="liquid-stack-connected-title"] > .liquid-section-head {
+                padding: 34px 0 18px;
+            }
+
+            .liquid-stackctrl .liquid-alert-step {
+                min-height: 0;
+                padding: 19px;
+            }
+        }
+    </style>
+    <style id="solution-media-fit-refinement">
+        /* Keep StackCTRL's integration thumbnails compact without affecting ProQ. */
+        .liquid-stackctrl .liquid-connection > img {
+            aspect-ratio: 1.8;
+        }
+
+        /* Let each procurement visual use its own natural landscape ratio. */
+        .proq-liquid .liquid-platform-hero .liquid-hero-media img {
+            object-fit: cover;
+            object-position: center;
+        }
+
+        .proq-liquid .proq-journey-visuals {
+            align-items: start;
+            min-height: 0;
+        }
+
+        .proq-liquid .proq-journey-visuals figure,
+        .proq-liquid .proq-journey-visuals figure:first-child {
+            min-height: 0;
+            height: auto;
+            align-self: start;
+            grid-row: auto;
+        }
+
+        .proq-liquid .proq-journey-visuals figure:first-child {
+            aspect-ratio: 1894 / 836;
+        }
+
+        .proq-liquid .proq-journey-visuals figure:nth-child(2),
+        .proq-liquid .proq-journey-visuals figure:nth-child(3) {
+            aspect-ratio: 921 / 610;
+        }
+
+        .proq-liquid .proq-journey-visuals img {
+            height: 100%;
+            object-fit: cover;
+            object-position: center;
+        }
+
+        @media (max-width: 900px) {
+            .proq-liquid .proq-journey-visuals figure:first-child {
+                grid-column: 1 / -1;
+                grid-row: auto;
+                min-height: 0;
+            }
+
+            .proq-liquid .proq-journey-visuals figure {
+                min-height: 0;
+            }
+        }
+
+        @media (max-width: 650px) {
+            .proq-liquid .proq-journey-visuals figure:first-child,
+            .proq-liquid .proq-journey-visuals figure {
+                grid-column: auto;
+                grid-row: auto;
+                min-height: 0;
+            }
+        }
+    </style>
+    <style id="partner-solution-liquid-design">
+        /* Dedicated partner solution pages use the StackCTRL glass chassis with a restrained product accent. */
+        .solution-liquid { --liquid-text: rgba(255,255,255,.96); --liquid-muted: rgba(235,244,255,.72); --liquid-line: rgba(195,222,255,.22); --liquid-glass: linear-gradient(135deg, rgba(255,255,255,.095), rgba(132,185,255,.035) 45%, rgba(7,13,24,.32)); width: 100%; max-width: none; color: var(--liquid-text); padding: clamp(18px,2.5vw,42px) 0 clamp(48px,6vw,88px); font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }
+        .solution-liquid *, .solution-liquid :is(h1,h2,h3,p,span,a) { box-sizing: border-box; font-weight: 100; }
+        .solution-liquid img { display: block; width: 100%; }
+        .cloudflare-liquid { --liquid-line: rgba(255,151,70,.34); --liquid-glass: linear-gradient(135deg, rgba(255,137,43,.14), rgba(255,255,255,.045) 48%, rgba(18,15,18,.42)); }
+        .onepassword-liquid { --liquid-line: rgba(134,184,255,.34); --liquid-glass: linear-gradient(135deg, rgba(91,139,255,.16), rgba(255,255,255,.045) 48%, rgba(8,14,34,.45)); }
+        .solution-liquid .liquid-platform-hero { position: relative; }
+        .solution-liquid .liquid-platform-hero::after { content: ""; position: absolute; width: 280px; height: 280px; right: -130px; top: -150px; border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.16), transparent 68%); pointer-events: none; }
+        .solution-liquid .liquid-hero-media img { object-fit: cover; object-position: center; }
+        .solution-logo-stage { display: grid; place-items: center; aspect-ratio: 1.8; padding: clamp(26px,4vw,56px); border-bottom: 1px solid var(--liquid-line); background: radial-gradient(circle at 50% 42%, rgba(255,255,255,.12), rgba(7,13,24,.94) 73%); }
+        .solution-logo-stage img { width: min(62%, 188px); height: auto; max-height: 92px; object-fit: contain; filter: drop-shadow(0 12px 24px rgba(0,0,0,.38)); }
+        .onepassword-liquid .solution-logo-stage { background: radial-gradient(circle at 50% 42%, rgba(104,151,255,.26), rgba(7,13,24,.94) 73%); }
+        .cloudflare-liquid .solution-logo-stage { background: radial-gradient(circle at 50% 42%, rgba(255,137,43,.24), rgba(20,13,12,.94) 73%); }
+        .solution-liquid .liquid-connection { min-height: 100%; }
+        .solution-liquid .liquid-story-panel img { opacity: .57; filter: saturate(.84) brightness(1.02); }
+        .solution-liquid .liquid-story-panel > div { background: linear-gradient(transparent 8%, rgba(5,9,16,.9) 68%); }
+        .solution-liquid .liquid-story-panel p, .solution-liquid .liquid-connection p { color: rgba(244,249,255,.84); }
+        @media (max-width:650px) { .solution-liquid .liquid-connection-grid { grid-template-columns: 1fr; } }
+    </style>
+    <style id="solution-delivery-layout-refinement">
+        /* Cloudflare and 1Password are StackOps-delivered solutions, not product showcases. */
+        .cloudflare-liquid .liquid-platform-hero,
+        .onepassword-liquid .liquid-platform-hero {
+            max-width: 1440px;
+            grid-template-columns: minmax(0, 1fr) minmax(390px, .82fr);
+            gap: clamp(24px, 3.4vw, 52px);
+            margin-inline: auto;
+        }
+
+        .cloudflare-liquid .liquid-hero-media,
+        .onepassword-liquid .liquid-hero-media {
+            min-height: 0;
+            height: clamp(250px, 20vw, 360px);
+            max-height: 360px;
+            padding: 10px;
+            background: #080d16;
+        }
+
+        .cloudflare-liquid .liquid-hero-media img,
+        .onepassword-liquid .liquid-hero-media img {
+            width: 100%;
+            height: 100%;
+            min-height: 0;
+            object-fit: contain;
+            object-position: center;
+            background: #080d16;
+            filter: saturate(.9) contrast(1.02);
+        }
+
+        .cloudflare-liquid .liquid-connection > img,
+        .onepassword-liquid .liquid-connection > img,
+        .cloudflare-liquid .solution-logo-stage,
+        .onepassword-liquid .solution-logo-stage {
+            height: clamp(125px, 9vw, 176px);
+            aspect-ratio: auto;
+            background: #080d16;
+        }
+
+        .cloudflare-liquid .liquid-connection > img,
+        .onepassword-liquid .liquid-connection > img {
+            padding: 10px;
+            object-fit: contain;
+            object-position: center;
+            filter: saturate(.88) contrast(1.02);
+        }
+
+        .cloudflare-liquid .solution-logo-stage,
+        .onepassword-liquid .solution-logo-stage {
+            padding: 20px;
+        }
+
+        .cloudflare-liquid .solution-logo-stage img,
+        .onepassword-liquid .solution-logo-stage img {
+            max-height: 74px;
+        }
+
+        .cloudflare-liquid .liquid-story-panel,
+        .onepassword-liquid .liquid-story-panel {
+            min-height: clamp(240px, 14.5vw, 300px);
+            background: #080d16;
+        }
+
+        .cloudflare-liquid .liquid-story-panel.tall,
+        .onepassword-liquid .liquid-story-panel.tall {
+            min-height: clamp(460px, 29vw, 560px);
+        }
+
+        .cloudflare-liquid .liquid-story-panel img,
+        .onepassword-liquid .liquid-story-panel img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            object-position: center;
+            opacity: .65;
+            background: #080d16;
+        }
+
+        @media (max-width: 1180px) and (min-width: 651px) {
+            .cloudflare-liquid .liquid-platform-hero,
+            .onepassword-liquid .liquid-platform-hero {
+                grid-template-columns: minmax(0, 1fr) minmax(320px, .82fr);
+            }
+
+            .cloudflare-liquid .liquid-hero-media,
+            .onepassword-liquid .liquid-hero-media {
+                height: clamp(250px, 22vw, 300px);
+                max-height: 300px;
+            }
+
+            .cloudflare-liquid .liquid-connection > img,
+            .onepassword-liquid .liquid-connection > img,
+            .cloudflare-liquid .solution-logo-stage,
+            .onepassword-liquid .solution-logo-stage {
+                height: clamp(135px, 11vw, 154px);
+            }
+
+            .cloudflare-liquid .liquid-story-panel.tall,
+            .onepassword-liquid .liquid-story-panel.tall {
+                min-height: clamp(410px, 35vw, 480px);
+            }
+        }
+
+        @media (max-width: 900px) {
+            .cloudflare-liquid .liquid-platform-hero,
+            .onepassword-liquid .liquid-platform-hero {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 650px) {
+            .cloudflare-liquid .liquid-hero-media,
+            .onepassword-liquid .liquid-hero-media {
+                height: clamp(220px, 63vw, 300px);
+            }
+
+            .cloudflare-liquid .liquid-story-panel,
+            .cloudflare-liquid .liquid-story-panel.tall,
+            .onepassword-liquid .liquid-story-panel,
+            .onepassword-liquid .liquid-story-panel.tall {
+                min-height: 280px;
+            }
+        }
+    </style>
+    <style id="partner-solution-media-refinement">
+        /* Present Cisco Duo and Microsoft visuals in frames that follow the media itself. */
+        [data-solution="cisco"] .solution-image-full,
+        [data-solution="microsoft"] .solution-image-full {
+            display: flex;
+            width: fit-content;
+            max-width: min(100%, 720px);
+            height: auto;
+            min-height: 0;
+            aspect-ratio: unset;
+            margin: clamp(14px, 1.8vw, 22px) 0;
+            padding: 0;
+            border: 1px solid rgba(255, 255, 255, .12);
+            background: transparent;
+        }
+
+        [data-solution="cisco"] .solution-image-full img,
+        [data-solution="microsoft"] .solution-image-full img {
+            display: block;
+            width: 100% !important;
+            max-width: 720px;
+            height: auto !important;
+            max-height: none;
+            object-fit: initial !important;
+            object-position: center;
+            background: transparent;
+        }
+
+        @media (max-width: 1180px) and (min-width: 651px) {
+            [data-solution="cisco"] .solution-image-full,
+            [data-solution="microsoft"] .solution-image-full {
+                max-width: min(100%, 600px);
+            }
+
+            [data-solution="cisco"] .solution-image-full img,
+            [data-solution="microsoft"] .solution-image-full img {
+                max-width: 600px;
+            }
+        }
+
+        @media (max-width: 650px) {
+            [data-solution="cisco"] .solution-image-full,
+            [data-solution="microsoft"] .solution-image-full {
+                width: 100%;
+                max-width: 100%;
+                margin-inline: auto;
+            }
+
+            [data-solution="cisco"] .solution-image-full img,
+            [data-solution="microsoft"] .solution-image-full img {
+                max-width: 100%;
+            }
+        }
+    </style>
     <style id="stackops-footer-design">
     .stackops-site-footer {
       position: relative;
@@ -403,6 +1572,711 @@
   </style>
     <link rel="stylesheet" href="css/dashboard-header-controls.css">
     <link rel="stylesheet" href="css/active-header-page.css?v=20261007-active2">
+  <style id="stackctrl-dashboard-sections-style">
+    #stackctrl-dashboard-sections,#stackctrl-dashboard-sections * {
+      box-sizing:border-box;
+    }
+    #stackctrl-dashboard-sections {
+      width:100%;
+      color:#fff;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .portal-benefits-section,#stackctrl-dashboard-sections .projects-showcase,#stackctrl-dashboard-sections .promo-grid-section {
+      width:100%;
+      margin:0;
+    }
+    #stackctrl-dashboard-sections .portal-benefits-section {
+      padding:clamp(24px,3.5vw,48px) 0;
+      overflow:clip;
+    }
+    #stackctrl-dashboard-sections .container {
+      width:100%;
+      max-width:none;
+      margin:0 auto;
+      padding:0;
+    }
+    #stackctrl-dashboard-sections .section-title {
+      text-align:center;
+      margin:0 auto;
+    }
+    #stackctrl-dashboard-sections .section-title h2 {
+      margin:0;
+      color:#fff;
+      font-size:clamp(1.45rem,2.7vw,2.15rem);
+      line-height:1.15;
+      font-weight:100;
+      letter-spacing:-.035em;
+    }
+    #stackctrl-dashboard-sections .section-title p {
+      margin:.65rem 0 0;
+      color:rgba(255,255,255,.72);
+      font-size:clamp(.82rem,1vw,.98rem);
+      line-height:1.6;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .benefits-grid {
+      display:grid;
+      grid-template-columns:minmax(0,.86fr) minmax(520px,1.34fr);
+      gap:clamp(2.5rem,6vw,8rem);
+      align-items:start;
+      margin-top:clamp(2.5rem,5vw,5rem);
+    }
+    #stackctrl-dashboard-sections .benefits-list {
+      display:grid;
+      gap:clamp(2.5rem,6vw,6.5rem);
+      margin:0;
+      padding:0 0 clamp(2rem,7vw,6rem);
+    }
+    #stackctrl-dashboard-sections .portal-benefit {
+      display:grid;
+      grid-template-columns:clamp(34px,3vw,44px) minmax(0,1fr);
+      column-gap:clamp(.9rem,1.5vw,1.35rem);
+      padding:1.25rem 0 0;
+      border-top:1px solid rgba(255,255,255,.16);
+      opacity:.48;
+      transition:opacity .35s ease,transform .35s ease,border-color .35s ease;
+    }
+    #stackctrl-dashboard-sections .portal-benefit.is-active {
+      opacity:1;
+      transform:translateX(.55rem);
+      border-color:rgba(255,120,2,.78);
+    }
+    #stackctrl-dashboard-sections .portal-benefit .benefit-check {
+      position:relative;
+      isolation:isolate;
+      overflow:hidden;
+      grid-column:1;
+      grid-row:1;
+      width:clamp(34px,3vw,44px);
+      height:clamp(34px,3vw,44px);
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      background:linear-gradient(145deg,rgba(255,255,255,.17),rgba(255,255,255,.045) 48%,rgba(10,12,15,.22));
+      border:1px solid rgba(255,255,255,.46);
+      border-radius:50%;
+      color:rgba(255,255,255,.98);
+      box-shadow:inset 0 1px 1px rgba(255,255,255,.42),inset 0 -1px 1px rgba(0,0,0,.3),0 5px 18px rgba(0,0,0,.24);
+      -webkit-backdrop-filter:blur(12px) saturate(135%);
+      backdrop-filter:blur(12px) saturate(135%);
+      text-shadow:0 1px 3px rgba(0,0,0,.6);
+      transition:background .35s ease,border-color .35s ease,box-shadow .35s ease,color .35s ease;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .portal-benefit .benefit-check::before {
+      content:'';
+      position:absolute;
+      z-index:-1;
+      inset:1px 5px auto;
+      height:42%;
+      border-radius:50%;
+      background:linear-gradient(180deg,rgba(255,255,255,.32),rgba(255,255,255,0));
+      pointer-events:none;
+    }
+    #stackctrl-dashboard-sections .portal-benefit.is-active .benefit-check {
+      background:linear-gradient(145deg,rgba(255,255,255,.22),rgba(255,255,255,.06) 48%,rgba(255,120,2,.09));
+      border-color:rgba(255,174,97,.8);
+      box-shadow:inset 0 1px 1px rgba(255,255,255,.5),inset 0 -1px 1px rgba(88,37,0,.28),0 0 0 1px rgba(255,120,2,.13),0 5px 20px rgba(255,120,2,.24);
+    }
+    #stackctrl-dashboard-sections .portal-benefit .benefit-check i {
+      position:relative;
+      z-index:1;
+    }
+    #stackctrl-dashboard-sections .portal-benefit .benefit-text {
+      grid-column:2;
+      min-width:0;
+    }
+    #stackctrl-dashboard-sections .benefit-text h4 {
+      margin:0 0 .4rem;
+      color:#fff;
+      font-size:clamp(.96rem,1.2vw,1.12rem);
+      line-height:1.3;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .benefit-text h4 span {
+      color:#ff9a45;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .benefit-text p {
+      margin:0;
+      color:rgba(255,255,255,.72);
+      font-size:.88rem;
+      line-height:1.65;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .portal-feature-image {
+      display:block;
+      width:100%;
+      height:clamp(140px,15vw,215px);
+      margin-top:1.1rem;
+      object-fit:cover;
+      border:1px solid rgba(255,255,255,.2);
+      border-radius:13px;
+      box-shadow:0 16px 34px rgba(0,0,0,.32);
+    }
+    #stackctrl-dashboard-sections .benefits-image {
+      position:sticky;
+      top:clamp(5.75rem,11vh,7.5rem);
+      height:min(72vh,700px);
+      min-height:470px;
+      overflow:hidden;
+      isolation:isolate;
+      border:1px solid rgba(255,255,255,.26);
+      border-radius:20px;
+      background:#101112;
+      box-shadow:0 26px 75px rgba(0,0,0,.52),0 0 0 1px rgba(255,120,2,.11) inset;
+    }
+    #stackctrl-dashboard-sections .benefits-image::after {
+      content:'';
+      position:absolute;
+      inset:0;
+      z-index:1;
+      pointer-events:none;
+      background:linear-gradient(145deg,rgba(255,120,2,.13),transparent 34%,rgba(0,0,0,.24) 100%);
+    }
+    #stackctrl-dashboard-sections .portal-static-visual {
+      display:block;
+      width:100%;
+      height:100%;
+      object-fit:cover;
+    }
+    #stackctrl-dashboard-sections .benefit-visual-label {
+      position:absolute;
+      z-index:2;
+      right:1.35rem;
+      bottom:1.25rem;
+      margin:0;
+      color:rgba(255,255,255,.88);
+      font-size:.68rem;
+      letter-spacing:.13em;
+      text-transform:uppercase;
+      font-weight:100;
+      text-shadow:0 1px 5px #000;
+    }
+    #stackctrl-dashboard-sections .projects-showcase {
+      position:relative;
+      overflow:hidden;
+      margin-block:clamp(1rem,2.5vw,2rem);
+      padding:clamp(1.3rem,2.4vw,2rem);
+      border:1px solid rgba(255,255,255,.16);
+      border-radius:24px;
+      background:linear-gradient(135deg,rgba(255,255,255,.06),rgba(255,255,255,.018)),rgba(10,12,15,.36);
+      box-shadow:0 24px 60px rgba(0,0,0,.3),inset 0 1px 1px rgba(255,255,255,.16);
+      backdrop-filter:blur(18px) saturate(130%);
+      -webkit-backdrop-filter:blur(18px) saturate(130%);
+    }
+    #stackctrl-dashboard-sections .projects-showcase::before {
+      content:"";
+      position:absolute;
+      inset:0;
+      background:radial-gradient(circle at 18% 18%,rgba(255,118,44,.13),transparent 26%),radial-gradient(circle at 82% 68%,rgba(255,132,76,.08),transparent 28%);
+      pointer-events:none;
+    }
+    #stackctrl-dashboard-sections .projects-showcase>.container {
+      position:relative;
+      z-index:1;
+    }
+    #stackctrl-dashboard-sections .projects-grid {
+      display:grid;
+      grid-template-columns:repeat(3,minmax(0,1fr));
+      gap:clamp(.8rem,1.4vw,1.1rem);
+      margin-top:1.5rem;
+    }
+    #stackctrl-dashboard-sections .project-item {
+      min-width:0;
+      overflow:hidden;
+      border:1px solid rgba(255,255,255,.18);
+      border-radius:18px;
+      background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(7,10,12,.48));
+      box-shadow:inset 0 1px 1px rgba(255,255,255,.14),0 12px 24px rgba(0,0,0,.2);
+    }
+    #stackctrl-dashboard-sections .project-media {
+      position:relative;
+      height:clamp(100px,12vw,145px);
+      overflow:hidden;
+      border-bottom:1px solid rgba(255,255,255,.08);
+      background:linear-gradient(135deg,#081015,#121b1f 48%,#0b0d12);
+    }
+    #stackctrl-dashboard-sections .project-media img {
+      display:block;
+      width:100%;
+      height:100%;
+      object-fit:cover;
+      filter:saturate(.82) contrast(1.08) brightness(.9);
+    }
+    #stackctrl-dashboard-sections .project-badge {
+      position:absolute;
+      z-index:2;
+      top:10px;
+      left:10px;
+      padding:.3rem .6rem;
+      border:1px solid rgba(255,255,255,.14);
+      border-radius:999px;
+      background:rgba(12,15,18,.72);
+      color:rgba(255,255,255,.92);
+      font-size:.52rem;
+      letter-spacing:.08em;
+      text-transform:uppercase;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .project-body {
+      padding:.85rem;
+    }
+    #stackctrl-dashboard-sections .project-head {
+      display:flex;
+      align-items:center;
+      gap:.6rem;
+      margin-bottom:.6rem;
+    }
+    #stackctrl-dashboard-sections .project-icon {
+      display:flex;
+      flex:0 0 34px;
+      width:34px;
+      height:34px;
+      align-items:center;
+      justify-content:center;
+      overflow:hidden;
+      border:1px solid rgba(255,255,255,.14);
+      border-radius:10px;
+      color:#fff;
+    }
+    #stackctrl-dashboard-sections .project-icon img {
+      display:block;
+      width:22px;
+      max-height:24px;
+      object-fit:contain;
+    }
+    #stackctrl-dashboard-sections .project-icon .fa-whatsapp {
+      color:#25d366;
+    }
+    #stackctrl-dashboard-sections .project-item h4 {
+      margin:0;
+      color:rgba(255,255,255,.96);
+      font-size:clamp(.8rem,1vw,.98rem);
+      line-height:1.35;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .project-item p {
+      margin:0;
+      color:rgba(255,255,255,.72);
+      font-size:.75rem;
+      line-height:1.52;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .project-automation {
+      margin-top:.7rem;
+      padding-top:.6rem;
+      border-top:1px solid rgba(255,255,255,.08);
+    }
+    #stackctrl-dashboard-sections .automation-label {
+      color:rgba(255,255,255,.72);
+      font-size:.52rem;
+      letter-spacing:.1em;
+      text-transform:uppercase;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .whatsapp-integration-card {
+      grid-column:2;
+      grid-row:3;
+    }
+    #stackctrl-dashboard-sections .whatsapp-integration-media {
+      isolation:isolate;
+    }
+    #stackctrl-dashboard-sections .whatsapp-integration-media img {
+      object-fit:cover;
+    }
+    #stackctrl-dashboard-sections .projects-progress {
+      display:none;
+    }
+    #stackctrl-dashboard-sections .promo-grid-section {
+      padding:clamp(30px,4vw,52px) 0 0;
+    }
+    #stackctrl-dashboard-sections .promo-grid-section .section-title {
+      margin:0 auto;
+    }
+    #stackctrl-dashboard-sections .promo-container {
+      display:grid;
+      grid-template-columns:repeat(2,minmax(0,1fr));
+      gap:clamp(.9rem,1.6vw,1.3rem);
+      max-width:none;
+      margin:1.5rem auto 0;
+    }
+    #stackctrl-dashboard-sections .promo-box {
+      position:relative;
+      display:flex;
+      width:100%;
+      min-width:0;
+      aspect-ratio:1.7/1;
+      align-items:flex-end;
+      overflow:hidden;
+      padding:clamp(16px,2vw,24px);
+      border:1px solid rgba(255,255,255,.34);
+      border-radius:16px;
+      background-position:center;
+      background-size:cover;
+      color:#fff;
+      text-decoration:none;
+      box-shadow:inset 0 1px 1px rgba(255,255,255,.28),0 14px 34px rgba(0,0,0,.26);
+    }
+    #stackctrl-dashboard-sections .promo-box::before {
+      content:"";
+      position:absolute;
+      inset:0;
+      background:linear-gradient(180deg,rgba(0,0,0,.1),rgba(0,0,0,.58));
+      pointer-events:none;
+    }
+    #stackctrl-dashboard-sections .promo-text {
+      position:relative;
+      z-index:1;
+      width:100%;
+    }
+    #stackctrl-dashboard-sections .promo-text h3 {
+      margin:0 0 6px;
+      color:#fff;
+      font-size:clamp(1rem,1.35vw,1.45rem);
+      line-height:1.15;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .promo-text p {
+      margin:0 0 9px;
+      color:rgba(255,255,255,.88);
+      font-size:clamp(.68rem,.82vw,.78rem);
+      line-height:1.5;
+      font-weight:100;
+    }
+    #stackctrl-dashboard-sections .btn-link {
+      color:#fff;
+      font-size:.72rem;
+      font-weight:100;
+    }
+    @media (min-width:769px) and (max-width:1100px) {
+      #stackctrl-dashboard-sections .portal-benefits-section .container {
+        max-width:calc(100% - 3rem);
+      }
+      #stackctrl-dashboard-sections .portal-benefits-section .benefits-grid {
+        grid-template-columns:minmax(0,.9fr) minmax(400px,1.1fr);
+        gap:2.5rem;
+      }
+      #stackctrl-dashboard-sections .benefits-image {
+        min-height:420px;
+      }
+    }
+    @media (max-width:768px) {
+      #stackctrl-dashboard-sections .portal-benefits-section .container {
+        max-width:none;
+        width:auto;
+        margin-inline:1.25rem;
+      }
+      #stackctrl-dashboard-sections .portal-benefits-section .benefits-grid {
+        display:block;
+        margin-top:2rem;
+      }
+      #stackctrl-dashboard-sections .benefits-list {
+        gap:1.5rem;
+        padding-bottom:0;
+      }
+      #stackctrl-dashboard-sections .portal-benefit {
+        grid-template-columns:34px minmax(0,1fr);
+        column-gap:.8rem;
+        padding-top:1.1rem;
+        opacity:1;
+        transform:none;
+      }
+      #stackctrl-dashboard-sections .portal-feature-image {
+        height:clamp(145px,57vw,240px);
+        margin-top:.9rem;
+      }
+      #stackctrl-dashboard-sections .benefits-image {
+        display:none;
+      }
+      #stackctrl-dashboard-sections .projects-showcase {
+        padding-inline:0;
+        border-right:0;
+        border-left:0;
+        border-radius:0;
+      }
+      #stackctrl-dashboard-sections .projects-showcase .section-title {
+        padding-inline:clamp(1.1rem,5vw,1.6rem);
+      }
+      #stackctrl-dashboard-sections .projects-grid {
+        display:flex;
+        flex-wrap:nowrap;
+        gap:clamp(.8rem,3.5vw,1.1rem);
+        margin-top:clamp(1.4rem,5vw,1.8rem);
+        padding:.75rem 1rem 1rem;
+        overflow-x:auto;
+        overflow-y:visible;
+        overscroll-behavior-x:contain;
+        -webkit-overflow-scrolling:touch;
+        scroll-snap-type:x mandatory;
+        scroll-behavior:smooth;
+        scrollbar-width:none;
+      }
+      #stackctrl-dashboard-sections .projects-grid::-webkit-scrollbar {
+        display:none;
+      }
+      #stackctrl-dashboard-sections .project-item {
+        flex:0 0 min(78vw,360px);
+        scroll-snap-align:center;
+      }
+      #stackctrl-dashboard-sections .projects-progress {
+        display:flex;
+        justify-content:center;
+        gap:7px;
+        padding-top:.15rem;
+      }
+      #stackctrl-dashboard-sections .projects-progress span {
+        display:block;
+        width:7px;
+        height:7px;
+        border-radius:50%;
+        background:rgba(255,255,255,.35);
+        cursor:pointer;
+      }
+      #stackctrl-dashboard-sections .projects-progress span.is-active {
+        width:20px;
+        border-radius:99px;
+        background:#ff993d;
+      }
+      #stackctrl-dashboard-sections .promo-container {
+        grid-template-columns:1fr;
+        gap:.85rem;
+      }
+      #stackctrl-dashboard-sections .promo-box {
+        aspect-ratio:auto;
+        min-height:190px;
+      }
+      #stackctrl-dashboard-sections .promo-text p {
+        max-width:none;
+      }
+    }
+    @media (prefers-reduced-motion:reduce) {
+      #stackctrl-dashboard-sections .portal-benefit {
+        transition:none;
+      }
+      #stackctrl-dashboard-sections .projects-grid {
+        scroll-behavior:auto;
+      }
+    }
+    @media (max-width:360px) {
+      #stackctrl-dashboard-sections .portal-benefits-section .container {
+        margin-inline:1rem;
+      }
+      #stackctrl-dashboard-sections .portal-benefit {
+        grid-template-columns:30px minmax(0,1fr);
+        gap:.65rem;
+      }
+      #stackctrl-dashboard-sections .portal-feature-image {
+        height:145px;
+      }
+    }
+    #stackctrl-dashboard-sections .portal-benefit {
+      grid-template-columns:minmax(0,1fr);
+      gap:0;
+      padding:1.25rem;
+      border:1px solid rgba(195,222,255,.2);
+      border-radius:18px;
+      background:linear-gradient(135deg,rgba(28,30,34,.82),rgba(16,20,28,.78) 45%,rgba(7,13,24,.88));
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.13),0 12px 32px rgba(0,0,0,.25);
+    }
+    #stackctrl-dashboard-sections .portal-benefit.is-active {
+      border-color:rgba(195,222,255,.2);
+    }
+    #stackctrl-dashboard-sections .portal-benefit .benefit-check {
+      display:none;
+    }
+    #stackctrl-dashboard-sections .portal-benefit .benefit-text {
+      grid-column:1;
+    }
+    @media (prefers-reduced-motion:reduce) {
+      #stackctrl-dashboard-sections .portal-benefit {
+        transition:none;
+      }
+    }
+    #stackctrl-dashboard-sections .portal-benefits-section {
+      padding:clamp(18px,2.4vw,34px) 0;
+    }
+    #stackctrl-dashboard-sections .section-title h2 {
+      font-size:clamp(1.3rem,2.2vw,1.8rem);
+    }
+    #stackctrl-dashboard-sections .section-title p {
+      margin-top:.45rem;
+      font-size:clamp(.76rem,.85vw,.88rem);
+    }
+    #stackctrl-dashboard-sections .benefits-grid {
+      grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);
+      gap:clamp(1.25rem,3vw,2.4rem);
+      margin-top:clamp(1.7rem,3vw,3rem);
+    }
+    #stackctrl-dashboard-sections .benefits-list {
+      gap:clamp(1.1rem,2.2vw,2rem);
+      padding-bottom:clamp(1.25rem,3vw,2.5rem);
+    }
+    #stackctrl-dashboard-sections .portal-benefit {
+      padding:.9rem;
+      border-radius:14px;
+    }
+    #stackctrl-dashboard-sections .benefit-text h4 {
+      font-size:clamp(.88rem,1vw,1rem);
+    }
+    #stackctrl-dashboard-sections .benefit-text p {
+      font-size:.78rem;
+      line-height:1.55;
+    }
+    #stackctrl-dashboard-sections .portal-feature-image {
+      height:clamp(100px,10vw,155px);
+      margin-top:.75rem;
+      border-radius:10px;
+    }
+    #stackctrl-dashboard-sections .benefits-image {
+      height:min(56vh,520px);
+      min-height:330px;
+      border-radius:16px;
+    }
+    #stackctrl-dashboard-sections .benefit-visual-label {
+      right:1rem;
+      bottom:.9rem;
+    }
+    #stackctrl-dashboard-sections .projects-showcase {
+      padding:clamp(1rem,1.8vw,1.5rem);
+      border-radius:18px;
+    }
+    #stackctrl-dashboard-sections .projects-grid {
+      gap:clamp(.65rem,1vw,.85rem);
+      margin-top:1rem;
+    }
+    #stackctrl-dashboard-sections .project-item {
+      border-radius:14px;
+    }
+    #stackctrl-dashboard-sections .project-media {
+      height:clamp(80px,9vw,115px);
+    }
+    #stackctrl-dashboard-sections .project-badge {
+      top:8px;
+      left:8px;
+      padding:.25rem .45rem;
+    }
+    #stackctrl-dashboard-sections .project-body {
+      padding:.7rem;
+    }
+    #stackctrl-dashboard-sections .project-head {
+      gap:.45rem;
+      margin-bottom:.45rem;
+    }
+    #stackctrl-dashboard-sections .project-icon {
+      flex-basis:28px;
+      width:28px;
+      height:28px;
+      border-radius:8px;
+    }
+    #stackctrl-dashboard-sections .project-icon img {
+      width:18px;
+      max-height:20px;
+    }
+    #stackctrl-dashboard-sections .project-item h4 {
+      font-size:clamp(.74rem,.85vw,.9rem);
+    }
+    #stackctrl-dashboard-sections .project-item p {
+      font-size:.68rem;
+    }
+    #stackctrl-dashboard-sections .project-automation {
+      margin-top:.55rem;
+      padding-top:.45rem;
+    }
+    #stackctrl-dashboard-sections .promo-grid-section {
+      padding:clamp(20px,3vw,36px) 0 0;
+    }
+    #stackctrl-dashboard-sections .promo-container {
+      gap:clamp(.7rem,1.2vw,1rem);
+      margin-top:1rem;
+    }
+    #stackctrl-dashboard-sections .promo-box {
+      aspect-ratio:2.1/1;
+      padding:clamp(12px,1.6vw,18px);
+      border-radius:13px;
+    }
+    #stackctrl-dashboard-sections .promo-text h3 {
+      margin-bottom:4px;
+      font-size:clamp(.9rem,1.1vw,1.2rem);
+    }
+    #stackctrl-dashboard-sections .promo-text p {
+      margin-bottom:6px;
+      font-size:clamp(.64rem,.72vw,.74rem);
+    }
+    #stackctrl-dashboard-sections .btn-link {
+      font-size:.66rem;
+    }
+    @media (min-width:769px) and (max-width:1100px) {
+      #stackctrl-dashboard-sections .benefits-grid {
+        grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);
+        gap:1.5rem;
+      }
+      #stackctrl-dashboard-sections .benefits-image {
+        min-height:300px;
+      }
+    }
+    @media (max-width:768px) {
+      #stackctrl-dashboard-sections .portal-benefits-section .container {
+        margin-inline:1rem;
+      }
+      #stackctrl-dashboard-sections .benefits-grid {
+        margin-top:1.5rem;
+      }
+      #stackctrl-dashboard-sections .benefits-list {
+        gap:1.1rem;
+      }
+      #stackctrl-dashboard-sections .portal-benefit {
+        padding:.85rem;
+      }
+      #stackctrl-dashboard-sections .portal-feature-image {
+        height:clamp(120px,48vw,190px);
+      }
+      #stackctrl-dashboard-sections .projects-showcase {
+        padding-block:1rem;
+      }
+      #stackctrl-dashboard-sections .projects-grid {
+        gap:.7rem;
+      }
+      #stackctrl-dashboard-sections .project-media {
+        height:100px;
+      }
+      #stackctrl-dashboard-sections .projects-grid .project-item {
+        flex-basis:min(72vw,310px);
+      }
+      #stackctrl-dashboard-sections .promo-container {
+        gap:.7rem;
+      }
+      #stackctrl-dashboard-sections .promo-box {
+        min-height:165px;
+        padding:14px;
+      }
+    }
+    @media (max-width:360px) {
+      #stackctrl-dashboard-sections .portal-feature-image {
+        height:120px;
+      }
+    }
+    #stackctrl-dashboard-sections .portal-benefits-section {
+      width:100%;
+      margin-inline:0;
+      overflow:visible;
+    }
+    #stackctrl-dashboard-sections .portal-benefits-section .benefits-image {
+      width:100%;
+      height:min(62vh,590px);
+      min-height:360px;
+      margin-top:14px;
+      margin-right:0;
+    }
+    #stackctrl-dashboard-sections .portal-benefit {
+      padding:1rem;
+    }
+    #stackctrl-dashboard-sections .portal-feature-image {
+      width:88%;
+      height:clamp(125px,11vw,168px);
+      margin-top:.9rem;
+    }
+  </style>
 </head>
 
 <body>
@@ -480,6 +2354,16 @@
                     <div class="solution-button-name">ProQ Pilot</div>
                     <div class="solution-button-category">Procurement</div>
                 </div>
+            </button>
+
+            <button class="solution-button" data-solution="cloudflare" data-name="Cloudflare" data-category="Resilience">
+                <div class="solution-button-icon"><img src="https://cdn.simpleicons.org/cloudflare/F38020" alt="Cloudflare" /></div>
+                <div class="solution-button-text"><div class="solution-button-name">Cloudflare</div><div class="solution-button-category">Resilience</div></div>
+            </button>
+
+            <button class="solution-button" data-solution="onepassword" data-name="1Password" data-category="Access">
+                <div class="solution-button-icon"><img src="https://cdn.simpleicons.org/1password/3B66BC" alt="1Password" /></div>
+                <div class="solution-button-text"><div class="solution-button-name">1Password</div><div class="solution-button-category">Access</div></div>
             </button>
 
             <button class="solution-button" data-solution="cisco" data-name="Cisco Duo" data-category="Security">
@@ -846,133 +2730,304 @@
             </section>
 
             <section class="solution-content-section active" data-solution="stackctrl">
-                <div class="solution-hero">
-                    <h1 class="solution-hero-title">StackCTRL: Measure. Control. Improve.</h1>
-                    <h2 class="solution-section-title" style="color: #ff6f00;">Your Ultimate IT Command Center</h2>
-                    <p class="solution-description">
-                        Managing your organization's IT infrastructure shouldn't be a guessing game. StackCTRL is our centralized, state-of-the-art client portal designed to give you total visibility and absolute control over your entire IT ecosystem. From real-time threat detection to proactive device management and license tracking, StackCTRL transforms complex security data into clear, actionable insights.
-                    </p>
+                <div class="liquid-stackctrl">
+                    <header class="liquid-platform-hero">
+                        <div>
+                            <span class="liquid-kicker">StackOps client platform</span>
+                            <h1>Stack<span>CTRL.</span></h1>
+                            <h2>One calm, connected view of the work behind your technology.</h2>
+                            <p>Experience the power of a fully managed Security Operations Center. Stack CTRL. transforms complex IT infrastructure into a simple, intuitive interface giving you total visibility and peace of mind without the enterprise overhead.</p>
+                            <ul class="liquid-chip-row" aria-label="StackCTRL platform areas">
+                                <li>Security posture</li><li>Identity &amp; access</li><li>Service health</li><li>Governance</li><li>Reporting</li>
+                            </ul>
+                        </div>
+                        <figure class="liquid-hero-media">
+                            <img src="Images/Content.png" alt="StackCTRL overview showing a unified operations and security dashboard" />
+                            <figcaption>Operational clarity, in one view</figcaption>
+                        </figure>
+                    </header>
+
+                    <div id="stackctrl-dashboard-sections">
+<section class="projects-showcase">
+            <div class="container">
+                <div class="section-title">
+                    <h2>Integrations</h2>
+                    <p>Everything you need in one platform</p>
                 </div>
 
-                <div class="solution-image-full">
-                    <img src="Images/StackCTRLPROMOl1a.png" alt="StackCTRL Dashboard Overview" style="border-radius: 38px; height: fit-content; border: 1px solid rgba(0, 110, 255, 0.2); object-fit: contain;" />
+                <div class="projects-grid">
+                    <article class="project-item">
+                        <div class="project-media">
+                            <img src="Images/CiscoD.png" alt="Cisco Duo MFA and zero trust access controls" onerror="this.onerror=null;this.src='Images/Screnshot2.png';">
+                            <span class="project-badge">Live</span>
+                        </div>
+                        <div class="project-body">
+                            <div class="project-head">
+                                <div class="project-icon"><img src="Images/DUO.png" alt="Cisco DUO"></div>
+                                <h4>Cisco DUO Licenses</h4>
+                            </div>
+                            <p>Enterprise Identity &amp; Access Management - Monitor active usage and license allocation.</p>
+                            <div class="project-automation">
+                                <span class="automation-label">Automation</span>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="project-item">
+                        <div class="project-media">
+                            <img src="https://images.unsplash.com/photo-1552664730-d307ca884978?auto=format&fit=crop&w=900&q=80" alt="Microsoft 365 security dashboard" onerror="this.onerror=null;this.src='Images/Screnshot2.png';">
+                            <span class="project-badge">Auto</span>
+                        </div>
+                        <div class="project-body">
+                            <div class="project-head">
+                                <div class="project-icon"><img src="Images/Microsoft-Solutions-Partner.png" alt="Microsoft"></div>
+                                <h4>Microsoft 365</h4>
+                            </div>
+                            <p>Proactive tenant security insights - Real-time security and health monitoring.</p>
+                            <div class="project-automation">
+                                <span class="automation-label">Auto-scan</span>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="project-item">
+                        <div class="project-media">
+                            <img src="https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=900&q=80" alt="Global edge network at night" onerror="this.onerror=null;this.src='Images/Screnshot2.png';">
+                            <span class="project-badge">Edge</span>
+                        </div>
+                        <div class="project-body">
+                            <div class="project-head">
+                                <div class="project-icon"><img src="Images/cloudflare.png" alt="Cloudflare"></div>
+                                <h4>Cloudflare</h4>
+                            </div>
+                            <p>Zero Trust network security - DNS, DDoS protection, and edge performance at every endpoint.</p>
+                            <div class="project-automation">
+                                <span class="automation-label">Threat block</span>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="project-item">
+                        <div class="project-media">
+                            <img src="https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=900&q=80" alt="Backup and recovery system" onerror="this.onerror=null;this.src='Images/Screnshot2.png';">
+                            <span class="project-badge">Guarded</span>
+                        </div>
+                        <div class="project-body">
+                            <div class="project-head">
+                                <div class="project-icon"><i class="fas fa-database"></i></div>
+                                <h4>Backup &amp; Recovery</h4>
+                            </div>
+                            <p>Automated protection - Ensure data safety with instant recovery capabilities.</p>
+                            <div class="project-automation">
+                                <span class="automation-label">Recovery</span>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="project-item">
+                        <div class="project-media">
+                            <img src="Images/1PasswordScreen.webp" alt="1Password login screen" onerror="this.onerror=null;this.src='Images/Screnshot2.png';">
+                            <span class="project-badge">Secure</span>
+                        </div>
+                        <div class="project-body">
+                            <div class="project-head">
+                                <div class="project-icon"><img src="Images/1password.webp" alt="1Password"></div>
+                                <h4>1Password</h4>
+                            </div>
+                            <p>Enterprise password management - Shared vaults, breach monitoring, and secure credential access.</p>
+                            <div class="project-automation">
+                                <span class="automation-label">Vault sync</span>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="project-item">
+                        <div class="project-media">
+                            <img src="Images/PowerBIDashboard.png" alt="Power BI dashboard with charts and reports" onerror="this.onerror=null;this.src='Images/Screnshot2.png';">
+                            <span class="project-badge">Live</span>
+                        </div>
+                        <div class="project-body">
+                            <div class="project-head">
+                                <div class="project-icon"><img src="Images/PowerBI.png" alt="Power BI"></div>
+                                <h4>Power BI</h4>
+                            </div>
+                            <p>Interactive reports and dashboards - Turn your operational data into clear, actionable insight.</p>
+                            <div class="project-automation">
+                                <span class="automation-label">Reporting</span>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="project-item whatsapp-integration-card">
+                        <div class="project-media whatsapp-integration-media" aria-hidden="true">
+                            <img src="https://botsense.io/media/uploads/whatsapp-api-education-uae-feature.webp" alt="" loading="lazy" referrerpolicy="no-referrer">
+                            <span class="project-badge">Emergency alerts</span>
+                        </div>
+                        <div class="project-body">
+                            <div class="project-head">
+                                <div class="project-icon"><i class="fa-brands fa-whatsapp" aria-label="WhatsApp"></i></div>
+                                <h4>WhatsApp Emergency Alerts</h4>
+                            </div>
+                            <p>Stay informed when critical security or service emergencies occur, with alerts delivered straight to WhatsApp.</p>
+                            <div class="project-automation">
+                                <span class="automation-label">Rapid response</span>
+                            </div>
+                        </div>
+                    </article>
                 </div>
+                <div class="projects-progress" aria-hidden="true"></div>
+            </div>
+        </section>
 
-                <section class="solution-how-better">
-                    <h2 class="solution-better-title">How we do it better</h2>
-                    <div class="solution-better-grid">
-                        <div>
-                            <span class="solution-number">01</span>
-                            <h3>Ironclad Security</h3>
-                            <p>Security isn't just a feature; it's the foundation.</p>
-                            <ul>
-                                <li>Portal access is heavily encrypted and protected by <strong>Microsoft Multi-Factor Authentication (MFA)</strong>.</li>
-                                <li>Every access request is rigorously verified, keeping your operational data strictly in authorized hands.</li>
-                            </ul>
-                        </div>
-
-                        <div>
-                            <span class="solution-number">02</span>
-                            <h3>Unified Visibility</h3>
-                            <p>Consolidate your entire IT landscape into a single, intuitive interface.</p>
-                            <ul>
-                                <li>Monitor identity health, device compliance, and network status from one screen.</li>
-                                <li>Say goodbye to juggling multiple disjointed security platforms.</li>
-                            </ul>
-                        </div>
-
-                        <div>
-                            <span class="solution-number">03</span>
-                            <h3>Proactive Intelligence</h3>
-                            <p>Stop threats before they start with real-time analytics.</p>
-                            <ul>
-                                <li>Live Security Operations Center (SOC) activity feeds.</li>
-                                <li>Automated risk scoring and actionable remediation steps.</li>
-                            </ul>
-                        </div>
-
-                        <div>
-                            <span class="solution-number">04</span>
-                            <h3>Simplified Asset Management</h3>
-                            <p>Keep track of your investments and compliance effortlessly.</p>
-                            <ul>
-                                <li>Monitor cloud storage usage and backup health instantly.</li>
-                                <li>Track software licenses and vendor agreements in real-time.</li>
-                            </ul>
-                        </div>
+<section class="portal-benefits-section" aria-labelledby="portal-benefits-title">
+            <div class="container">
+                <div class="section-title">
+                    <h2 id="portal-benefits-title">Why Choose Stack CTRL?</h2>
+                    <p>Enterprise-grade features designed for your success</p>
+                </div>
+                <div class="benefits-grid">
+                    <div class="benefits-list">
+                        <article class="portal-benefit is-active" data-benefit="0"><div class="benefit-check"><i class="fas fa-check"></i></div><div class="benefit-text"><h4>Unified Command Center</h4><p>Consolidate your entire IT footprint—from Microsoft 365 to Backup &amp; Recovery—into one simplified, high-performance portal.</p><img class="portal-feature-image" src="Images/Unified.png" alt="Business analytics dashboard with charts and metrics" onerror="this.onerror=null;this.src='Images/Screnshot2.png';"></div></article>
+                        <article class="portal-benefit" data-benefit="1"><div class="benefit-check"><i class="fas fa-check"></i></div><div class="benefit-text"><h4>Zero-Trust Peace of Mind</h4><p>Every user, device, and connection is continuously verified before access is granted - no implicit trust, ever - so your environment stays protected by design.</p><img class="portal-feature-image" src="Images/zero.png?auto=format&amp;object-fit=contain&amp;w=1100&amp;q=85" alt="Secure digital access and identity protection" onerror="this.onerror=null;this.src='Images/Screnshot2.png';"></div></article>
+                        <article class="portal-benefit" data-benefit="2"><div class="benefit-check"><i class="fas fa-check"></i></div><div class="benefit-text"><h4>Executive Decision Intelligence</h4><p>Stop guessing. Our dashboard provides actionable, real-time insights that allow you to make data-driven decisions in seconds.</p><img class="portal-feature-image" src="https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&amp;fit=crop&amp;w=1100&amp;q=85" alt="Business leaders reviewing performance intelligence" onerror="this.onerror=null;this.src='Images/Screnshot2.png';"></div></article>
+                        <article class="portal-benefit" data-benefit="3"><div class="benefit-check"><i class="fas fa-check"></i></div><div class="benefit-text"><h4>Live Defense Map <span>PRO</span></h4><p>Visualize every login, threat, and system health metric on a real-time map. Know exactly what's happening across your environment, the moment it happens.</p><img class="portal-feature-image" src="Images/Defense.png?auto=format&amp;fit=crop&amp;w=1100&amp;q=85" alt="Mobile phone displaying a responsive business dashboard" onerror="this.onerror=null;this.src='Images/Screnshot2.png';"></div></article>
+                        <article class="portal-benefit" data-benefit="4"><div class="benefit-check"><i class="fas fa-check"></i></div><div class="benefit-text"><h4>Project Transparency</h4><p>Follow your IT roadmap with total clarity. Track milestones, technical debt, and infrastructure upgrades through a transparent, live project tracker.</p><img class="portal-feature-image" src="https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?auto=format&amp;fit=crop&amp;w=1100&amp;q=85" alt="Mobile phone displaying a responsive business dashboard" onerror="this.onerror=null;this.src='Images/Screnshot2.png';"></div></article>
                     </div>
-                </section>
+                    <aside class="benefits-image" aria-label="Client portal live view">
+                        <img class="portal-static-visual" src="images/Yebo.png?auto=format&amp;fit=fill&amp;w=1800&amp;q=90" alt="Client portal analytics dashboard" onerror="this.onerror=null;this.src='Images/Screnshot2.png';">
+                        <p class="benefit-visual-label">StackCTRL portal / live view</p>
+                    </aside>
+                </div>
+            </div>
+        </section>
 
-                <section class="solution-use-cases">
-                    <div class="solution-use-cases-inner">
-                        <div>
-                            <h3>Complete Operational Control</h3>
-                            <p><strong>Cisco Duo License Monitoring:</strong><br>
-                            Never lose track of your security investments. Seamlessly monitor your purchased Cisco Duo licenses, track active usage, view your current edition tier, and see exactly how many seats you have remaining—all synced directly to your dashboard.</p>
-                            <p><strong>Real-Time Threat Response (SOC):</strong><br>
-                            Act instantly with a live activity feed. Alerts are automatically categorized by severity (Critical, High, Medium), so your IT team knows exactly what to prioritize and how to fix it.</p>
+                    <section class="liquid-alert-intelligence" aria-labelledby="liquid-alert-intelligence-title">
+                        <div class="liquid-section-head">
+                            <div><span class="liquid-kicker">Alert intelligence</span><h2 id="liquid-alert-intelligence-title">From signal to the right people.</h2></div>
+                            <p>A clear assisted path for reviewing alert context, prioritising the work, and escalating critical emergencies without losing the service picture around them.</p>
                         </div>
+                        <div class="liquid-alert-flow" aria-label="AI-assisted alerting flow">
+                            <article class="liquid-alert-step">
+                                <span class="liquid-alert-mark"><i class="fas fa-brain" aria-hidden="true"></i>01 / AI</span>
+                                <h3>Assist the alert review</h3>
+                                <p>AI helps our team review alerts and spot important context.</p>
+                            </article>
+                            <article class="liquid-alert-step">
+                                <span class="liquid-alert-mark"><i class="fas fa-layer-group" aria-hidden="true"></i>02 / StackCTRL</span>
+                                <h3>Prioritise in context</h3>
+                                <p>StackCTRL brings the alert together with the related security, service, and account context for the team to review and prioritise.</p>
+                            </article>
+                            <article class="liquid-alert-step">
+                                <span class="liquid-alert-mark"><i class="fab fa-whatsapp" aria-hidden="true"></i>03 / WhatsApp</span>
+                                <h3>Escalate emergencies</h3>
+                                <p>For critical security or service emergencies, WhatsApp alerts can keep the right people informed promptly and visibly.</p>
+                            </article>
+                        </div>
+                    </section>
 
-                        <div>
-                            <p><strong>Governance & Billing Hub:</strong><br>
-                            Maintain full compliance with built-in SLA monitoring and governance evidence tracking. Plus, keep your finances organized with direct access to your billing statements, invoices, and payment statuses.</p>
-                            <p><strong>Resilient Backup & Recovery:</strong><br>
-                            Data loss is not an option. Track storage usage and backup health across your entire cloud ecosystem to forecast future needs before you run out of space.</p>
-                        </div>
+<section class="promo-grid-section animate-on-scroll">
+            <div class="section-title">
+                <h2>Smarter capability layers</h2>
+                <p>Built around the workflows, intelligence, and service visibility that keep operations running smoothly across every team.</p>
+            </div>
+            <div class="promo-container">
+                <a href="contact.html" class="promo-box animate-on-scroll slide-in-left" style="background-image: linear-gradient(rgba(0,0,0,0.42), rgba(0,0,0,0.58)), url('https://images.unsplash.com/photo-1677442136019-21780ecad995?auto=format&fit=crop&w=1200&q=85')">
+                    <div class="promo-text">
+                        <h3>AI-Powered Chatbot</h3>
+                        <p>Ask for account updates, support guidance, and operational answers instantly with an AI assistant available around the clock.</p>
+                        <span class="btn-link">Open AI Assistant →</span>
                     </div>
-                </section>
-
-                <section class="solution-key-features">
-                    <div class="solution-features-container">
-                        <h2 class="solution-features-title">Dashboard Features & Modules</h2>
-                        <div class="solution-features-list">
-                            
-                            <div class="solution-feature-row">
-                                <div class="solution-feature-icon">
-                                    <i class="fas fa-users" style="font-size: 3rem; color: #006eff;"></i>
-                                </div>
-                                <div class="solution-feature-content">
-                                    <h4>Comprehensive Identity Protection</h4>
-                                    <p>Instantly track active users, internal vs. external accounts, and identify stale profiles. Keep a close watch on your most powerful accounts by automatically flagging excessive admin privileges and users operating without MFA.</p>
-                                </div>
-                            </div>
-
-                            <div class="solution-feature-row">
-                                <div class="solution-feature-icon">
-                                    <i class="fas fa-laptop-shield" style="font-size: 3rem; color: #006eff;"></i>
-                                </div>
-                                <div class="solution-feature-content">
-                                    <h4>Device & Application Governance</h4>
-                                    <p>Instantly see which company devices are fully encrypted, actively managed, and compliant with your corporate policies. Audit connected applications to flag those with excessive permissions or high-risk access levels.</p>
-                                </div>
-                            </div>
-
-                            <div class="solution-feature-row">
-                                <div class="solution-feature-icon">
-                                    <i class="fas fa-envelope-circle-check" style="font-size: 3rem; color: #006eff;"></i>
-                                </div>
-                                <div class="solution-feature-content">
-                                    <h4>Enterprise-Grade Email Security</h4>
-                                    <p>Automatically identify and categorize incoming threats like sophisticated Phishing attempts, Malware, and Spam. Discover exactly which users in your organization are being targeted to provide timely security intervention.</p>
-                                </div>
-                            </div>
-
-                            <div class="solution-feature-row">
-                                <div class="solution-feature-icon">
-                                    <img src="Images/cisco-duo.png" alt="Cisco Duo Licenses"/>
-                                </div>
-                                <div class="solution-feature-content">
-                                    <h4>License & Subscription Tracking</h4>
-                                    <p>Direct integration allows you to view your Cisco Duo license counts, monitor active usage, and verify your subscription tiers without leaving the portal.</p>
-                                </div>
-                            </div>
-
-                        </div>
+                </a>
+                <a href="contact.html" class="promo-box animate-on-scroll slide-in-top" style="background-image: linear-gradient(rgba(0,0,0,0.42), rgba(0,0,0,0.58)), url('https://images.unsplash.com/photo-1544197150-b99a580bb7a8?auto=format&fit=crop&w=1200&q=85')">
+                    <div class="promo-text">
+                        <h3>Network Performance Insights</h3>
+                        <p>Monitor bandwidth, latency, and connectivity health across every site and endpoint, so slowdowns get caught before they cost you.</p>
+                        <span class="btn-link">View network health →</span>
                     </div>
-                </section>
+                </a>
+                <a href="contact.html" class="promo-box animate-on-scroll slide-in-bottom" style="background-image: linear-gradient(rgba(0,0,0,0.42), rgba(0,0,0,0.58)), url('https://images.unsplash.com/photo-1554224155-6726b3ff858f?auto=format&fit=crop&w=1200&q=85')">
+                    <div class="promo-text">
+                        <h3>Billing &amp; Invoices</h3>
+                        <p>Review charges, payment status, renewal dates, and invoice history from one secure, simplified billing dashboard.</p>
+                        <span class="btn-link">Open billing centre →</span>
+                    </div>
+                </a>
+                <a href="contact.html" class="promo-box animate-on-scroll slide-in-right" style="background-image: linear-gradient(rgba(0,0,0,0.42), rgba(0,0,0,0.58)), url('https://images.unsplash.com/photo-1496181133206-80ce9b88a853?auto=format&fit=crop&w=1200&q=85')">
+                    <div class="promo-text">
+                        <h3>Asset &amp; Device Inventory</h3>
+                        <p>Keep a live, accurate record of every device, license, and endpoint across your business, so nothing falls through the cracks.</p>
+                        <span class="btn-link">View asset inventory →</span>
+                    </div>
+                </a>
+            </div>
+        </section>
+                    </div>
+                </div>
+            </section>
+
+            <section class="solution-content-section" data-solution="cloudflare">
+                <div class="solution-liquid cloudflare-liquid">
+                    <header class="liquid-platform-hero"><div><span class="liquid-kicker">StackOps implemented solution</span><h1>Cloud<span>flare.</span></h1><h2>A stronger digital front door, implemented around your business.</h2><p>StackOps implements Cloudflare as part of a resilient digital foundation, helping your public-facing services remain dependable while your teams stay focused on the work that moves the business forward.</p><ul class="liquid-chip-row" aria-label="Cloudflare business outcomes"><li>Reliable access</li><li>Digital trust</li><li>Resilient web presence</li><li>Performance confidence</li><li>Business continuity</li></ul></div><figure class="liquid-hero-media"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/5lMLoR7uU7biYVM97DBP9y/47dbff61fea02f284dce6c5904324040/Modernize-Security_hero.png" alt="Cloudflare security solution implemented by StackOps" /><figcaption>Protection that supports momentum</figcaption></figure></header>
+                    <section aria-labelledby="cloudflare-value-title"><div class="liquid-section-head"><div><span class="liquid-kicker">Why it matters</span><h2 id="cloudflare-value-title">Your online front door should feel dependable.</h2></div><p>When your website and digital services are dependable, customers can transact with confidence and teams can stay focused on the work that moves the business forward.</p></div><div class="liquid-connection-grid"><article class="liquid-connection"><div class="solution-logo-stage"><img src="https://cdn.simpleicons.org/cloudflare/F38020" alt="Cloudflare" loading="lazy" /></div><div><span class="liquid-kicker">Experience</span><h3>Ready when customers are</h3><p>Help make public-facing services feel responsive and available when people need them, protecting the experience your brand has earned.</p></div></article><article class="liquid-connection"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/7GWovytPpCbgqbiTrs4Tgs/90cbb74c86e10d8d387371806522d335/Everywhere-Security-Solution-Brief-Globe-RGB-06.png" alt="Cloudflare security platform overview" loading="lazy" /><div><span class="liquid-kicker">Confidence</span><h3>Protection with a business purpose</h3><p>Reduce the risk of online disruption so growth, campaigns, and everyday customer interactions have a more resilient foundation.</p></div></article><article class="liquid-connection"><img src="https://blog.cloudflare.com/content/images/2023/09/image2-11.png" alt="Cloudflare connectivity cloud overview" loading="lazy" /><div><span class="liquid-kicker">Visibility</span><h3>A clearer service conversation</h3><p>Keep the conversation centred on availability, trust, and the digital experience your business delivers&mdash;not the complexity behind it.</p></div></article></div></section>
+                    <section aria-labelledby="cloudflare-story-title"><div class="liquid-section-head"><div><span class="liquid-kicker">A StackOps delivery</span><h2 id="cloudflare-story-title">More confidence at every customer touchpoint.</h2></div><p>We bring Cloudflare into a wider StackOps solution so your public-facing services support the confidence people place in your company.</p></div><div class="liquid-story-ribbon"><article class="liquid-story-panel tall"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/5Z1Om0d4yo1VkQn3OHjxtK/124602866398392b6c22492a0f269a6a/Blueprint_after_ConnectivityCloud_440-2x__1_.png" alt="Cloudflare connectivity cloud supporting a StackOps-delivered solution" loading="lazy" /><div><h3>Protect the confidence you have built</h3><p>A dependable digital experience reinforces your reputation every time someone visits, signs in, or engages with your business online.</p></div></article><article class="liquid-story-panel"><img src="https://cf-assets.www.cloudflare.com/zkvhlag99gkb/3PiutZ0tTvG7uFxBiAARwl/1231223aacc84fc635b77450df48a4ec/image2.png" alt="Cloudflare connected security architecture" loading="lazy" /><div><h3>Make growth easier to support</h3><p>Build digital experiences with the confidence to meet changing demand without making everyday operations feel more complicated.</p></div></article><article class="liquid-story-panel"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/4uYCCVldxBmvEkQwCMDawg/7e15f9c11b066026820127129cd2a729/hero-2.png" alt="Cloudflare connectivity cloud overview" loading="lazy" /><div><h3>Keep the focus on the business</h3><p>Let your people concentrate on customers and progress, with a more resilient foundation supporting the services behind them.</p></div></article></div></section>
+                </div>
+            </section>
+
+            <section class="solution-content-section" data-solution="onepassword">
+                <div class="solution-liquid onepassword-liquid">
+                    <header class="liquid-platform-hero"><div><span class="liquid-kicker">StackOps implemented solution</span><h1>1<span>Password.</span></h1><h2>Safer access, implemented around how your team works.</h2><p>StackOps implements 1Password as part of a clearer access foundation&mdash;helping your team manage and share business access responsibly while keeping everyday work moving.</p><ul class="liquid-chip-row" aria-label="1Password business outcomes"><li>Stronger credentials</li><li>Safer sharing</li><li>Reduced sprawl</li><li>Team confidence</li><li>Built to grow</li></ul></div><figure class="liquid-hero-media"><img src="https://images.ctfassets.net/2h488pz7kgfv/3FNJVI6ah6TwMyzJWYNTZf/7ba9368e84c4117b464f030c2aa3d180/password-management-insights-dashboard-product-ui-1248x832.webp" alt="1Password access solution implemented by StackOps" /><figcaption>Access that feels considered</figcaption></figure></header>
+                    <section aria-labelledby="onepassword-value-title"><div class="liquid-section-head"><div><span class="liquid-kicker">The everyday advantage</span><h2 id="onepassword-value-title">Secure access works best when people will actually use it.</h2></div><p>A practical access experience helps employees make the safer choice in the flow of work, while giving the business more confidence in how important accounts are managed.</p></div><div class="liquid-connection-grid"><article class="liquid-connection"><div class="solution-logo-stage"><img src="https://cdn.simpleicons.org/1password/3B66BC" alt="1Password" loading="lazy" /></div><div><span class="liquid-kicker">Simplicity</span><h3>Make the secure choice the easy choice</h3><p>Give teams a clear, convenient home for business access so good security habits fit naturally into busy days.</p></div></article><article class="liquid-connection"><img src="https://images.ctfassets.net/3091ajzcmzlr/5IVIWRDdqGxk3KhhN5lNPr/6a73edde8a6668f3c93f42fc766d3bb6/_Users_andrewhill_Projects_blog.1password.com_content_articles_business-password-sharing_1password-groups.png" alt="1Password business groups dashboard" loading="lazy" /><div><span class="liquid-kicker">Control</span><h3>Share access with more confidence</h3><p>Move beyond informal credential sharing with a more thoughtful way for teams to collaborate around the access they need.</p></div></article><article class="liquid-connection"><img src="https://images.ctfassets.net/3091ajzcmzlr/1Ti5mwzLihvo8AFIiboR7y/b42a759b135fcc2a2837ada393313ba5/_Users_andrewhill_Projects_blog.1password.com_content_posts_2018_business-intro_team-vaults.jpg" alt="1Password team vaults" loading="lazy" /><div><span class="liquid-kicker">Continuity</span><h3>Keep access from becoming a bottleneck</h3><p>Reduce the disruption of scattered passwords and unclear ownership, helping work continue smoothly as roles and teams change.</p></div></article></div></section>
+                    <section aria-labelledby="onepassword-story-title"><div class="liquid-section-head"><div><span class="liquid-kicker">A StackOps delivery</span><h2 id="onepassword-story-title">A more composed way to protect business access.</h2></div><p>We bring 1Password into a wider StackOps solution so access remains responsible for the business, workable for the people using it, and ready for the next stage of growth.</p></div><div class="liquid-story-ribbon"><article class="liquid-story-panel tall"><img src="https://images.ctfassets.net/2h488pz7kgfv/3FNJVI6ah6TwMyzJWYNTZf/7ba9368e84c4117b464f030c2aa3d180/password-management-insights-dashboard-product-ui-1248x832.webp" alt="1Password business dashboard" loading="lazy" /><div><h3>Access with a sense of ownership</h3><p>Give people a dependable way to look after the credentials that keep projects, systems, and customer work moving.</p></div></article><article class="liquid-story-panel"><img src="https://images.ctfassets.net/3091ajzcmzlr/1Ti5mwzLihvo8AFIiboR7y/b42a759b135fcc2a2837ada393313ba5/_Users_andrewhill_Projects_blog.1password.com_content_posts_2018_business-intro_team-vaults.jpg" alt="1Password shared team vaults" loading="lazy" /><div><h3>Turn stronger habits into everyday practice</h3><p>Good security becomes more sustainable when it feels useful to the people doing the work&mdash;not like another obstacle.</p></div></article><article class="liquid-story-panel"><img src="https://images.ctfassets.net/3091ajzcmzlr/5IVIWRDdqGxk3KhhN5lNPr/6a73edde8a6668f3c93f42fc766d3bb6/_Users_andrewhill_Projects_blog.1password.com_content_articles_business-password-sharing_1password-groups.png" alt="1Password business group management" loading="lazy" /><div><h3>Support the next chapter</h3><p>As the company adds people, tools, and responsibilities, a clearer access foundation helps keep momentum intact.</p></div></article></div></section>
+                </div>
             </section>
 
             <section class="solution-content-section" data-solution="proqpilot">
+                <div class="proq-liquid">
+                    <header class="liquid-platform-hero">
+                        <div>
+                            <span class="liquid-kicker">StackOps procurement platform</span>
+                            <h1>ProQ <span>Pilot.</span></h1>
+                            <h2>Procurement with a clearer route from request to ready-to-work.</h2>
+                            <p>ProQ Pilot brings product discovery, approval, supplier coordination, purchasing, fulfilment, payment visibility, and lifecycle context into one procurement journey for growing teams.</p>
+                            <ul class="liquid-chip-row" aria-label="ProQ Pilot platform areas"><li>Product discovery</li><li>Requests &amp; approvals</li><li>Quotes &amp; orders</li><li>Fulfilment</li><li>Payment visibility</li><li>Lifecycle support</li></ul>
+                        </div>
+                        <figure class="liquid-hero-media"><img src="Images/StoreFront.png" alt="ProQ Pilot storefront and procurement platform visual" /><figcaption>From request to delivery</figcaption></figure>
+                    </header>
+
+                    <section aria-labelledby="proq-journey-title">
+                        <div class="liquid-section-head"><div><span class="liquid-kicker">Purchasing in motion</span><h2 id="proq-journey-title">A considered path for every purchase.</h2></div><p>Give people a guided procurement route without taking away the operational detail required for an accountable buying decision.</p></div>
+                        <div class="proq-journey">
+                            <div class="proq-journey-list">
+                                <article class="proq-journey-step"><span>01 / DISCOVER</span><h3>Curated catalogues and comparisons</h3><p>Help teams find business-ready equipment, accessories, and technology options with a focused catalogue and a clearer path to a suitable choice.</p></article>
+                                <article class="proq-journey-step"><span>02 / ALIGN</span><h3>Requests, quotes, and approvals</h3><p>Capture what is needed, compare options, and keep approval-ready detail connected to the quote and purchasing decision.</p></article>
+                                <article class="proq-journey-step"><span>03 / DELIVER</span><h3>Ordering through to readiness</h3><p>Coordinate ordering, supplier activity, delivery tracking, onboarding, and the practical preparation needed to put equipment to work.</p></article>
+                                <article class="proq-journey-step"><span>04 / SUPPORT</span><h3>Hardware and lifecycle context</h3><p>Keep repairs, accessories, hardware work, and future device needs connected to the procurement history they belong to.</p></article>
+                            </div>
+                            <div class="proq-journey-visuals" aria-label="ProQ Pilot procurement platform views">
+                                <figure><img src="Images/MoreProqPilot.png" alt="ProQ Pilot procurement platform interface" loading="lazy" /></figure>
+                                <figure><img src="Images/Accesories.png" alt="Technology accessories for procurement" loading="lazy" /></figure>
+                                <figure><img src="Images/Hardwarefix.png" alt="Hardware repair and service work" loading="lazy" /></figure>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section aria-labelledby="proq-views-title">
+                        <div class="liquid-section-head"><div><span class="liquid-kicker">Platform views</span><h2 id="proq-views-title">Procurement that remains useful after checkout.</h2></div><p>A procurement platform can keep the commercial and operational parts of a technology purchase in one coherent record.</p></div>
+                        <div class="liquid-story-ribbon">
+                            <article class="liquid-story-panel tall"><img src="Images/proqpilotsignIn.png" alt="ProQ Pilot sign in experience" loading="lazy" /><div><h3>A secure place to start</h3><p>Give approved users a composed point of entry to the purchasing workflow and the information behind active procurement.</p></div></article>
+                            <article class="liquid-story-panel"><img src="Images/Onboarding procurement.png" alt="Procurement onboarding materials" loading="lazy" /><div><h3>Onboarding, prepared</h3><p>Connect purchases to the practical work of equipping and preparing people for a productive first day.</p></div></article>
+                            <article class="liquid-story-panel"><img src="Images/Procurement.webp" alt="Procurement process visual" loading="lazy" /><div><h3>Commercial context, retained</h3><p>Keep the request, quote, order, fulfilment, and lifecycle story closer together after the buying decision is made.</p></div></article>
+                        </div>
+                    </section>
+
+                    <section class="proq-payment" aria-labelledby="proq-payment-title">
+                        <div><span class="liquid-kicker">Payment capability</span><div class="stitch-wordmark" aria-label="Stitch">stitch</div><h2 id="proq-payment-title">Payments in the procurement flow.</h2><p>ProQ Pilot can present payment initiation, status, and reconciliation as part of a documented procurement journey—so payment activity remains easy to understand alongside the order it supports.</p></div>
+                        <ol class="proq-payment-flow"><li><b>01 / Ready</b>Confirm the approved request, supplier, and payable order context.</li><li><b>02 / Initiated</b>Record payment initiation and status against the relevant procurement activity.</li><li><b>03 / Reconciled</b>Keep completion details available with the order and invoice record.</li></ol>
+                    </section>
+                </div>
+            </section>
+
+            <section class="solution-content-section" data-solution="proqpilot-legacy" hidden>
                 <div class="solution-hero">
                     <h1 class="solution-hero-title">ProQ Pilot: Unified IT Procurement for Growing Businesses</h1>
                     <h2 class="solution-section-title">Premium hardware, digital services, security, and licensing in one place</h2>
@@ -1408,6 +3463,81 @@
                     }
                 });
             
+            const stackctrlBenefitSteps = [...document.querySelectorAll('#stackctrl-dashboard-sections .portal-benefit')];
+            if (stackctrlBenefitSteps.length) {
+                const updateStackctrlBenefit = () => {
+                    if (window.matchMedia('(max-width: 768px)').matches) return;
+                    const anchor = window.innerHeight * 0.48;
+                    let active = 0, closestDistance = Infinity;
+                    stackctrlBenefitSteps.forEach((step, index) => {
+                        const box = step.getBoundingClientRect();
+                        const distance = Math.abs(box.top + box.height / 2 - anchor);
+                        if (distance < closestDistance) { closestDistance = distance; active = index; }
+                    });
+                    stackctrlBenefitSteps.forEach((step, index) => step.classList.toggle('is-active', index === active));
+                };
+                let updateQueued = false;
+                const queueUpdate = () => {
+                    if (updateQueued) return;
+                    updateQueued = true;
+                    window.requestAnimationFrame(() => { updateStackctrlBenefit(); updateQueued = false; });
+                };
+                window.addEventListener('scroll', queueUpdate, { passive: true });
+                window.addEventListener('resize', queueUpdate);
+                queueUpdate();
+            }
+            (() => {
+                const showcase = document.querySelector('#stackctrl-dashboard-sections .projects-showcase');
+                const rail = showcase && showcase.querySelector('.projects-grid');
+                const dotsWrap = showcase && showcase.querySelector('.projects-progress');
+                if (!rail || !dotsWrap) return;
+                const cards = [...rail.querySelectorAll('.project-item')];
+                if (cards.length < 2) return;
+                const mobile = window.matchMedia('(max-width: 768px)');
+                const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+                let active = 0, visible = false, autoTimer = null, resumeTimer = null, settleTimer = null, dots = [];
+                const paint = index => { active = index; dots.forEach((dot, i) => dot.classList.toggle('is-active', i === index)); };
+                const goTo = (index, behavior) => {
+                    index = (index % cards.length + cards.length) % cards.length;
+                    const card = cards[index];
+                    rail.scrollTo({ left: Math.max(0, card.offsetLeft - (rail.clientWidth - card.offsetWidth) / 2), behavior: behavior || 'smooth' });
+                    paint(index);
+                };
+                const stopAuto = () => { clearInterval(autoTimer); autoTimer = null; };
+                const startAuto = () => {
+                    stopAuto();
+                    if (!mobile.matches || reducedMotion.matches || !visible) return;
+                    autoTimer = setInterval(() => goTo(active + 1), 4500);
+                };
+                const pauseAuto = () => { stopAuto(); clearTimeout(resumeTimer); resumeTimer = setTimeout(startAuto, 7000); };
+                dots = cards.map((_, index) => {
+                    const dot = document.createElement('span');
+                    dot.addEventListener('click', () => { goTo(index); pauseAuto(); });
+                    dotsWrap.appendChild(dot);
+                    return dot;
+                });
+                rail.addEventListener('scroll', () => {
+                    clearTimeout(settleTimer);
+                    settleTimer = setTimeout(() => {
+                        const center = rail.scrollLeft + rail.clientWidth / 2;
+                        let nearest = 0, distance = Infinity;
+                        cards.forEach((card, index) => {
+                            const nextDistance = Math.abs(card.offsetLeft + card.offsetWidth / 2 - center);
+                            if (nextDistance < distance) { distance = nextDistance; nearest = index; }
+                        });
+                        paint(nearest);
+                    }, 80);
+                }, { passive: true });
+                ['pointerdown', 'touchstart', 'wheel'].forEach(name => rail.addEventListener(name, pauseAuto, { passive: true }));
+                new IntersectionObserver(entries => { visible = entries[0].isIntersecting; visible ? startAuto() : stopAuto(); }, { threshold: 0.25 }).observe(showcase);
+                const applyMode = () => {
+                    if (mobile.matches) { goTo(active, 'auto'); startAuto(); }
+                    else { stopAuto(); clearTimeout(resumeTimer); rail.scrollTo({ left: 0 }); paint(0); }
+                };
+                paint(0); applyMode(); mobile.addEventListener('change', applyMode);
+                window.addEventListener('resize', () => { if (mobile.matches) goTo(active, 'auto'); }, { passive: true });
+            })();
+
             // Update copyright year
             document.getElementById('copyright-year').textContent = new Date().getFullYear();
         });
@@ -1417,10 +3547,3 @@
     </div>
 </body>
 </html>
-
-
-
-
-
-
-

@@ -3,11 +3,11 @@
     display: flex;
     gap: 40px;
     padding: 22px 24px;
-    max-width: 1400px;
+    width: calc(100% - 48px);
+    max-width: 1760px;
     margin: 0 auto;
     min-height: auto;
     position: relative;
-    margin-left: 40px;
     align-items: flex-start;
 }
 
@@ -445,11 +445,11 @@
 
 @media (min-width: 1201px) and (max-width: 1600px) {
     .solutions-wrapper {
-        max-width: 1180px;
+        width: calc(100% - 48px);
+        max-width: 1760px;
         gap: 28px;
         padding: 18px 20px;
-        margin-left: auto;
-        margin-right: auto;
+        margin: 0 auto;
     }
 
     .solutions-sidebar {

@@ -3917,8 +3917,10 @@ form .glow-wrap .link-content:hover {
     }
 
     body:has(.solutions-wrapper) .solutions-wrapper {
-        zoom: 0.8;
-        margin-left: clamp(1rem, 12vw, 14rem);
+        /* Keep the selector/content pair in the real viewport coordinate system.
+           Scaling and a forced left offset made the right content edge unreachable. */
+        zoom: 1;
+        margin-left: auto;
         margin-right: auto;
     }
 
