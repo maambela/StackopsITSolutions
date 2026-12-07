@@ -75,7 +75,7 @@
         return { label: /inactive|error|unavailable/i.test(card.status) ? 'Review' : 'Available', tone: 'neutral' };
     }
     function title(text, glyph, back = true) {
-        return `<div class="phone-page-heading">${back ? '<button type="button" class="phone-icon-button" data-phone-action="back" aria-label="Back to overview">' + icon('fa-arrow-left') + '</button>' : ''}${icon(glyph)}<h1 tabindex="-1">${esc(text)}</h1></div>`;
+        return `<div class="phone-page-heading">${back ? '<button type="button" class="phone-icon-button" data-phone-action="back" aria-label="Back to overview">' + icon('fa-arrow-left') + '</button>' : ''}${icon(glyph)}<h1 tabindex="-1">${esc(text)}</h1>${text === 'Overview' ? '<img class="phone-overview-sunbird-logo" src="Images/Sunbird.png" alt="Sunbird">' : ''}</div>`;
     }
     function renderHome() {
         const totals = counts();
