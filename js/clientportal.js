@@ -12833,7 +12833,7 @@ function updatePortalMobileDomainSummary() {
     setText('mobile-total-devices', totalDevices);
     setText('mobile-total-apps', totalApps);
     setText('mobile-total-storage', totalStorage);
-
+    window.StackMobile?.refresh();
 }
 function displayCurrentProject() {
     // The responsive workspace is a complete service list, not a clipped
@@ -20712,6 +20712,7 @@ function formatPortalMobileAlertTime(timestamp) {
 }
 
 function renderPortalMobileAlerts(items = [], options = {}) {
+    window.StackMobile?.setAlerts(items, options);
     const list = document.getElementById('portal-mobile-alerts-list');
     if (!list) return;
     if (options.error) {
@@ -20824,18 +20825,19 @@ async function refreshPortalMobileDashboard() {
     syncPortalMobileUserName(); renderPortalMobileQuickActions();
     const refreshId = ++portalMobileDashboardRefreshId;
     setPortalMobileDashboardLoading(true);
+    window.StackMobile?.setLoading();
 
     const [reportsResult, securityResult] = await Promise.allSettled([
-        fetchSunbirdReportsData('30d'),
+        isPortalPhoneLayout() ? Promise.resolve(null) : fetchSunbirdReportsData('30d'),
         cachedSunbirdSecurityData ? Promise.resolve(cachedSunbirdSecurityData) : fetchSunbirdSecurityEventsData()
     ]);
 
     if (refreshId !== portalMobileDashboardRefreshId) return;
 
-    if (reportsResult.status === 'fulfilled') {
+    if (reportsResult.status === 'fulfilled' && reportsResult.value) {
         const reports = reportsResult.value;
         renderPortalMobileHealth(getSunbirdReportIntelligence(reports).health);
-    } else {
+    } else if (!isPortalPhoneLayout()) {
         console.warn('[Mobile Portal] Report health unavailable:', reportsResult.reason?.message);
         renderPortalMobileHealthUnavailable();
     }
