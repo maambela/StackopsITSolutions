@@ -638,6 +638,14 @@ box-shadow:
   transition: transform 0.35s ease;
 }
 
+.menu-platform-logo
+{
+  width: clamp(6px, 1vw, 4px);
+  height: clamp(3px, 2vw, 4px);
+  display: block;
+  object-fit: contain;
+  object-position: center;
+}
 
 
 /* -------------------------------

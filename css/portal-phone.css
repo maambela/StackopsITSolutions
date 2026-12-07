@@ -5,7 +5,7 @@
   body.phone-workspace-ready #dashboard-section { padding: calc(52px + env(safe-area-inset-top)) 0 max(22px, env(safe-area-inset-bottom)) !important; min-height: 100dvh; }
   body.phone-workspace-ready #dashboard-section .site-header {
     display: grid !important; grid-template-columns: 44px 1fr 44px; grid-template-rows: 52px;
-    align-items: center; gap: 0 8px; height: calc(52px + env(safe-area-inset-top)) !important; min-height: calc(52px + env(safe-area-inset-top));
+    align-items: center; gap: 0 8px; height: calc(52px + env(safe-area-inset-top)) !important; min-height: calc(52px + env(safe-area-inset-top)); box-sizing: border-box;
     padding: env(safe-area-inset-top) 12px 0 !important; background: #100e0d !important; border: 0 !important;
     top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; margin: 0 !important;
     border-radius: 0 !important; box-shadow: none !important; transform: none !important; backdrop-filter: none !important;
@@ -153,7 +153,7 @@
     box-shadow: 10px 16px 35px #0009, inset 0 .5px 1px rgba(255,255,255,.452);
   }
   body.phone-workspace-ready .phone-menu-item {
-    border: 1px solid rgba(255,255,255,.12);
+    border: 1px solid rgba(255,255,255,.1);
     border-radius: 16px;
     margin-bottom: 4px;
   }
@@ -183,13 +183,14 @@
   body.phone-workspace-ready .phone-alert-card,
   body.phone-workspace-ready .phone-finding-detail,
   body.phone-workspace-ready .phone-evidence-tabs button,
-  body.phone-workspace-ready .phone-evidence-records details {
-    border: 1px solid rgba(255,255,255,.16);
-    box-shadow: 0 4px 12px rgba(0,0,0,.32), inset 0 .5px 1px rgba(255,255,255,.18), inset 0 -.5px 1px rgba(0,0,0,.12);
+  body.phone-workspace-ready .phone-evidence-records details,
+  body.phone-workspace-ready #phone-full-toolbar button {
+    border: 1px solid rgba(255,255,255,.1);
+    box-shadow: 0 4px 12px rgba(0,0,0,.32), inset 0 .5px 1px rgba(255,255,255,.1), inset 0 -.5px 1px rgba(0,0,0,.12);
   }
   body.phone-workspace-ready .mobile-nav {
-    border: 1px solid rgba(255,255,255,.14) !important;
-    box-shadow: 6px 10px 24px rgba(0,0,0,.65), inset 0 .5px 1px rgba(255,255,255,.16) !important;
+    border: 1px solid rgba(255,255,255,.1) !important;
+    box-shadow: 6px 10px 24px rgba(0,0,0,.65), inset 0 .5px 1px rgba(255,255,255,.1) !important;
   }
 }
 @media (max-width: 350px) {
