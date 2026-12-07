@@ -105,7 +105,7 @@
   .phone-evidence-records details { border: 1px solid var(--phone-line); border-radius: 7px; margin-bottom: 8px; background: #171614; overflow: hidden; }
   .phone-evidence-records summary { padding: 14px 10px; color: #d6d1ca; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
   .phone-evidence-records pre { max-width: 100%; overflow: auto; padding: 12px; margin: 0; border-top: 1px solid #40382f; color: #d6c5b0; font-size: 11px; line-height: 1.6; max-height: 360px; }
-  body.phone-workspace-ready .mobile-nav { left: 10px !important; right: auto !important; top: calc(58px + env(safe-area-inset-top)) !important; width: min(282px,85vw) !important; max-height: calc(100dvh - 80px - env(safe-area-inset-top)); height: auto !important; border-radius: 11px !important; border: 1px solid #514334; background: linear-gradient(130deg,#272624,#111110) !important; padding: 8px !important; transform: translateX(calc(-100% - 20px)) !important; z-index: 1302 !important; box-shadow: 10px 16px 35px #0009 !important; }
+  body.phone-workspace-ready .mobile-nav { left: 10px !important; right: auto !important; top: calc(54px + env(safe-area-inset-top)) !important; width: min(282px,85vw) !important; max-height: calc(100dvh - 80px - env(safe-area-inset-top)); height: auto !important; border-radius: 11px !important; border: 1px solid #514334; background: linear-gradient(130deg,#272624,#111110) !important; padding: 8px !important; transform: translateX(calc(-100% - 20px)) !important; z-index: 1302 !important; box-shadow: 10px 16px 35px #0009 !important; }
   body.phone-workspace-ready .mobile-nav.active { left: 10px !important; right: auto !important; transform: translateX(0) !important; }
   body.phone-workspace-ready .mobile-nav-overlay { z-index: 1301 !important; backdrop-filter: none !important; }
   body.phone-workspace-ready .mobile-nav-content { gap: 0 !important; padding: 5px 0 !important; }
@@ -174,6 +174,23 @@
   }
   .phone-finding-status { border-radius: 12px; }
   #phone-full-toolbar button { min-height: 44px; border: 1px solid rgba(255,255,255,.3); border-radius: 16px; padding: 8px 10px; background: linear-gradient(135deg,rgba(255,255,255,.12),rgba(255,255,255,.04)); }
+  body.phone-workspace-ready .phone-stat,
+  body.phone-workspace-ready .phone-domain-row,
+  body.phone-workspace-ready .phone-quick-actions button,
+  body.phone-workspace-ready .phone-status-list,
+  body.phone-workspace-ready .phone-full-link,
+  body.phone-workspace-ready .phone-alert-filters,
+  body.phone-workspace-ready .phone-alert-card,
+  body.phone-workspace-ready .phone-finding-detail,
+  body.phone-workspace-ready .phone-evidence-tabs button,
+  body.phone-workspace-ready .phone-evidence-records details {
+    border: 1px solid rgba(255,255,255,.16);
+    box-shadow: 0 4px 12px rgba(0,0,0,.32), inset 0 .5px 1px rgba(255,255,255,.18), inset 0 -.5px 1px rgba(0,0,0,.12);
+  }
+  body.phone-workspace-ready .mobile-nav {
+    border: 1px solid rgba(255,255,255,.14) !important;
+    box-shadow: 6px 10px 24px rgba(0,0,0,.65), inset 0 .5px 1px rgba(255,255,255,.16) !important;
+  }
 }
 @media (max-width: 350px) {
   .phone-domain-row { gap: 7px; padding: 10px 9px; }
