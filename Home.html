@@ -2146,8 +2146,8 @@
 
     .right-section .menu-grid > .menu-item:hover,
     .right-section .menu-grid > .menu-item:focus-visible {
-      transform: none !important;
-      animation: homepage-tile-glow 1.6s ease-in-out infinite !important;
+      transform: translateY(-8px) scale(1.02);
+      animation: homepage-menu-button-wobble 0.78s ease-out, homepage-tile-glow 1.6s ease-in-out infinite !important;
     }
 
     .right-section .menu-grid > .menu-platform[href="https://proqpilot.com"] {
@@ -2171,6 +2171,14 @@
       object-position: center;
     }
 
+    @keyframes homepage-menu-button-wobble {
+      0% { transform: translateY(-8px) scale(1.02) rotate(0); }
+      22% { transform: translateY(-12px) scale(1.075, 0.94) rotate(-2.2deg); }
+      46% { transform: translateY(-7px) scale(0.975, 1.035) rotate(2deg); }
+      68% { transform: translateY(-10px) scale(1.025, 0.985) rotate(-1deg); }
+      100% { transform: translateY(-8px) scale(1.02) rotate(0); }
+    }
+
     @keyframes homepage-tile-glow {
       0%, 100% {
         box-shadow:
@@ -2190,6 +2198,7 @@
       .right-section .menu-grid > .menu-item:hover,
       .right-section .menu-grid > .menu-item:focus-visible {
         animation: none !important;
+        transform: none !important;
         box-shadow: 0 0 18px rgba(var(--tile-glow-start), 0.8), 0 0 30px rgba(var(--tile-glow-end), 0.6);
       }
     }
