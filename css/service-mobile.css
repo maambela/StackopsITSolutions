@@ -1,0 +1,685 @@
+/* Service-page mobile refinement. Desktop keeps the existing layout. */
+@media (max-width: 768px) {
+  body.service-page {
+    --rail-card: min(78vw, 520px);
+    --rail-gap: 14px;
+  }
+
+  html,
+  body.service-page {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  body.service-page .solutions-wrapper {
+    width: 100vw;
+    max-width: 100vw;
+    margin: 0 auto;
+    padding: 16px 0 28px;
+    text-align: center;
+  }
+
+  body.service-page .solutions-mobile-toggle {
+    width: min(100% - 24px, 340px);
+    min-height: 44px;
+    margin: 0 auto 20px;
+    padding: 10px 16px;
+    border: 0;
+    border-radius: 28px;
+    background: linear-gradient(135deg, rgba(255,255,255,.13), rgba(255,255,255,.025) 52%), rgba(13,18,25,.62);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    backdrop-filter: blur(24px) saturate(160%);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.38), inset 0 -1px 1px rgba(255,255,255,.06), 0 8px 22px rgba(0,0,0,.3), 0 0 16px rgba(0,110,255,.14);
+    font-size: .78rem;
+  }
+
+  body.service-page .solutions-mobile-toggle.active {
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.45), 0 8px 25px rgba(0,0,0,.35), 0 0 20px rgba(0,110,255,.23);
+  }
+
+  body.service-page .solutions-sidebar {
+    left: 0;
+    right: 0;
+    top: 70px;
+    width: min(100% - 24px, 340px);
+    max-height: min(470px, calc(100dvh - 160px));
+    margin: 0 auto;
+    padding: 12px;
+    gap: 8px;
+    border: 0;
+    border-radius: 28px;
+    background: linear-gradient(135deg, rgba(255,255,255,.1), rgba(255,255,255,.025)), rgba(12,16,23,.9);
+    -webkit-backdrop-filter: blur(28px) saturate(160%);
+    backdrop-filter: blur(28px) saturate(160%);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.28), 0 20px 50px rgba(0,0,0,.48), 0 0 24px rgba(0,110,255,.12);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  body.service-page .solutions-sidebar .solution-button {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) 32px;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    min-height: 52px;
+    padding: 8px 12px;
+    border: 0 !important;
+    border-radius: 22px;
+    text-align: center;
+    transform: none !important;
+    background: linear-gradient(135deg, rgba(255,255,255,.105), rgba(255,255,255,.025)) !important;
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.22), 0 4px 10px rgba(0,0,0,.12) !important;
+  }
+
+  body.service-page .solutions-sidebar .solution-button.active,
+  body.service-page .solutions-sidebar .solution-button:hover {
+    background: linear-gradient(135deg, rgba(70,145,255,.2), rgba(255,255,255,.055)) !important;
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.38), 0 0 15px rgba(0,110,255,.28), 0 6px 14px rgba(0,0,0,.2) !important;
+    animation: none !important;
+  }
+
+  body.service-page .solutions-mobile-toggle:focus-visible,
+  body.service-page .solutions-sidebar .solution-button:focus-visible {
+    outline: 2px solid #a6d4ff;
+    outline-offset: 3px;
+  }
+
+  body.service-page .solutions-sidebar .solution-button-icon {
+    width: 32px;
+    min-width: 0;
+    height: 32px;
+    padding: 2px;
+    flex: none;
+  }
+
+  body.service-page .solutions-sidebar .solution-button-icon img {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: contain;
+  }
+
+  body.service-page .solutions-sidebar .solution-button-text {
+    left: 0;
+    min-width: 0;
+    align-items: center;
+  }
+
+  body.service-page .solutions-sidebar .solution-button-name {
+    font-size: .78rem;
+    line-height: 1.25;
+  }
+
+  body.service-page .solutions-sidebar .solution-button-category {
+    font-size: .58rem;
+    line-height: 1.3;
+    letter-spacing: .06em;
+    margin-top: 3px;
+  }
+
+  /* Center the page's content, including the partner-specific solution views. */
+  body.service-page .solutions-content {
+    width: 100vw;
+    min-width: 0;
+    margin-inline: auto;
+  }
+
+  /* Remove nested horizontal inset from rail-owning containers so the
+     viewport-edge margin calculation is not compounded by legacy padding. */
+  body.service-page .solution-content-section :is(
+    .solution-how-better,
+    .solution-use-cases,
+    .solution-key-features,
+    .solution-features-container,
+    .projects-showcase,
+    .projects-showcase .container,
+    .portal-benefits-section,
+    .portal-benefits-section .container,
+    .benefits-grid,
+    .promo-grid-section,
+    .liquid-stackctrl section,
+    .cloudflare-liquid > section,
+    .onepassword-liquid > section,
+    .proq-liquid > section
+  ) {
+    max-width: 100vw;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+
+  body.service-page .solution-content-section :is(h1,h2,h3,h4,p,figcaption,.section-title),
+  body.service-page .stackops-site-footer {
+    text-align: center !important;
+  }
+
+  body.service-page .solution-content-section :is(h1,h2,h3,h4,p,figure,.solution-description,.solution-feature-icon,.portal-feature-image,.liquid-benefit img) {
+    margin-inline: auto;
+  }
+
+  body.service-page .solution-content-section :is(.liquid-chip-row,.liquid-alert-mark,.liquid-kicker--with-icon,.project-head,.project-automation,.solution-sub-item) {
+    justify-content: center;
+  }
+
+  body.service-page .solution-content-section :is(.solution-feature-row,.liquid-section-head) {
+    align-items: center;
+    text-align: center;
+  }
+
+  body.service-page .solution-content-section .liquid-section-head {
+    flex-direction: column;
+  }
+
+  body.service-page .solution-content-section :is(.solution-feature-content,.benefit-text,.promo-text) {
+    width: 100%;
+    min-width: 0;
+    text-align: center;
+  }
+
+  body.service-page .solution-content-section .liquid-hero-media figcaption {
+    left: 50%;
+    right: auto;
+    width: max-content;
+    max-width: calc(100% - 24px);
+    transform: translateX(-50%);
+  }
+
+  body.service-page #stackctrl-dashboard-sections .portal-feature-image {
+    margin-inline: auto;
+  }
+
+  body.service-page .stackops-site-footer {
+    margin-inline: auto;
+  }
+
+  body.service-page .stackops-footer-logo {
+    justify-self: stretch;
+    text-align: center;
+  }
+
+  body.service-page .stackops-footer-logo img,
+  body.service-page .stackops-footer-logo p {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+
+  body.service-page .stackops-footer-socials {
+    justify-content: center;
+  }
+
+  /* Make each solution's repeated content a full-bleed, independently swiped rail. */
+  body.service-page .solution-content-section :is(
+    .solution-better-grid,
+    .solution-use-cases-inner,
+    .solution-features-list,
+    .liquid-benefit-selector,
+    .projects-grid,
+    .benefits-list,
+    .promo-container,
+    .liquid-connection-grid,
+    .liquid-story-ribbon,
+    .proq-journey-list,
+    .proq-journey-visuals,
+    .proq-payment-flow
+  ) {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: var(--rail-gap);
+    width: 100vw;
+    max-width: 100vw;
+    margin: 0;
+    margin-left: calc(50% - 50vw);
+    margin-right: 0;
+    padding: 8px 0 18px;
+    box-sizing: border-box;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x mandatory;
+    scroll-behavior: smooth;
+    scroll-padding-inline: 0;
+    scrollbar-width: none;
+  }
+
+  /* Integrations-style equal spacers let the first and every subsequent
+     card occupy the exact viewport centre while exposing both neighbours. */
+  body.service-page .solution-content-section :is(
+    .solution-better-grid,
+    .solution-use-cases-inner,
+    .solution-features-list,
+    .liquid-benefit-selector,
+    .projects-grid,
+    .benefits-list,
+    .promo-container,
+    .liquid-connection-grid,
+    .liquid-story-ribbon,
+    .proq-journey-list,
+    .proq-journey-visuals,
+    .proq-payment-flow
+  )::before,
+  body.service-page .solution-content-section :is(
+    .solution-better-grid,
+    .solution-use-cases-inner,
+    .solution-features-list,
+    .liquid-benefit-selector,
+    .projects-grid,
+    .benefits-list,
+    .promo-container,
+    .liquid-connection-grid,
+    .liquid-story-ribbon,
+    .proq-journey-list,
+    .proq-journey-visuals,
+    .proq-payment-flow
+  )::after {
+    content: "";
+    flex: 0 0 calc((100vw - var(--rail-card)) / 2 - var(--rail-gap));
+  }
+
+  body.service-page .solution-content-section :is(
+    .solution-better-grid,
+    .solution-use-cases-inner,
+    .solution-features-list,
+    .liquid-benefit-selector,
+    .projects-grid,
+    .benefits-list,
+    .promo-container,
+    .liquid-connection-grid,
+    .liquid-story-ribbon,
+    .proq-journey-list,
+    .proq-journey-visuals,
+    .proq-payment-flow
+  )::-webkit-scrollbar {
+    display: none;
+  }
+
+  body.service-page .solution-content-section :is(
+    .solution-better-grid > *,
+    .solution-use-cases-inner > *,
+    .solution-features-list > *,
+    .liquid-benefit-selector > *,
+    .projects-grid > *,
+    .benefits-list > *,
+    .promo-container > *,
+    .liquid-connection-grid > *,
+    .liquid-story-ribbon > *,
+    .proq-journey-list > *,
+    .proq-journey-visuals > *,
+    .proq-payment-flow > *
+  ) {
+    flex: 0 0 var(--rail-card);
+    width: var(--rail-card);
+    min-width: 0;
+    max-width: 520px;
+    box-sizing: border-box;
+    scroll-snap-align: center;
+  }
+
+  /* The Cisco and Microsoft feature rows are direct rail cards; force inherited
+     vertical flex rules to step aside without changing desktop markup. */
+  body.service-page .solution-content-section .solution-features-list {
+    display: flex !important;
+    flex-direction: row !important;
+  }
+
+  body.service-page .solution-content-section .solution-features-list > .solution-feature-row {
+    flex: 0 0 var(--rail-card) !important;
+    width: var(--rail-card) !important;
+    max-width: 520px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    scroll-snap-align: center !important;
+  }
+
+  /* Override StackCTRL's high-specificity ID rules, which otherwise keep
+     benefits and promos as grids instead of horizontal rails. */
+  body.service-page #stackctrl-dashboard-sections .benefits-list {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch !important;
+    gap: var(--rail-gap) !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    margin: 0 !important;
+    margin-left: calc(50% - 50vw) !important;
+    margin-right: 0 !important;
+    padding: 8px 0 18px !important;
+    box-sizing: border-box !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    overscroll-behavior-x: contain !important;
+    -webkit-overflow-scrolling: touch !important;
+    scroll-snap-type: x mandatory !important;
+    scroll-behavior: smooth !important;
+    scroll-padding-inline: 0 !important;
+    scrollbar-width: none !important;
+  }
+
+  body.service-page #stackctrl-dashboard-sections .benefits-list::before,
+  body.service-page #stackctrl-dashboard-sections .benefits-list::after,
+  body.service-page #stackctrl-dashboard-sections .promo-container::before,
+  body.service-page #stackctrl-dashboard-sections .promo-container::after {
+    content: "";
+    flex: 0 0 calc((100vw - var(--rail-card)) / 2 - var(--rail-gap));
+  }
+
+  body.service-page #stackctrl-dashboard-sections .benefits-list::-webkit-scrollbar,
+  body.service-page #stackctrl-dashboard-sections .promo-container::-webkit-scrollbar {
+    display: none;
+  }
+
+  body.service-page #stackctrl-dashboard-sections .benefits-list > .portal-benefit {
+    flex: 0 0 var(--rail-card) !important;
+    width: var(--rail-card) !important;
+    max-width: 520px !important;
+    display: block !important;
+    box-sizing: border-box !important;
+    scroll-snap-align: center !important;
+    scroll-snap-stop: always !important;
+    transform: none !important;
+    transition: opacity .35s ease, border-color .35s ease !important;
+  }
+
+  body.service-page #stackctrl-dashboard-sections .promo-container {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch !important;
+    gap: var(--rail-gap) !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    margin: 0 !important;
+    margin-left: calc(50% - 50vw) !important;
+    margin-right: 0 !important;
+    padding: 8px 0 18px !important;
+    box-sizing: border-box !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    overscroll-behavior-x: contain !important;
+    -webkit-overflow-scrolling: touch !important;
+    scroll-snap-type: x mandatory !important;
+    scroll-behavior: smooth !important;
+    scroll-padding-inline: 0 !important;
+    scrollbar-width: none !important;
+  }
+
+  body.service-page #stackctrl-dashboard-sections .promo-container > .promo-box {
+    flex: 0 0 var(--rail-card) !important;
+    width: var(--rail-card) !important;
+    max-width: 520px !important;
+    min-height: 190px !important;
+    box-sizing: border-box !important;
+    scroll-snap-align: center !important;
+    scroll-snap-stop: always !important;
+  }
+
+  body.service-page .solution-content-section :is(
+    .solution-better-grid > *,
+    .solution-use-cases-inner > *,
+    .solution-features-list > *
+  ) {
+    padding: 20px;
+    border: 1px solid rgba(195, 222, 255, .2);
+    border-radius: 22px;
+    background: linear-gradient(135deg, rgba(255,255,255,.09), rgba(132,185,255,.035) 48%, rgba(7,13,24,.4));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 14px 30px rgba(0,0,0,.2);
+  }
+
+  body.service-page .solution-content-section :is(
+    .projects-grid > *,
+    .benefits-list > *,
+    .promo-container > *,
+    .liquid-benefit-selector > *,
+    .liquid-connection-grid > *,
+    .liquid-story-ribbon > *,
+    .proq-journey-list > *,
+    .proq-journey-visuals > *,
+    .proq-payment-flow > *
+  ) {
+    scroll-snap-stop: always;
+  }
+
+  body.service-page .solution-content-section :is(
+    .projects-grid > *,
+    .benefits-list > *,
+    .promo-container > *
+  ):focus-within {
+    outline: 2px solid #a6d4ff;
+    outline-offset: 3px;
+  }
+
+  body.service-page .solution-content-section .solution-feature-row {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  body.service-page .solution-content-section .solution-feature-content {
+    width: 100%;
+  }
+
+  body.service-page .solution-content-section .liquid-story-panel.tall {
+    grid-row: auto;
+    min-height: 315px;
+  }
+
+  body.service-page .solution-content-section .proq-journey-step {
+    min-height: 0;
+    padding: 20px;
+    border: 1px solid var(--liquid-line);
+    border-radius: 22px;
+    background: var(--liquid-glass);
+  }
+
+  /* Alert Intelligence is intentionally a vertical, non-scrolling section.
+     Insets only its card-flow row; all rail geometry above remains unchanged. */
+  body.service-page .liquid-alert-flow {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    padding-inline: clamp(18px, 6vw, 26px);
+    box-sizing: border-box;
+    overflow-x: hidden;
+    overflow-y: visible;
+    scroll-snap-type: none !important;
+  }
+
+  body.service-page .liquid-alert-flow > .liquid-alert-step {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    scroll-snap-align: none !important;
+  }
+}
+
+@media (max-width: 768px) and (prefers-reduced-motion: reduce) {
+  body.service-page .solution-content-section :is(
+    .solution-better-grid,
+    .solution-use-cases-inner,
+    .solution-features-list,
+    .liquid-benefit-selector,
+    .projects-grid,
+    .benefits-list,
+    .promo-container,
+    .liquid-connection-grid,
+    .liquid-story-ribbon,
+    .proq-journey-list,
+    .proq-journey-visuals,
+    .proq-payment-flow
+  ) {
+    scroll-behavior: auto;
+  }
+}
+
+body.service-page .solution-content-section .liquid-chip-row--duplicate {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  body.service-page .solution-content-section .liquid-platform-hero > div {
+    min-width: 0;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-marquee {
+    width: 100%;
+    min-width: 0;
+    margin-top: 23px;
+    overflow: hidden;
+    border-radius: 999px;
+    touch-action: pan-y pinch-zoom;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-track {
+    display: flex;
+    width: max-content;
+    animation: stackctrl-capability-ticker 22s linear infinite;
+    will-change: transform;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-row {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 7px;
+    width: max-content;
+    margin: 0;
+    padding: 0 7px 0 0;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-row--duplicate {
+    display: flex;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-row > li {
+    display: flex;
+    flex: 0 0 clamp(132px, 35vw, 146px);
+    align-items: center;
+    justify-content: center;
+    width: clamp(132px, 35vw, 146px);
+    height: 38px;
+    min-height: 38px;
+    padding: 0 7px;
+    box-sizing: border-box;
+    font-size: .64rem;
+    line-height: 1;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-marquee:hover .liquid-chip-track,
+  body.service-page .solution-content-section .liquid-chip-marquee:focus-within .liquid-chip-track,
+  body.service-page .solution-content-section .liquid-chip-marquee:active .liquid-chip-track {
+    animation-play-state: paused;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-marquee:focus-visible {
+    outline: 2px solid #a6d4ff;
+    outline-offset: 3px;
+  }
+}
+
+@keyframes stackctrl-capability-ticker {
+  from {
+    transform: translate3d(-50%, 0, 0);
+  }
+
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (max-width: 768px) and (prefers-reduced-motion: reduce) {
+  body.service-page .solution-content-section .liquid-chip-marquee {
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-behavior: auto;
+    touch-action: pan-x pan-y pinch-zoom;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-marquee::-webkit-scrollbar {
+    display: none;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-track {
+    animation: none;
+    will-change: auto;
+    transform: none;
+  }
+
+  body.service-page .solution-content-section .liquid-chip-row[aria-hidden="true"] {
+    display: none;
+  }
+}
+
+/* Always-visible mobile solution navigation, matching the header's icon buttons. */
+@media (max-width: 768px) {
+  body.service-page .solutions-wrapper { padding-top: 28px; }
+  body.service-page .solutions-mobile-toggle { display: none; }
+  body.service-page .solutions-sidebar,
+  body.service-page .solutions-sidebar.active {
+    display: flex;
+    position: relative;
+    inset: auto;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    gap: clamp(7px, 2.4vw, 12px);
+    margin: 0 auto 10px;
+    padding: 6px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    overflow: visible;
+    animation: none;
+    z-index: 2;
+  }
+  body.service-page .solutions-sidebar .solution-button {
+    display: grid;
+    place-items: center;
+    grid-template-columns: 1fr;
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 8px;
+    gap: 0;
+    border-radius: 50%;
+  }
+  body.service-page .solutions-sidebar .solution-button-text { display: none; }
+  body.service-page .solutions-sidebar .solution-button-icon {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+  }
+  body.service-page .solutions-sidebar .solution-button-icon img {
+    display: block;
+    width: 28px !important;
+    height: 28px !important;
+    max-width: 100%;
+    object-fit: contain;
+  }
+}
+
+@media (max-width: 768px) {
+  body.service-page .solutions-sidebar .solution-button[data-solution='cisco'] .solution-button-icon img {
+    border-radius: 50%;
+  }
+}

@@ -2277,9 +2277,10 @@
       margin-top:.9rem;
     }
   </style>
+    <link rel="stylesheet" href="css/service-mobile.css?v=20261207-icon-row-centered">
 </head>
 
-<body>
+<body class="service-page">
     <div class="background"></div>
 
     <header class="site-header">
@@ -2332,11 +2333,11 @@
             <i class="fas fa-chevron-down"></i>
         </button>
         <!-- LEFT SIDEBAR MENU -->
-        <aside class="solutions-sidebar" id="solutionsSidebar">
+        <aside class="solutions-sidebar" id="solutionsSidebar" aria-label="Solutions">
 
             
             <!-- TO-DO Fix order -->
-            <button class="solution-button active" data-solution="stackctrl" data-name="StackCTRL" data-category="Command Center">
+            <button class="solution-button active" data-solution="stackctrl" data-name="StackCTRL" data-category="Command Center" aria-label="StackCTRL" title="StackCTRL">
                 <div class="solution-button-icon">
                     <img src="Images/Logos/Ctrl big.png" style="height: 60px; width: 60px;" alt="StackCTRL" />
                 </div>
@@ -2346,7 +2347,7 @@
                 </div>
             </button>
 
-            <button class="solution-button" data-solution="proqpilot" data-name="ProQ Pilot" data-category="Procurement">
+            <button class="solution-button" data-solution="proqpilot" data-name="ProQ Pilot" data-category="Procurement" aria-label="ProQ Pilot" title="ProQ Pilot">
                 <div class="solution-button-icon">
                     <img src="Images/Logos/Proq2.png" alt="ProQ Pilot" />
                 </div>
@@ -2356,17 +2357,19 @@
                 </div>
             </button>
 
-            <button class="solution-button" data-solution="cloudflare" data-name="Cloudflare" data-category="Resilience">
+            <!-- Cloudflare solution temporarily disabled; retain for later work.
+            <button class="solution-button" data-solution="cloudflare" data-name="Cloudflare" data-category="Resilience" aria-label="Cloudflare" title="Cloudflare">
                 <div class="solution-button-icon"><img src="https://cdn.simpleicons.org/cloudflare/F38020" alt="Cloudflare" /></div>
                 <div class="solution-button-text"><div class="solution-button-name">Cloudflare</div><div class="solution-button-category">Resilience</div></div>
             </button>
+            -->
 
-            <button class="solution-button" data-solution="onepassword" data-name="1Password" data-category="Access">
+            <button class="solution-button" data-solution="onepassword" data-name="1Password" data-category="Access" aria-label="1Password" title="1Password">
                 <div class="solution-button-icon"><img src="https://cdn.simpleicons.org/1password/3B66BC" alt="1Password" /></div>
                 <div class="solution-button-text"><div class="solution-button-name">1Password</div><div class="solution-button-category">Access</div></div>
             </button>
 
-            <button class="solution-button" data-solution="cisco" data-name="Cisco Duo" data-category="Security">
+            <button class="solution-button" data-solution="cisco" data-name="Cisco Duo" data-category="Security" aria-label="Cisco Duo" title="Cisco Duo">
                 <div class="solution-button-icon">
                     <img src="Images/cisco-duo.png" alt="Cisco Duo" />
                 </div>
@@ -2376,7 +2379,7 @@
                 </div>
             </button>
 
-            <button class="solution-button" data-solution="microsoft" data-name="Microsoft Partner" data-category="Enterprise">
+            <button class="solution-button" data-solution="microsoft" data-name="Microsoft Partner" data-category="Enterprise" aria-label="Microsoft Partner" title="Microsoft Partner">
                 <div class="solution-button-icon">
                     <img src="Images/microsoft-transparent-microsoft-free-free-png.PNG" alt="Microsoft" />
                 </div>
@@ -2737,9 +2740,16 @@
                             <h1>Stack<span>CTRL.</span></h1>
                             <h2>One calm, connected view of the work behind your technology.</h2>
                             <p>Experience the power of a fully managed Security Operations Center. Stack CTRL. transforms complex IT infrastructure into a simple, intuitive interface giving you total visibility and peace of mind without the enterprise overhead.</p>
-                            <ul class="liquid-chip-row" aria-label="StackCTRL platform areas">
-                                <li>Security posture</li><li>Identity &amp; access</li><li>Service health</li><li>Governance</li><li>Reporting</li>
-                            </ul>
+                            <div class="liquid-chip-marquee" role="region" aria-label="StackCTRL platform areas" tabindex="0">
+                                <div class="liquid-chip-track">
+                                    <ul class="liquid-chip-row">
+                                        <li>Security posture</li><li>Identity &amp; access</li><li>Service health</li><li>Governance</li><li>Reporting</li>
+                                    </ul>
+                                    <ul class="liquid-chip-row liquid-chip-row--duplicate" aria-hidden="true">
+                                        <li>Security posture</li><li>Identity &amp; access</li><li>Service health</li><li>Governance</li><li>Reporting</li>
+                                    </ul>
+                                </div>
+                            </div>
                         </div>
                         <figure class="liquid-hero-media">
                             <img src="Images/Content.png" alt="StackCTRL overview showing a unified operations and security dashboard" />
@@ -2965,17 +2975,55 @@
                 </div>
             </section>
 
+            <!-- Cloudflare solution temporarily disabled; retain for later work.
             <section class="solution-content-section" data-solution="cloudflare">
                 <div class="solution-liquid cloudflare-liquid">
-                    <header class="liquid-platform-hero"><div><span class="liquid-kicker">StackOps implemented solution</span><h1>Cloud<span>flare.</span></h1><h2>A stronger digital front door, implemented around your business.</h2><p>StackOps implements Cloudflare as part of a resilient digital foundation, helping your public-facing services remain dependable while your teams stay focused on the work that moves the business forward.</p><ul class="liquid-chip-row" aria-label="Cloudflare business outcomes"><li>Reliable access</li><li>Digital trust</li><li>Resilient web presence</li><li>Performance confidence</li><li>Business continuity</li></ul></div><figure class="liquid-hero-media"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/5lMLoR7uU7biYVM97DBP9y/47dbff61fea02f284dce6c5904324040/Modernize-Security_hero.png" alt="Cloudflare security solution implemented by StackOps" /><figcaption>Protection that supports momentum</figcaption></figure></header>
+                    <header class="liquid-platform-hero">
+                        <div>
+                            <span class="liquid-kicker">StackOps implemented solution</span>
+                            <h1>Cloud<span>flare.</span></h1>
+                            <h2>A stronger digital front door, implemented around your business.</h2>
+                            <p>StackOps implements Cloudflare as part of a resilient digital foundation, helping your public-facing services remain dependable while your teams stay focused on the work that moves the business forward.</p>
+                            <div class="liquid-chip-marquee" role="region" aria-label="Cloudflare business outcomes" tabindex="0">
+                                <div class="liquid-chip-track">
+                                    <ul class="liquid-chip-row">
+                                        <li>Reliable access</li><li>Digital trust</li><li>Resilient web presence</li><li>Performance confidence</li><li>Business continuity</li>
+                                    </ul>
+                                    <ul class="liquid-chip-row liquid-chip-row--duplicate" aria-hidden="true">
+                                        <li>Reliable access</li><li>Digital trust</li><li>Resilient web presence</li><li>Performance confidence</li><li>Business continuity</li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
+                        <figure class="liquid-hero-media"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/5lMLoR7uU7biYVM97DBP9y/47dbff61fea02f284dce6c5904324040/Modernize-Security_hero.png" alt="Cloudflare security solution implemented by StackOps" /><figcaption>Protection that supports momentum</figcaption></figure>
+                    </header>
                     <section aria-labelledby="cloudflare-value-title"><div class="liquid-section-head"><div><span class="liquid-kicker">Why it matters</span><h2 id="cloudflare-value-title">Your online front door should feel dependable.</h2></div><p>When your website and digital services are dependable, customers can transact with confidence and teams can stay focused on the work that moves the business forward.</p></div><div class="liquid-connection-grid"><article class="liquid-connection"><div class="solution-logo-stage"><img src="https://cdn.simpleicons.org/cloudflare/F38020" alt="Cloudflare" loading="lazy" /></div><div><span class="liquid-kicker">Experience</span><h3>Ready when customers are</h3><p>Help make public-facing services feel responsive and available when people need them, protecting the experience your brand has earned.</p></div></article><article class="liquid-connection"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/7GWovytPpCbgqbiTrs4Tgs/90cbb74c86e10d8d387371806522d335/Everywhere-Security-Solution-Brief-Globe-RGB-06.png" alt="Cloudflare security platform overview" loading="lazy" /><div><span class="liquid-kicker">Confidence</span><h3>Protection with a business purpose</h3><p>Reduce the risk of online disruption so growth, campaigns, and everyday customer interactions have a more resilient foundation.</p></div></article><article class="liquid-connection"><img src="https://blog.cloudflare.com/content/images/2023/09/image2-11.png" alt="Cloudflare connectivity cloud overview" loading="lazy" /><div><span class="liquid-kicker">Visibility</span><h3>A clearer service conversation</h3><p>Keep the conversation centred on availability, trust, and the digital experience your business delivers&mdash;not the complexity behind it.</p></div></article></div></section>
                     <section aria-labelledby="cloudflare-story-title"><div class="liquid-section-head"><div><span class="liquid-kicker">A StackOps delivery</span><h2 id="cloudflare-story-title">More confidence at every customer touchpoint.</h2></div><p>We bring Cloudflare into a wider StackOps solution so your public-facing services support the confidence people place in your company.</p></div><div class="liquid-story-ribbon"><article class="liquid-story-panel tall"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/5Z1Om0d4yo1VkQn3OHjxtK/124602866398392b6c22492a0f269a6a/Blueprint_after_ConnectivityCloud_440-2x__1_.png" alt="Cloudflare connectivity cloud supporting a StackOps-delivered solution" loading="lazy" /><div><h3>Protect the confidence you have built</h3><p>A dependable digital experience reinforces your reputation every time someone visits, signs in, or engages with your business online.</p></div></article><article class="liquid-story-panel"><img src="https://cf-assets.www.cloudflare.com/zkvhlag99gkb/3PiutZ0tTvG7uFxBiAARwl/1231223aacc84fc635b77450df48a4ec/image2.png" alt="Cloudflare connected security architecture" loading="lazy" /><div><h3>Make growth easier to support</h3><p>Build digital experiences with the confidence to meet changing demand without making everyday operations feel more complicated.</p></div></article><article class="liquid-story-panel"><img src="https://cf-assets.www.cloudflare.com/slt3lc6tev37/4uYCCVldxBmvEkQwCMDawg/7e15f9c11b066026820127129cd2a729/hero-2.png" alt="Cloudflare connectivity cloud overview" loading="lazy" /><div><h3>Keep the focus on the business</h3><p>Let your people concentrate on customers and progress, with a more resilient foundation supporting the services behind them.</p></div></article></div></section>
                 </div>
             </section>
+            -->
 
             <section class="solution-content-section" data-solution="onepassword">
                 <div class="solution-liquid onepassword-liquid">
-                    <header class="liquid-platform-hero"><div><span class="liquid-kicker">StackOps implemented solution</span><h1>1<span>Password.</span></h1><h2>Safer access, implemented around how your team works.</h2><p>StackOps implements 1Password as part of a clearer access foundation&mdash;helping your team manage and share business access responsibly while keeping everyday work moving.</p><ul class="liquid-chip-row" aria-label="1Password business outcomes"><li>Stronger credentials</li><li>Safer sharing</li><li>Reduced sprawl</li><li>Team confidence</li><li>Built to grow</li></ul></div><figure class="liquid-hero-media"><img src="https://images.ctfassets.net/2h488pz7kgfv/3FNJVI6ah6TwMyzJWYNTZf/7ba9368e84c4117b464f030c2aa3d180/password-management-insights-dashboard-product-ui-1248x832.webp" alt="1Password access solution implemented by StackOps" /><figcaption>Access that feels considered</figcaption></figure></header>
+                    <header class="liquid-platform-hero">
+                        <div>
+                            <span class="liquid-kicker">StackOps implemented solution</span>
+                            <h1>1<span>Password.</span></h1>
+                            <h2>Safer access, implemented around how your team works.</h2>
+                            <p>StackOps implements 1Password as part of a clearer access foundation&mdash;helping your team manage and share business access responsibly while keeping everyday work moving.</p>
+                            <div class="liquid-chip-marquee" role="region" aria-label="1Password business outcomes" tabindex="0">
+                                <div class="liquid-chip-track">
+                                    <ul class="liquid-chip-row">
+                                        <li>Stronger credentials</li><li>Safer sharing</li><li>Reduced sprawl</li><li>Team confidence</li><li>Built to grow</li>
+                                    </ul>
+                                    <ul class="liquid-chip-row liquid-chip-row--duplicate" aria-hidden="true">
+                                        <li>Stronger credentials</li><li>Safer sharing</li><li>Reduced sprawl</li><li>Team confidence</li><li>Built to grow</li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
+                        <figure class="liquid-hero-media"><img src="https://images.ctfassets.net/2h488pz7kgfv/3FNJVI6ah6TwMyzJWYNTZf/7ba9368e84c4117b464f030c2aa3d180/password-management-insights-dashboard-product-ui-1248x832.webp" alt="1Password access solution implemented by StackOps" /><figcaption>Access that feels considered</figcaption></figure>
+                    </header>
                     <section aria-labelledby="onepassword-value-title"><div class="liquid-section-head"><div><span class="liquid-kicker">The everyday advantage</span><h2 id="onepassword-value-title">Secure access works best when people will actually use it.</h2></div><p>A practical access experience helps employees make the safer choice in the flow of work, while giving the business more confidence in how important accounts are managed.</p></div><div class="liquid-connection-grid"><article class="liquid-connection"><div class="solution-logo-stage"><img src="https://cdn.simpleicons.org/1password/3B66BC" alt="1Password" loading="lazy" /></div><div><span class="liquid-kicker">Simplicity</span><h3>Make the secure choice the easy choice</h3><p>Give teams a clear, convenient home for business access so good security habits fit naturally into busy days.</p></div></article><article class="liquid-connection"><img src="https://images.ctfassets.net/3091ajzcmzlr/5IVIWRDdqGxk3KhhN5lNPr/6a73edde8a6668f3c93f42fc766d3bb6/_Users_andrewhill_Projects_blog.1password.com_content_articles_business-password-sharing_1password-groups.png" alt="1Password business groups dashboard" loading="lazy" /><div><span class="liquid-kicker">Control</span><h3>Share access with more confidence</h3><p>Move beyond informal credential sharing with a more thoughtful way for teams to collaborate around the access they need.</p></div></article><article class="liquid-connection"><img src="https://images.ctfassets.net/3091ajzcmzlr/1Ti5mwzLihvo8AFIiboR7y/b42a759b135fcc2a2837ada393313ba5/_Users_andrewhill_Projects_blog.1password.com_content_posts_2018_business-intro_team-vaults.jpg" alt="1Password team vaults" loading="lazy" /><div><span class="liquid-kicker">Continuity</span><h3>Keep access from becoming a bottleneck</h3><p>Reduce the disruption of scattered passwords and unclear ownership, helping work continue smoothly as roles and teams change.</p></div></article></div></section>
                     <section aria-labelledby="onepassword-story-title"><div class="liquid-section-head"><div><span class="liquid-kicker">A StackOps delivery</span><h2 id="onepassword-story-title">A more composed way to protect business access.</h2></div><p>We bring 1Password into a wider StackOps solution so access remains responsible for the business, workable for the people using it, and ready for the next stage of growth.</p></div><div class="liquid-story-ribbon"><article class="liquid-story-panel tall"><img src="https://images.ctfassets.net/2h488pz7kgfv/3FNJVI6ah6TwMyzJWYNTZf/7ba9368e84c4117b464f030c2aa3d180/password-management-insights-dashboard-product-ui-1248x832.webp" alt="1Password business dashboard" loading="lazy" /><div><h3>Access with a sense of ownership</h3><p>Give people a dependable way to look after the credentials that keep projects, systems, and customer work moving.</p></div></article><article class="liquid-story-panel"><img src="https://images.ctfassets.net/3091ajzcmzlr/1Ti5mwzLihvo8AFIiboR7y/b42a759b135fcc2a2837ada393313ba5/_Users_andrewhill_Projects_blog.1password.com_content_posts_2018_business-intro_team-vaults.jpg" alt="1Password shared team vaults" loading="lazy" /><div><h3>Turn stronger habits into everyday practice</h3><p>Good security becomes more sustainable when it feels useful to the people doing the work&mdash;not like another obstacle.</p></div></article><article class="liquid-story-panel"><img src="https://images.ctfassets.net/3091ajzcmzlr/5IVIWRDdqGxk3KhhN5lNPr/6a73edde8a6668f3c93f42fc766d3bb6/_Users_andrewhill_Projects_blog.1password.com_content_articles_business-password-sharing_1password-groups.png" alt="1Password business group management" loading="lazy" /><div><h3>Support the next chapter</h3><p>As the company adds people, tools, and responsibilities, a clearer access foundation helps keep momentum intact.</p></div></article></div></section>
                 </div>
@@ -2989,7 +3037,12 @@
                             <h1>ProQ <span>Pilot.</span></h1>
                             <h2>Procurement with a clearer route from request to ready-to-work.</h2>
                             <p>ProQ Pilot brings product discovery, approval, supplier coordination, purchasing, fulfilment, payment visibility, and lifecycle context into one procurement journey for growing teams.</p>
-                            <ul class="liquid-chip-row" aria-label="ProQ Pilot platform areas"><li>Product discovery</li><li>Requests &amp; approvals</li><li>Quotes &amp; orders</li><li>Fulfilment</li><li>Payment visibility</li><li>Lifecycle support</li></ul>
+                            <div class="liquid-chip-marquee" role="region" aria-label="ProQ Pilot platform areas" tabindex="0">
+                                <div class="liquid-chip-track">
+                                    <ul class="liquid-chip-row"><li>Product discovery</li><li>Requests &amp; approvals</li><li>Quotes &amp; orders</li><li>Fulfilment</li><li>Payment visibility</li><li>Lifecycle support</li></ul>
+                                    <ul class="liquid-chip-row liquid-chip-row--duplicate" aria-hidden="true"><li>Product discovery</li><li>Requests &amp; approvals</li><li>Quotes &amp; orders</li><li>Fulfilment</li><li>Payment visibility</li><li>Lifecycle support</li></ul>
+                                </div>
+                            </div>
                         </div>
                         <figure class="liquid-hero-media"><img src="Images/StoreFront.png" alt="ProQ Pilot storefront and procurement platform visual" /><figcaption>From request to delivery</figcaption></figure>
                     </header>
@@ -3390,6 +3443,7 @@
 
             function updateActiveButton(solution) {
                 sidebarButtons.forEach(btn => {
+                    btn.setAttribute('aria-pressed', String(btn.getAttribute('data-solution') === solution));
                     if (btn.getAttribute('data-solution') === solution) {
                         btn.classList.add('active');
                     } else {

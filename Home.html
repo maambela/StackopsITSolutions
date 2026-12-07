@@ -2667,6 +2667,18 @@
     }
   }
 </style>
+<style id="home-monitor-launcher-position">
+    @media (min-width: 1721px) {
+      .right-section { position: relative; }
+      .right-section > .logo-container[aria-label="StackOps launcher"] {
+        position: absolute !important;
+        inset: auto 18px 18px auto !important;
+        margin: 0 !important;
+        transform: none !important;
+        translate: none !important;
+      }
+    }
+  </style>
 </head>
 
 <body>
@@ -3618,6 +3630,23 @@
       exitPictureInPicture();
       video.play().catch(() => {});
     });
+  </script>
+<script>
+    // Anchor the launcher to the panel only outside the existing laptop range.
+    (() => {
+      const launcher = document.querySelector('.logo-container[aria-label="StackOps launcher"]');
+      const panel = document.querySelector('.right-section');
+      if (!launcher || !panel) return;
+      const originalPosition = document.createComment('Home launcher position');
+      launcher.before(originalPosition);
+      const monitor = window.matchMedia('(min-width: 1721px)');
+      const placeLauncher = () => {
+        if (monitor.matches) panel.append(launcher);
+        else originalPosition.after(launcher);
+      };
+      monitor.addEventListener('change', placeLauncher);
+      placeLauncher();
+    })();
   </script>
 </body>
 </html>
