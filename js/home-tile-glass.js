@@ -1,9 +1,10 @@
-// Align each glass background with the outer hero image, not the panel surface.
+// Align the independent glass texture across the hero without painting its background.
 (() => {
   const hero = document.querySelector('.home-hero-background');
   if (!hero) return;
   const tiles = [...hero.querySelectorAll('.menu-grid > .menu-item')];
-  const imageValue = getComputedStyle(hero).getPropertyValue('--home-hero-image');
+  if (!tiles.length) return;
+  const imageValue = getComputedStyle(tiles[0]).getPropertyValue('--tile-glass-image');
   const imageUrl = imageValue.trim().match(/^url\(["']?(.*?)["']?\)$/);
   if (!imageUrl) return;
 

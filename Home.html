@@ -2116,6 +2116,8 @@
   <style id="homepage-menu-button-treatment">
     /* Borderless tiles with a shared pulse and platform-specific colors. */
     .right-section .menu-grid > .menu-item {
+      /* Independent glass texture: retained when the outer background changes. */
+      --tile-glass-image: url('Images/Website.png');
       --tile-glow-start: 0, 110, 255;
       --tile-glow-end: 0, 110, 255;
       --tile-glow-offset: 0px;
@@ -2139,7 +2141,7 @@
       text-align: center !important;
     }
 
-    /* Sample the outer image, bypassing the right panel's dark surface. */
+    /* Use the dedicated glass texture, bypassing the right panel's surface. */
     .right-section .menu-grid > .menu-item::before {
       content: "";
       display: block !important;
@@ -2148,7 +2150,7 @@
       z-index: -1;
       pointer-events: none;
       background-color: #101722;
-      background-image: var(--home-hero-image);
+      background-image: var(--tile-glass-image);
       background-size: var(--glass-image-size, cover);
       background-position: var(--glass-image-position, center);
       background-repeat: no-repeat;
@@ -2238,7 +2240,43 @@
       }
     }
 
+    .right-section .menu-grid > .menu-item.is-impacting {
+      animation: homepage-tile-impact 520ms cubic-bezier(0.22, 0.61, 0.36, 1) both !important;
+    }
+
+    @keyframes homepage-tile-impact {
+      0% {
+        transform: var(--tile-impact-start, none);
+      }
+      28% {
+        transform: translateY(7px) scale(0.95, 0.89);
+        box-shadow:
+          -3px -4px 16px 3px rgba(var(--tile-glow-start), calc(0.95 * var(--tile-glow-strength, 1))),
+          3px 3px 22px 5px rgba(var(--tile-glow-end), calc(0.8 * var(--tile-glow-strength, 1))),
+          0 4px 12px rgba(0, 0, 0, 0.5);
+      }
+      65% {
+        transform: translateY(10px) scale(0.94, 0.96);
+        box-shadow:
+          -4px -5px 20px 12px rgba(var(--tile-glow-start), calc(0.45 * var(--tile-glow-strength, 1))),
+          4px 5px 28px 16px rgba(var(--tile-glow-end), calc(0.3 * var(--tile-glow-strength, 1))),
+          0 3px 10px rgba(0, 0, 0, 0.4);
+      }
+      100% {
+        transform: translateY(8px) scale(0.96);
+        box-shadow:
+          -4px -5px 26px 22px rgba(var(--tile-glow-start), 0),
+          4px 5px 32px 26px rgba(var(--tile-glow-end), 0),
+          0 0 10px rgba(var(--tile-glow-start), calc(0.35 * var(--tile-glow-strength, 1))),
+          0 3px 10px rgba(0, 0, 0, 0.4);
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
+      .right-section .menu-grid > .menu-item.is-impacting {
+        animation: none !important;
+      }
+
       .right-section .menu-grid > .menu-item:hover,
       .right-section .menu-grid > .menu-item:focus-visible {
         animation: none !important;
@@ -2670,10 +2708,8 @@
   
   <style id="home-hero-background">
     .home-hero-background {
-      /* Change this image to update only the header and two-column area. */
-      --home-hero-image: url('Images/Website.png');
+      /* Keep the layout wrapper; the buttons own their glass texture. */
       display: flow-root;
-      background: var(--home-hero-image) center / cover no-repeat;
     }
   </style> 
 </head>
@@ -3588,6 +3624,7 @@
     })();
   </script>
   <script src="js/home-tile-glass.js"></script>
+  <script src="js/home-tile-impact.js"></script>
   <script src="js/active-header-page.js"></script>
   <script src="js/courosel.js"></script>
   <script src="js/cube-slideshow.js"></script>
