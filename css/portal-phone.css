@@ -2,18 +2,58 @@
 #phone-workspace, #phone-alert-bell, #phone-full-toolbar, .phone-control-menu { display: none; }
 @media (max-width: 700px) {
   body.phone-workspace-ready { --phone-line: rgba(255,255,255,.22); --phone-muted: #b6b5b3; --phone-orange: #ff7a18; background: #0d0c0b !important; min-height: 100dvh; }
-  body.phone-workspace-ready #dashboard-section { padding: calc(52px + env(safe-area-inset-top)) 0 max(22px, env(safe-area-inset-bottom)) !important; min-height: 100dvh; }
+  body.phone-workspace-ready #dashboard-section { padding: calc(76px + env(safe-area-inset-top)) 0 max(22px, env(safe-area-inset-bottom)) !important; min-height: 100dvh; }
   body.phone-workspace-ready #dashboard-section .site-header {
-    display: grid !important; grid-template-columns: 44px 1fr 44px; grid-template-rows: 52px;
-    align-items: center; gap: 0 8px; height: calc(52px + env(safe-area-inset-top)) !important; min-height: calc(52px + env(safe-area-inset-top)); box-sizing: border-box;
-    padding: env(safe-area-inset-top) 12px 0 !important; background: #100e0d !important; border: 0 !important;
-    top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; margin: 0 !important;
-    border-radius: 0 !important; box-shadow: none !important; transform: none !important; backdrop-filter: none !important;
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) 32px 32px;
+    grid-template-rows: 1fr;
+    align-items: center;
+    gap: 8px;
+    height: 54px !important;
+    min-height: 54px;
+    box-sizing: border-box;
+    padding: 6px 10px !important;
+    background: linear-gradient(135deg, rgba(58, 60, 63, .94), rgba(15, 18, 23, .96)) !important;
+    border: 1px solid rgba(215, 224, 235, .35) !important;
+    top: calc(10px + env(safe-area-inset-top)) !important;
+    left: 10px !important;
+    right: 10px !important;
+    width: calc(100% - 20px) !important;
+    margin: 0 !important;
+    border-radius: 30px !important;
+    box-shadow: 0 0 12px rgba(255, 122, 24, .18), inset 0 1px 2px rgba(255, 255, 255, .14) !important;
+    transform: none !important;
+    backdrop-filter: blur(20px) !important;
+    -webkit-backdrop-filter: blur(20px) !important;
   }
-  body.phone-workspace-ready .site-header .logo { grid-column: 2; grid-row: 1; justify-self: start; margin: 0 !important; width: auto !important; }
-  body.phone-workspace-ready .site-header .logo img { width: 146px !important; height: 34px !important; object-fit: contain; }
-  body.phone-workspace-ready #mobile-menu-toggle { display: flex !important; position: static !important; grid-column: 1; grid-row: 1; width: 44px; height: 44px; padding: 12px; margin: 0; transform: none; }
-  body.phone-workspace-ready #phone-alert-bell { display: flex; grid-column: 3; grid-row: 1; border: 1px solid #725038; border-radius: 50%; color: #f4ddca; background: #2a1910; width: 36px; height: 36px; justify-self: end; position: relative; }
+  body.phone-workspace-ready .site-header .logo { grid-column: 1; grid-row: 1; justify-self: start; margin: 0 !important; width: auto !important; }
+  body.phone-workspace-ready .site-header .logo img { width: 100px !important; height: 26px !important; object-fit: contain; object-position: left center; }
+  body.phone-workspace-ready #mobile-menu-toggle,
+  body.phone-workspace-ready #phone-alert-bell {
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    margin: 0;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, .3);
+    border-radius: 50%;
+    color: #eee;
+    background: linear-gradient(135deg, rgba(255,255,255,.16), rgba(255,255,255,.03));
+    box-shadow: inset 0 1px 2px rgba(255,255,255,.15);
+    justify-self: end;
+    grid-row: 1;
+  }
+  body.phone-workspace-ready #mobile-menu-toggle { position: static !important; grid-column: 3; flex-direction: column; gap: 4px; transform: none; }
+  body.phone-workspace-ready #mobile-menu-toggle span { width: 16px; height: 1px; min-height: 1px; flex: 0 0 1px; background: #eee; border-radius: 1px; }
+  body.phone-workspace-ready #mobile-menu-toggle.active span:nth-child(1) { transform: translateY(5px) rotate(45deg); }
+  body.phone-workspace-ready #mobile-menu-toggle.active span:nth-child(3) { transform: translateY(-5px) rotate(-45deg); }
+  body.phone-workspace-ready #phone-alert-bell { grid-column: 2; position: relative; }
+  body.phone-workspace-ready #phone-alert-bell i { font-size: 12px; line-height: 1; }
   #phone-alert-bell.has-findings::after { content: ''; position: absolute; right: 1px; top: 0; width: 7px; height: 7px; border-radius: 50%; background: #ff7547; }
   body.phone-workspace-ready .site-header .header-user { display: none !important; }
   body.phone-workspace-ready .site-header .sunbird-logo-header { display: flex !important; width: 100%; gap: 10px; min-width: 0; }
