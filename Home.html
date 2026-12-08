@@ -2120,9 +2120,9 @@
       --tile-glow-end: 0, 110, 255;
       --tile-glow-offset: 0px;
       position: relative;
-      background: linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(210, 232, 255, 0.055) 36%, rgba(7, 15, 27, 0.30)) !important;
-      backdrop-filter: blur(20px) saturate(165%) brightness(1.06) !important;
-      -webkit-backdrop-filter: blur(20px) saturate(165%) brightness(1.06) !important;
+      background: transparent !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
       border: 1px solid transparent !important;
       box-shadow:
         calc(-1 * var(--tile-glow-offset)) calc(-1 * var(--tile-glow-offset)) 8px rgba(var(--tile-glow-start), 0.65),
@@ -2139,9 +2139,39 @@
       text-align: center !important;
     }
 
-    .right-section .menu-grid > .menu-item::before,
+    /* Sample the outer image, bypassing the right panel's dark surface. */
+    .right-section .menu-grid > .menu-item::before {
+      content: "";
+      display: block !important;
+      position: absolute;
+      inset: -12px;
+      z-index: -1;
+      pointer-events: none;
+      background-color: #101722;
+      background-image: var(--home-hero-image);
+      background-size: var(--glass-image-size, cover);
+      background-position: var(--glass-image-position, center);
+      background-repeat: no-repeat;
+      filter: var(--glass-refraction, blur(2px)) saturate(165%) brightness(1.35);
+    }
+
     .right-section .menu-grid > .menu-item::after {
-      display: none !important;
+      content: "";
+      display: block !important;
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      z-index: -1;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse at 12% 0%, rgba(230, 247, 255, 0.38), transparent 58%),
+        radial-gradient(ellipse at 95% 100%, rgba(169, 208, 255, 0.22), transparent 48%),
+        linear-gradient(135deg, rgba(163, 195, 235, 0.16), rgba(80, 107, 170, 0.06) 48%, rgba(15, 24, 62, 0.16));
+      box-shadow:
+        inset 3px 4px 7px -4px rgba(239, 250, 255, 0.85),
+        inset -3px -3px 7px -4px rgba(196, 221, 255, 0.55),
+        inset 9px 10px 18px -12px rgba(215, 237, 255, 0.6),
+        inset -7px -9px 15px -9px rgba(5, 12, 40, 0.65);
     }
 
     .right-section .menu-grid > .menu-item:hover,
@@ -2623,13 +2653,22 @@
       }
     }
   </style>
+  <style id="home-hero-background">
+    .home-hero-background {
+      /* Change this image to update only the header and two-column area. */
+      --home-hero-image: url('Images/Website.png');
+      display: flow-root;
+      background: var(--home-hero-image) center / cover no-repeat;
+    }
+  </style>
 </head>
 
 <body>
 
   <!-- Background -->
   <div class="background"></div>
-    
+
+  <div class="home-hero-background">
   <header class="navbar">
     <div class="logo">
          <img src="Images/Logos/RemovedStackOps.png" alt="StackOps Logo" />
@@ -2967,7 +3006,7 @@
     </div>
 
   </main>
-
+  </div>
 
   <section class="about-section">
 
@@ -3533,6 +3572,7 @@
       }, { passive: true });
     })();
   </script>
+  <script src="js/home-tile-glass.js"></script>
   <script src="js/active-header-page.js"></script>
   <script src="js/courosel.js"></script>
   <script src="js/cube-slideshow.js"></script>
