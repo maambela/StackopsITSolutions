@@ -15,6 +15,9 @@
     ];
     let view = 'home';
     let activeDomain = null;
+    let activePanelId = null;
+    let activePanelTitle = '';
+    let activePanelIcon = 'fa-layer-group';
     let filter = 'all';
     let selectedFinding = null;
     let alertState = { items: [], loading: true, error: false, limited: false };
@@ -182,12 +185,15 @@
             <button type="button" class="phone-full-link" data-phone-action="full"><span>${icon('fa-chart-line')} Open full ${domain.panel ? 'controls' : 'dashboard'}</span>${icon('fa-arrow-right')}</button>`;
     }
     function renderPanel() {
-        if (!activeDomain?.panel) return renderModules();
-        document.body.dataset.phonePanel = activeDomain.panel;
-        const guidance = activeDomain.key === 'compliance'
-            ? 'Review the controls and select View Evidence to inspect a control.'
-            : 'Review governance records and select View Evidence for details.';
-        return `${title(activeDomain.title, activeDomain.icon)}<p class="phone-note">${guidance}</p>`;
+        if (!activePanelId) return renderModules();
+        document.body.dataset.phonePanel = activePanelId;
+        if (activeDomain?.panel === activePanelId) {
+            const guidance = activeDomain.key === 'compliance'
+                ? 'Review the controls and select View Evidence to inspect a control.'
+                : 'Review governance records and select View Evidence for details.';
+            return `${title(activeDomain.title, activeDomain.icon)}<p class="phone-note">${guidance}</p>`;
+        }
+        return title(activePanelTitle, activePanelIcon);
     }
     function renderAlerts() {
         const totals = counts();
@@ -230,10 +236,14 @@
         requestAnimationFrame(() => { scheduled = false; render(); });
     }
     function navigate(next, domain) {
+        const returnView = ['home', 'modules', 'evidence', 'domain'].includes(view) ? view : 'home';
         closeMobileMenu();
         const dashboard = document.getElementById('dashboard-view');
         clearPhoneDashboardDisclosures(dashboard);
         document.body.removeAttribute('data-phone-panel');
+        activePanelId = null;
+        activePanelTitle = '';
+        activePanelIcon = 'fa-layer-group';
         document.body.classList.remove('phone-full-dashboard');
         fullTarget = null;
         document.getElementById('dashboard-view').style.display = 'none';
@@ -243,12 +253,16 @@
         projects.classList.add('portal-mobile-tab-home');
         if (typeof stopMicrosoftDashboardAutoRefresh === 'function') stopMicrosoftDashboardAutoRefresh();
         if (domain) activeDomain = domain;
-        if (next === 'domain' && domain?.panel) {
-            const returnView = ['home', 'modules', 'evidence'].includes(view) ? view : 'home';
+        const panelId = next === 'domain' ? domain?.panel : next === 'panel' ? domain?.panelId : null;
+        if (panelId) {
+            if (next === 'panel') activeDomain = null;
+            activePanelId = panelId;
+            activePanelTitle = domain?.title || 'Workspace';
+            activePanelIcon = domain?.icon || 'fa-layer-group';
             view = 'panel';
             fullReturn = returnView;
-            openFull();
-            fullReturn = returnView;
+            document.body.dataset.phonePanel = panelId;
+            render(true);
             return;
         }
         view = next;
@@ -410,14 +424,12 @@
     }
     function openFull(target = 'full') {
         if (!activeDomain) return;
-        fullReturn = 'domain';
         if (activeDomain.panel) {
-            document.body.dataset.phonePanel = activeDomain.panel;
-            view = 'panel';
-            render(true);
+            navigate('domain', activeDomain);
             // Retain the original live card and all its evidence handlers.
             return;
         }
+        fullReturn = 'domain';
         document.body.classList.add('phone-full-dashboard');
         fullTarget = target.startsWith('evidence:') ? 'full' : target;
         const opener = window[activeDomain.open];
@@ -520,11 +532,12 @@
             if (button.dataset.phoneFinding) { selectedFinding = button.dataset.phoneFinding; view = 'finding'; render(true); }
             if (button.dataset.phoneQuick !== undefined) openFull(activeDomain.actions[Number(button.dataset.phoneQuick)][2]);
             if (button.dataset.phoneMenu) {
-                navigate('home');
-                document.body.dataset.phonePanel = 'billing-card';
-                root.innerHTML = title(button.textContent.trim(), 'fa-layer-group');
+                navigate('panel', {
+                    panelId: 'billing-card',
+                    title: button.querySelector('span')?.textContent.trim() || button.textContent.trim(),
+                    icon: 'fa-layer-group'
+                });
                 window.switchBillingMenu?.(button.dataset.phoneMenu);
-                updateDock();
             }
             switch (button.dataset.phoneAction) {
                 case 'home': navigate('home'); break;
@@ -537,7 +550,7 @@
                     break;
                 case 'alerts': navigate('alerts'); break;
                 case 'back':
-                    navigate(['support-card', 'governance-card'].includes(document.body.dataset.phonePanel)
+                    navigate(view === 'panel'
                         ? fullReturn
                         : view === 'finding' ? 'alerts' : view === 'domain' ? 'modules' : 'home');
                     break;
