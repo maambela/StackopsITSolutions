@@ -397,7 +397,10 @@
         fullReturn = 'domain';
         if (activeDomain.panel) {
             document.body.dataset.phonePanel = activeDomain.panel;
-            root.innerHTML = `${title(activeDomain.title, activeDomain.icon)}<p class="phone-note">Swipe the table to review every column. Select View Evidence for a control.</p>`;
+            const guidance = activeDomain.key === 'compliance'
+                ? 'Review the controls and select View Evidence to inspect a control.'
+                : 'Swipe the table to review every column. Select View Evidence for a control.';
+            root.innerHTML = `${title(activeDomain.title, activeDomain.icon)}<p class="phone-note">${guidance}</p>`;
             // Retain the original live card and all its evidence handlers.
             return;
         }
@@ -482,7 +485,17 @@
             if (!phone.matches) return;
             const button = event.target.closest('button');
             if (!button) return;
-            if (button.dataset.phoneDomain) navigate('domain', domains.find(domain => domain.key === button.dataset.phoneDomain));
+            if (button.dataset.phoneDomain) {
+                const domain = domains.find(item => item.key === button.dataset.phoneDomain);
+                if (domain?.key === 'compliance') {
+                    const returnView = ['home', 'modules', 'evidence'].includes(view) ? view : 'home';
+                    activeDomain = domain;
+                    openFull();
+                    fullReturn = returnView;
+                } else {
+                    navigate('domain', domain);
+                }
+            }
             if (button.dataset.phoneSeverity) { filter = button.dataset.phoneSeverity; navigate('alerts'); }
             if (button.dataset.phoneEvidenceDomain) {
                 activeDomain = domains.find(domain => domain.key === button.dataset.phoneEvidenceDomain);
@@ -509,7 +522,11 @@
                     fullReturn = 'home';
                     break;
                 case 'alerts': navigate('alerts'); break;
-                case 'back': navigate(view === 'finding' ? 'alerts' : view === 'domain' ? 'modules' : 'home'); break;
+                case 'back':
+                    navigate(document.body.dataset.phonePanel === 'support-card'
+                        ? fullReturn
+                        : view === 'finding' ? 'alerts' : view === 'domain' ? 'modules' : 'home');
+                    break;
                 case 'domain-back': navigate(fullReturn); break;
                 case 'full': openFull(); break;
                 case 'full-evidence':

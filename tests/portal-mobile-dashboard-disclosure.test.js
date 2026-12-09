@@ -87,13 +87,24 @@ test('phone full dashboards progressively disclose secondary cards and long tabl
     assert.match(styles, /body\.phone-full-dashboard #dashboard-view \{[^}]*padding: 8px 10px calc\(112px \+ env\(safe-area-inset-bottom\)\)/s);
     assert.match(styles, /prefers-reduced-motion: reduce/);
     assert.match(styles, /prefers-reduced-transparency: reduce/);
-    assert.match(portal, /css\/portal-phone\.css\?v=20261209-full-dashboard-compact-v10/);
-    assert.match(portal, /js\/portal-phone\.js\?v=20261209-full-dashboard-compact-v9/);
+    assert.match(portal, /css\/portal-phone\.css\?v=20261209-full-dashboard-compact-v12/);
+    assert.match(portal, /js\/portal-phone\.js\?v=20261209-full-dashboard-compact-v10/);
 });
 
 test('phone full dashboards use compact insight cards, evidence actions, and inline filters', () => {
-    assert.match(styles, /body\.phone-full-dashboard #dashboard-view \.sunbird-id-insights\s*\{[^}]*display:\s*flex !important;[^}]*flex-flow:\s*row nowrap;[^}]*gap:\s*8px !important;[^}]*overflow-x:\s*auto;[^}]*scroll-snap-type:\s*x mandatory;[^}]*scrollbar-width:\s*thin;/s);
-    assert.match(styles, /body\.phone-full-dashboard #dashboard-view \.sunbird-id-insight\s*\{[^}]*flex:\s*0 0 184px;[^}]*min-height:\s*52px !important;[^}]*aspect-ratio:\s*auto;/s);
+    const insightGrid = styles.match(/body\.phone-full-dashboard #dashboard-view \.sunbird-id-insights\s*\{([^}]*)\}/s)?.[1];
+    assert.ok(insightGrid, 'missing phone insight grid styles');
+    assert.match(insightGrid, /display:\s*grid !important;/);
+    assert.match(insightGrid, /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\) !important;/);
+    assert.match(insightGrid, /width:\s*100%;/);
+    assert.match(insightGrid, /overflow:\s*visible;/);
+    assert.doesNotMatch(insightGrid, /overflow-x:\s*auto|scroll-snap|width:\s*calc/);
+    const insightCard = styles.match(/body\.phone-full-dashboard #dashboard-view \.sunbird-id-insight\s*\{([^}]*)\}/s)?.[1];
+    assert.ok(insightCard, 'missing phone insight card styles');
+    assert.match(insightCard, /width:\s*100%;/);
+    assert.match(insightCard, /min-width:\s*0;/);
+    assert.match(insightCard, /min-height:\s*54px !important;/);
+    assert.match(insightCard, /aspect-ratio:\s*auto;/);
     assert.match(styles, /body\.phone-full-dashboard #dashboard-view \.sunbird-id-insight\.locked\s*\{[^}]*backdrop-filter:\s*none !important;/s);
     assert.match(styles, /body\.phone-full-dashboard #dashboard-view \.sunbird-id-insight\.locked > \.sunbird-id-insight-evidence\s*\{[^}]*position:\s*fixed !important;[^}]*max-height:\s*min\(56svh, 390px\);/s);
     assert.match(styles, /body\.phone-full-dashboard #dashboard-view \.sunbird-id-insight:focus-visible\s*\{[^}]*outline:/s);
@@ -108,6 +119,12 @@ test('phone full dashboards use compact insight cards, evidence actions, and inl
     assert.match(styles, /sunbird-id-table-toolbar select,[\s\S]*?min-width:\s*0;[^}]*min-height:\s*34px;/s);
     assert.match(styles, /sunbird-email-view-controls\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\);/s);
     assert.match(styles, /sunbird-id-table td,[\s\S]*?padding:\s*6px 7px;[\s\S]*?font-size:\s*0\.67rem;/);
+
+    const insightsStart = appScript.indexOf('function renderSunbirdIdentityInsights(model) {');
+    const insightsEnd = appScript.indexOf('\nfunction renderSunbirdInsightEvidencePreview(', insightsStart);
+    assert.ok(insightsStart >= 0 && insightsEnd > insightsStart, 'could not locate the seven identity insights');
+    assert.equal((appScript.slice(insightsStart, insightsEnd).match(/\{ title:/g) || []).length, 7);
+    assert.doesNotMatch(styles, /body\.phone-workspace-ready #projects-view\s*\{[^}]*overflow:\s*hidden/i);
 });
 
 test('identity phone table keeps all 13 columns and exposes them through horizontal swipe', () => {
@@ -143,10 +160,12 @@ test('identity phone table keeps all 13 columns and exposes them through horizon
     assert.match(appScript, /cue\.textContent = 'Swipe \\u2194'/);
 });
 
-test('mobile Compliance and Governance cards keep wrapped semantic swipe tables and compact evidence actions', () => {
+test('mobile Compliance and Governance cards keep semantic tables and compact evidence actions', () => {
     assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel\] #projects-view > \.container,[\s\S]*?body\.phone-workspace-ready\[data-phone-panel\] #projects-view \.dashboard-card-vertical-container\s*\{[^}]*box-sizing:\s*border-box !important;[^}]*width:\s*100% !important;[^}]*max-width:\s*100% !important;[^}]*min-width:\s*0 !important;/s);
     assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card,\s*body\.phone-workspace-ready\[data-phone-panel="governance-card"\] #projects-view #governance-card\s*\{[^}]*box-sizing:\s*border-box !important;[^}]*width:\s*100% !important;[^}]*max-width:\s*100% !important;[^}]*min-width:\s*0 !important;/s);
     assert.match(styles, /body\.phone-workspace-ready #projects-view #support-card,\s*body\.phone-workspace-ready #projects-view #governance-card\s*\{[^}]*transform:\s*none !important;[^}]*transition:\s*none !important;/s);
+    assert.match(styles, /body\.phone-workspace-ready #projects-view #support-card,\s*body\.phone-workspace-ready #projects-view #governance-card\s*\{[^}]*box-sizing:\s*border-box !important;[^}]*width:\s*100% !important;[^}]*max-width:\s*100% !important;[^}]*min-width:\s*0 !important;/s);
+    assert.match(styles, /body\.phone-workspace-ready #projects-view #support-card \.sunbird-governance-content,\s*body\.phone-workspace-ready #projects-view #governance-card \.sunbird-governance-content\s*\{[^}]*box-sizing:\s*border-box !important;[^}]*width:\s*100% !important;[^}]*max-width:\s*100% !important;[^}]*min-width:\s*0 !important;/s);
     assert.match(styles, /body\.phone-workspace-ready #projects-view #support-card \.sunbird-governance-table-wrap,\s*body\.phone-workspace-ready #projects-view #governance-card \.sunbird-governance-table-wrap\s*\{[^}]*overflow-x:\s*auto !important;/s);
     assert.match(styles, /body\.phone-workspace-ready #projects-view #support-card \.sunbird-governance-table,\s*body\.phone-workspace-ready #projects-view #governance-card \.sunbird-governance-table\s*\{[^}]*width:\s*760px !important;[^}]*min-width:\s*760px !important;[^}]*table-layout:\s*fixed !important;/s);
     assert.match(styles, /body\.phone-workspace-ready #projects-view #support-card \.sunbird-governance-table thead,\s*body\.phone-workspace-ready #projects-view #governance-card \.sunbird-governance-table thead\s*\{[^}]*display:\s*table-header-group !important;/s);
@@ -159,4 +178,14 @@ test('mobile Compliance and Governance cards keep wrapped semantic swipe tables 
     assert.match(appScript, /class="sunbird-risk-view-btn" onclick="window\.openSunbirdComplianceEvidence/);
     assert.match(appScript, /class="sunbird-risk-view-btn sunbird-governance-evidence-btn" onclick="window\.openSunbirdGovernanceEvidence/);
     assert.match(appScript, /cue\.textContent = 'Swipe \\u2194'/);
+});
+
+test('mobile Compliance opens its full-width table directly without the outer card', () => {
+    assert.match(script, /if \(domain\?\.key === 'compliance'\) \{[\s\S]*?activeDomain = domain;[\s\S]*?openFull\(\);[\s\S]*?fullReturn = returnView;/);
+    assert.match(script, /document\.body\.dataset\.phonePanel === 'support-card'\s*\? fullReturn/);
+    assert.match(script, /Review the controls and select View Evidence to inspect a control\./);
+    assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card\s*\{[^}]*padding:\s*0 !important;[^}]*border:\s*0 !important;[^}]*background:\s*transparent !important;[^}]*box-shadow:\s*none !important;/s);
+    assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card > \.secondary-card-header\s*\{[^}]*display:\s*none !important;/s);
+    assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card \.sunbird-governance-table\s*\{[^}]*width:\s*100% !important;[^}]*min-width:\s*100% !important;[^}]*table-layout:\s*fixed !important;/s);
+    assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card \.sunbird-governance-table td\s*\{[^}]*border-bottom:\s*1px solid rgba\(255, 255, 255, 0\.16\) !important;/s);
 });
