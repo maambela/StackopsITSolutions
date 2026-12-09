@@ -144,7 +144,7 @@
                     <div class="phone-chart-legend">${groups.map(([key, label, amount]) => `<button type="button" data-phone-severity="${key}"><i class="phone-dot ${key}"></i><span>${label}</span><b>${ready ? amount : '—'}</b></button>`).join('')}</div>
                 </div>
                 <p class="phone-snapshot-time">${snapshot.demo ? 'Demo · ' : ''}${esc(snapshot.age)} · Current snapshot, not a trend</p>
-                ${alertState.error || snapshot.stale ? '<button type="button" class="phone-text-action" data-phone-action="retry">Retry security refresh</button>' : ''}
+                ${alertState.error || snapshot.stale ? `<button type="button" class="phone-text-action" data-phone-action="retry"${snapshot.refreshing ? ' disabled aria-busy="true"' : ''}>${snapshot.refreshing ? 'Refreshing security data…' : 'Retry security refresh'}</button>` : ''}
             </section>
             <div class="phone-inventory-grid" aria-label="Tenant inventory">${[
                 ['identity', 'Users', value(2, /total users/i), 'fa-users'],
@@ -343,7 +343,7 @@
             ['.network-metric-bars', 4, 'metric records'],
             ['.credential-kpi-grid', 4, 'metrics'],
             ['.credential-chart-grid', 2, 'charts'],
-            ['.credential-summary-grid', 1, 'summaries'],
+            ['.credential-summary-grid', 3, 'summaries'],
             ['.credential-health-grid', 3, 'health checks']
         ].forEach(([selector, limit, label]) => {
             dashboard.querySelectorAll(selector).forEach(container => syncPhoneDisclosure(dashboard, container, container, [...container.children], limit, label));

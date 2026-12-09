@@ -246,6 +246,67 @@
     box-shadow: 6px 10px 24px rgba(0,0,0,.65), inset 0 .5px 1px rgba(255,255,255,.1) !important;
   }
 }
+
+/* Consistent compact control row across every full mobile dashboard. */
+@media (max-width: 700px) {
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "back brand" "title title";
+    align-items: center;
+    gap: 7px 10px;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 0 12px !important;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header > .sunbird-id-back-btn {
+    grid-area: back;
+    position: static !important;
+    justify-self: start;
+    min-width: 0 !important;
+    width: auto !important;
+    height: 36px !important;
+    min-height: 36px !important;
+    max-height: 36px !important;
+    margin: 0 !important;
+    padding: 0 11px !important;
+    font-size: .72rem !important;
+    line-height: 1 !important;
+    transform: none !important;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header > .credential-events-brand,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header > .sunbird-id-microsoft-badge {
+    grid-area: brand;
+    position: static !important;
+    justify-self: end;
+    box-sizing: border-box;
+    width: auto !important;
+    min-width: 0 !important;
+    height: 36px !important;
+    min-height: 36px !important;
+    max-height: 36px !important;
+    margin: 0 !important;
+    padding: 0 9px !important;
+    gap: 6px;
+    font-size: .66rem !important;
+    line-height: 1 !important;
+    white-space: nowrap;
+  }
+
+  body.phone-full-dashboard #dashboard-view .credential-events-brand img,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-microsoft-badge img {
+    width: 17px;
+    height: 17px;
+    object-fit: contain;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header > div:not(.credential-events-brand):not(.sunbird-id-microsoft-badge) {
+    grid-area: title;
+    min-width: 0;
+  }
+}
 @media (max-width: 350px) {
   .phone-domain-row { gap: 7px; padding: 10px 9px; }
   .phone-domain-label strong { font-size: 12px; }
@@ -318,6 +379,46 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .phone-gauge-value { transition: none; }
+}
+
+/* Keep evidence dialogs comfortably inside short phone viewports. */
+@media (max-width: 700px) {
+  body.phone-workspace-ready #dashboard-view .sunbird-id-modal-panel {
+    top: 50%;
+    left: 50%;
+    width: min(420px, calc(100vw - 32px));
+    max-height: min(82dvh, 680px);
+    max-height: min(82svh, 680px);
+    transform: translate(-50%, -50%);
+    border-radius: 12px;
+  }
+
+  body.phone-workspace-ready #dashboard-view .sunbird-id-modal-header {
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+  }
+
+  body.phone-workspace-ready #dashboard-view .sunbird-id-modal-header h3 { font-size: 1rem; line-height: 1.25; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-modal-header p { font-size: .74rem; line-height: 1.35; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-modal-close { flex: 0 0 38px; width: 38px; min-width: 38px; min-height: 38px; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-evidence-summary { gap: 6px; padding: 9px 12px; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-evidence-summary span { padding: 5px 8px; font-size: .68rem; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-evidence-list { min-height: 0; padding: 0 12px 10px; gap: 6px; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-evidence-user { padding: 8px; gap: 3px; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-evidence-user strong { font-size: .84rem; line-height: 1.25; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-evidence-user span { font-size: .76rem; line-height: 1.35; overflow-wrap: anywhere; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-evidence-user small { font-size: .68rem; line-height: 1.4; }
+  body.phone-workspace-ready #dashboard-view .sunbird-id-modal-actions { padding: 9px 12px; }
+
+  /* A collapsed summary list must not retain vacant grid columns. */
+  body.phone-full-dashboard #dashboard-view .credential-summary-grid {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    width: 100%;
+    gap: 8px;
+  }
+  body.phone-full-dashboard #dashboard-view .credential-summary-grid > * { width: 100%; min-width: 0; }
 }
 
 /* Mobile smoked-glass material: opaque fallback, then a restrained translucent finish. */
