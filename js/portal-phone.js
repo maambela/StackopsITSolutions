@@ -223,7 +223,8 @@
     }
     function navigate(next, domain) {
         closeMobileMenu();
-        clearPhoneDashboardDisclosures(document.getElementById('dashboard-view'));
+        const dashboard = document.getElementById('dashboard-view');
+        clearPhoneDashboardDisclosures(dashboard);
         document.body.removeAttribute('data-phone-panel');
         document.body.classList.remove('phone-full-dashboard');
         fullTarget = null;
@@ -258,6 +259,7 @@
         phoneDisclosureByContainer.delete(state.container);
     }
     function syncPhoneDisclosure(dashboard, container, anchor, items, limit, label) {
+        if (!container.getClientRects().length) return;
         let state = phoneDisclosureByContainer.get(container);
         const visibleItems = items.filter(item => !item.hidden || item.classList.contains('phone-dashboard-disclosure-item'));
         if (state) {
@@ -279,6 +281,7 @@
             button.addEventListener('click', () => {
                 state.expanded = !state.expanded;
                 renderPhoneDisclosure(state);
+                requestAnimationFrame(() => enhancePhoneDashboard(state.dashboard));
             });
             state = { dashboard, container, anchor, items: visibleItems, limit, label, button, expanded: false };
             phoneDisclosureByContainer.set(container, state);
@@ -298,14 +301,17 @@
     function enhancePhoneDashboard(dashboard) {
         if (!phone.matches || !document.body.classList.contains('phone-full-dashboard')) return;
         [...phoneDisclosureStates]
-            .filter(state => state.dashboard === dashboard && !dashboard.contains(state.container))
+            .filter(state => state.dashboard === dashboard && (!dashboard.contains(state.container) || !state.container.getClientRects().length))
             .forEach(clearPhoneDisclosure);
         [
             ['.sunbird-id-metrics', 4, 'metrics'],
             ['.sunbird-id-insights', 2, 'insights'],
             ['.sunbird-id-charts', 1, 'charts'],
             ['.sunbird-id-signins', 2, 'panels'],
+            ['.network-dashboard-kpis', 4, 'metrics'],
             ['.network-dashboard-panels', 2, 'panels'],
+            ['.network-health-ring-grid', 2, 'health indicators'],
+            ['.network-metric-bars', 4, 'metric records'],
             ['.credential-kpi-grid', 4, 'metrics'],
             ['.credential-chart-grid', 2, 'charts'],
             ['.credential-summary-grid', 1, 'summaries'],
@@ -337,6 +343,12 @@
         dashboard.addEventListener('input', expandTablesForFilters);
         dashboard.addEventListener('change', expandTablesForFilters);
         dashboard.addEventListener('click', expandTablesForFilters);
+        const refreshNetworkDisclosures = event => {
+            if (!event.target.closest?.('[data-network-tab], [data-network-tab-select]')) return;
+            requestAnimationFrame(() => enhancePhoneDashboard(dashboard));
+        };
+        dashboard.addEventListener('click', refreshNetworkDisclosures);
+        dashboard.addEventListener('change', refreshNetworkDisclosures);
     }
     function applyFullTarget() {
         if (!phone.matches || !fullTarget) return;
@@ -369,7 +381,8 @@
     }
     function syncPhoneFullDashboardMode() {
         if (!phone.matches) {
-            clearPhoneDashboardDisclosures(document.getElementById('dashboard-view'));
+            const dashboard = document.getElementById('dashboard-view');
+            clearPhoneDashboardDisclosures(dashboard);
             document.body.classList.remove('phone-full-dashboard');
             return;
         }
@@ -512,7 +525,8 @@
         document.addEventListener('click', event => {
             const backButton = event.target.closest?.('#dashboard-view .sunbird-id-header .sunbird-id-back-btn');
             if (!backButton) return;
-            clearPhoneDashboardDisclosures(document.getElementById('dashboard-view'));
+            const dashboard = document.getElementById('dashboard-view');
+            clearPhoneDashboardDisclosures(dashboard);
             fullTarget = null;
             document.body.classList.remove('phone-full-dashboard');
         }, true);
@@ -520,7 +534,12 @@
         phone.addEventListener('change', () => {
             closeMobileMenu();
             if (fullTarget) syncPhoneFullDashboardMode();
-            else if (!phone.matches) { clearPhoneDashboardDisclosures(document.getElementById('dashboard-view')); document.body.removeAttribute('data-phone-panel'); document.body.classList.remove('phone-full-dashboard'); }
+            else if (!phone.matches) {
+                const dashboard = document.getElementById('dashboard-view');
+                clearPhoneDashboardDisclosures(dashboard);
+                document.body.removeAttribute('data-phone-panel');
+                document.body.classList.remove('phone-full-dashboard');
+            }
             else refresh();
         });
         window.addEventListener('resize', syncPhoneFullDashboardMode);
