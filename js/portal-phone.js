@@ -399,7 +399,9 @@
             document.body.dataset.phonePanel = activeDomain.panel;
             const guidance = activeDomain.key === 'compliance'
                 ? 'Review the controls and select View Evidence to inspect a control.'
-                : 'Swipe the table to review every column. Select View Evidence for a control.';
+                : activeDomain.key === 'governance'
+                    ? 'Review governance records and select View Evidence for details.'
+                    : 'Swipe the table to review every column. Select View Evidence for a control.';
             root.innerHTML = `${title(activeDomain.title, activeDomain.icon)}<p class="phone-note">${guidance}</p>`;
             // Retain the original live card and all its evidence handlers.
             return;
@@ -471,6 +473,20 @@
         };
         new MutationObserver(syncMenu).observe(nav, { attributes: true, attributeFilter: ['class'] });
         syncMenu();
+        document.addEventListener('click', event => {
+            if (!phone.matches) return;
+            const button = event.target.closest?.('.mobile-control-panel-link');
+            if (!button) return;
+            const domain = domains.find(item => item.panel === button.dataset.controlPanelTarget);
+            if (!domain) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            const returnView = ['home', 'modules', 'evidence'].includes(view) ? view : 'home';
+            activeDomain = domain;
+            openFull();
+            fullReturn = returnView;
+            updateDock();
+        }, true);
         document.addEventListener('keydown', event => {
             if (!phone.matches || !nav.classList.contains('active')) return;
             if (event.key === 'Escape') { closeMobileMenu(); toggle.focus(); }
@@ -487,7 +503,7 @@
             if (!button) return;
             if (button.dataset.phoneDomain) {
                 const domain = domains.find(item => item.key === button.dataset.phoneDomain);
-                if (domain?.key === 'compliance') {
+                if (domain?.panel) {
                     const returnView = ['home', 'modules', 'evidence'].includes(view) ? view : 'home';
                     activeDomain = domain;
                     openFull();
@@ -523,7 +539,7 @@
                     break;
                 case 'alerts': navigate('alerts'); break;
                 case 'back':
-                    navigate(document.body.dataset.phonePanel === 'support-card'
+                    navigate(['support-card', 'governance-card'].includes(document.body.dataset.phonePanel)
                         ? fullReturn
                         : view === 'finding' ? 'alerts' : view === 'domain' ? 'modules' : 'home');
                     break;

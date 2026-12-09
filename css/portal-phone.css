@@ -1075,7 +1075,8 @@
     white-space: nowrap;
   }
 
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card {
     padding: 0 !important;
     border: 0 !important;
     border-radius: 0 !important;
@@ -1083,11 +1084,13 @@
     box-shadow: none !important;
   }
 
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card > .secondary-card-header {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card > .secondary-card-header,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card > .governance-card-header {
     display: none !important;
   }
 
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-content {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-content,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card .sunbird-governance-content {
     padding: 0 !important;
     margin: 0 !important;
     border: 0 !important;
@@ -1097,7 +1100,8 @@
     overflow: visible !important;
   }
 
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table-wrap {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table-wrap,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card .sunbird-governance-table-wrap {
     padding: 0 !important;
     margin: 0 !important;
     border: 0 !important;
@@ -1106,7 +1110,8 @@
     overflow-x: hidden !important;
   }
 
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card .sunbird-governance-table {
     width: 100% !important;
     min-width: 100% !important;
     max-width: 100% !important;
@@ -1114,21 +1119,26 @@
   }
 
   body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table th,
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table td {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table td,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card .sunbird-governance-table th,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card .sunbird-governance-table td {
     padding: 8px 6px !important;
     white-space: normal !important;
     overflow-wrap: anywhere !important;
   }
 
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table td {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table td,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card .sunbird-governance-table td {
     border-bottom: 1px solid rgba(255, 255, 255, 0.16) !important;
   }
 
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table tbody tr:last-child td {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table tbody tr:last-child td,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card .sunbird-governance-table tbody tr:last-child td {
     border-bottom: 0 !important;
   }
 
-  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table th {
+  body.phone-workspace-ready[data-phone-panel="support-card"] #projects-view #support-card .sunbird-governance-table th,
+  body.phone-workspace-ready[data-phone-panel="governance-card"] #projects-view #governance-card .sunbird-governance-table th {
     border-bottom: 1px solid rgba(255, 255, 255, 0.24) !important;
   }
 }
