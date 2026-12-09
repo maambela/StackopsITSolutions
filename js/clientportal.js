@@ -16886,6 +16886,7 @@ async function fetchSunbirdSecurityEventsData({ onEvent, since, until, timeoutMs
                     if (buffer.trim()) consume(buffer);
                 } finally { reader.releaseLock(); }
                 if (!completed) throw new Error('Provider collection disconnected before completion. Received records remain available.');
+                if (!completed.success) throw new Error(completed.message || 'Security monitoring returned no verified dashboard result.');
                 return normalizeSunbirdSecurityData(completed);
             }
             const data = await response.json();
@@ -20846,9 +20847,19 @@ async function refreshPortalMobileDashboard() {
             window.StackMobile?.setLoading();
         }
 
+        let lastProgress = '';
         const [reportsResult, securityResult] = await Promise.allSettled([
             isPortalPhoneLayout() ? Promise.resolve(null) : fetchSunbirdReportsData('30d'),
-            fetchSunbirdSecurityEventsData({ timeoutMs: 12000 })
+            fetchSunbirdSecurityEventsData({
+                timeoutMs: 240000,
+                onEvent: event => {
+                    if (event.type === 'start') lastProgress = 'Connecting to security sources';
+                    else if (event.type === 'records') lastProgress = 'Collecting security evidence';
+                    else if (event.type === 'health') lastProgress = 'Checking source coverage';
+                    else if (event.type === 'complete') lastProgress = 'Preparing security overview';
+                    if (lastProgress) window.StackMobile?.setProgress(lastProgress);
+                }
+            })
         ]);
 
         if (reportsResult.status === 'fulfilled' && reportsResult.value) {
@@ -20859,9 +20870,10 @@ async function refreshPortalMobileDashboard() {
             renderPortalMobileHealthUnavailable();
         }
 
-        if (securityResult.status === 'fulfilled') {
+        if (securityResult.status === 'fulfilled' && canReplaceSecurityDashboard(securityResult.value, cachedSecurity)) {
             const security = securityResult.value;
             cachedSunbirdSecurityData = security;
+            saveSunbirdSecuritySnapshot(security);
             const payload = security?.payload && typeof security.payload === 'object' ? security.payload : security;
             const coverage = payload?.scenarioCoverage && typeof payload.scenarioCoverage === 'object' ? Object.values(payload.scenarioCoverage) : [];
             renderPortalMobileAlerts(getPortalMobileAlertItems(security), {
@@ -20869,7 +20881,10 @@ async function refreshPortalMobileDashboard() {
                 limited: isSunbirdUser() && coverage.some(item => /partial|unavailable|not_assessed/i.test(String(item?.status || '')))
             });
         } else {
-            console.warn('[Mobile Portal] Security alerts unavailable:', securityResult.reason?.message);
+            const refreshError = securityResult.status === 'rejected'
+                ? securityResult.reason
+                : new Error('Security refresh was older or less complete than the saved snapshot.');
+            console.warn('[Mobile Portal] Security alerts unavailable:', refreshError?.message);
             if (cachedSecurity) {
                 const payload = cachedSecurity?.payload && typeof cachedSecurity.payload === 'object' ? cachedSecurity.payload : cachedSecurity;
                 const coverage = payload?.scenarioCoverage && typeof payload.scenarioCoverage === 'object' ? Object.values(payload.scenarioCoverage) : [];

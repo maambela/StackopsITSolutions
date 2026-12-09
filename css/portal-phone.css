@@ -472,3 +472,255 @@
       rgba(28,28,26,.98);
   }
 }
+
+/* Full module dashboards: retain their evidence and controls, but reveal secondary
+   cards and long record lists progressively on phone-sized screens. */
+@media (max-width: 700px) {
+  body.phone-full-dashboard #dashboard-view {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    padding: 8px 10px calc(92px + env(safe-area-inset-bottom)) !important;
+    overflow-x: clip;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-identity-dashboard,
+  body.phone-full-dashboard #dashboard-view .sunbird-network-security-dashboard {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header {
+    align-items: flex-start;
+    gap: 9px;
+    margin: 0 0 12px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header h2 {
+    font-size: 1.05rem;
+    line-height: 1.25;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header p {
+    margin-top: 3px;
+    font-size: 0.68rem;
+    line-height: 1.4;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-header > .sunbird-id-back-btn {
+    flex: 0 0 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-metrics,
+  body.phone-full-dashboard #dashboard-view .credential-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 8px 0;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-metric-card,
+  body.phone-full-dashboard #dashboard-view .credential-kpi {
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 76px;
+    padding: 10px;
+    border-radius: 12px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-metric-value {
+    font-size: 1.25rem;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-metric-label {
+    margin: 5px 0 0;
+    font-size: 0.68rem;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-insights,
+  body.phone-full-dashboard #dashboard-view .credential-summary-grid,
+  body.phone-full-dashboard #dashboard-view .credential-health-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 8px 0;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-insight,
+  body.phone-full-dashboard #dashboard-view .credential-health-grid article {
+    min-width: 0;
+    padding: 10px;
+    border-radius: 11px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-charts,
+  body.phone-full-dashboard #dashboard-view .credential-chart-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin: 8px 0;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-chart-card,
+  body.phone-full-dashboard #dashboard-view .credential-analytics-section,
+  body.phone-full-dashboard #dashboard-view .credential-health,
+  body.phone-full-dashboard #dashboard-view .network-dashboard-panel,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table-section {
+    min-width: 0;
+    padding: 10px;
+    margin: 8px 0;
+    border-radius: 12px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-chart-card h3,
+  body.phone-full-dashboard #dashboard-view .network-dashboard-panel h3,
+  body.phone-full-dashboard #dashboard-view .credential-section-title h3 {
+    font-size: 0.84rem;
+    line-height: 1.35;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-signins,
+  body.phone-full-dashboard #dashboard-view .network-dashboard-panels {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin: 8px 0;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-signin-card {
+    min-width: 0;
+    padding: 10px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table-toolbar,
+  body.phone-full-dashboard #dashboard-view .credential-analytics-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 7px;
+    margin-bottom: 8px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table-toolbar > *,
+  body.phone-full-dashboard #dashboard-view .credential-analytics-toolbar > * {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table-toolbar input,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table-toolbar select,
+  body.phone-full-dashboard #dashboard-view .credential-analytics-toolbar input,
+  body.phone-full-dashboard #dashboard-view .credential-analytics-toolbar select {
+    min-height: 42px;
+    font-size: 0.76rem;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table-wrap,
+  body.phone-full-dashboard #dashboard-view .identity-users-table-container,
+  body.phone-full-dashboard #dashboard-view .network-dashboard-table-wrap,
+  body.phone-full-dashboard #dashboard-view [class*="table-wrap"] {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto !important;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 9px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table,
+  body.phone-full-dashboard #dashboard-view .network-dashboard-table,
+  body.phone-full-dashboard #dashboard-view .identity-users-table {
+    width: max-content;
+    min-width: 680px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table th,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table td,
+  body.phone-full-dashboard #dashboard-view .network-dashboard-table th,
+  body.phone-full-dashboard #dashboard-view .network-dashboard-table td,
+  body.phone-full-dashboard #dashboard-view .identity-users-table th,
+  body.phone-full-dashboard #dashboard-view .identity-users-table td {
+    padding: 8px 9px;
+    font-size: 0.72rem;
+    line-height: 1.35;
+  }
+
+  body.phone-full-dashboard #dashboard-view .phone-dashboard-disclosure {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    width: 100%;
+    min-height: 44px;
+    margin: 7px 0 10px;
+    padding: 9px 12px;
+    border: 1px solid rgba(255,255,255,.16);
+    border-radius: 11px;
+    background: linear-gradient(135deg, rgba(48,48,45,.92), rgba(20,20,19,.96));
+    color: #ffc08f;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
+    font: inherit;
+    font-size: 0.76rem;
+    text-align: center;
+    cursor: pointer;
+  }
+
+  body.phone-full-dashboard #dashboard-view .phone-dashboard-disclosure:hover {
+    border-color: rgba(255,153,83,.52);
+    background: #30241b;
+  }
+
+  body.phone-full-dashboard #dashboard-view .phone-dashboard-disclosure:focus-visible {
+    outline: 2px solid #ffae70;
+    outline-offset: 2px;
+  }
+
+  body.phone-full-dashboard #dashboard-view .phone-dashboard-disclosure-item[hidden] {
+    display: none !important;
+  }
+}
+
+@media (max-width: 350px) {
+  body.phone-full-dashboard #dashboard-view .sunbird-id-metric-card,
+  body.phone-full-dashboard #dashboard-view .credential-kpi,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-insight,
+  body.phone-full-dashboard #dashboard-view .credential-health-grid article {
+    padding: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.phone-full-dashboard #dashboard-view .sunbird-id-metric-card,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-chart-card,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table-section,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-signin-card,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-insight {
+    transition: none;
+  }
+}
+
+@media (max-width: 700px) and (prefers-reduced-transparency: reduce) {
+  body.phone-full-dashboard #dashboard-view .sunbird-id-metric-card,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-chart-card,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-table-section,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-signin-card,
+  body.phone-full-dashboard #dashboard-view .sunbird-id-insight,
+  body.phone-full-dashboard #dashboard-view .network-dashboard-panel,
+  body.phone-full-dashboard #dashboard-view .credential-kpi,
+  body.phone-full-dashboard #dashboard-view .credential-analytics-section,
+  body.phone-full-dashboard #dashboard-view .credential-health-grid article {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: rgba(29,29,27,.98);
+  }
+}

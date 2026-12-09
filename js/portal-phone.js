@@ -23,6 +23,9 @@
     let returnFocus;
     let fullTarget = null;
     let fullReturn = 'domain';
+    const phoneDisclosureStates = new Set();
+    const phoneDisclosureByContainer = new WeakMap();
+    let phoneDisclosureId = 0;
     const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
     // Small inline icons keep navigation usable before the legacy icon font downloads.
     const iconPaths = {
@@ -115,7 +118,7 @@
         const scoreText = snapshot.score === null ? '—' : Math.round(snapshot.score);
         const findingTotal = ready ? totals.all : '—';
         const groups = [['high', 'High / critical', totals.high], ['medium', 'Medium', totals.medium], ['low', 'Low', totals.low], ['unknown', 'Unrated', totals.unknown]];
-        const scoreState = alertState.loading ? 'Loading evidence' : alertState.error ? 'Refresh unavailable' : snapshot.score === null ? 'Not fully assessed' : 'Evidence-based score';
+        const scoreState = alertState.loading ? alertState.progress || 'Loading evidence' : alertState.error ? 'Refresh unavailable' : snapshot.score === null ? 'Not fully assessed' : 'Evidence-based score';
         return `${title('Tenant overview', 'fa-home', false)}
             <div class="phone-overview-caption"><span>Your security at a glance</span><span class="phone-snapshot-chip">${snapshot.demo ? 'Demo data' : snapshot.refreshing ? 'Refreshing…' : snapshot.stale ? 'Saved snapshot' : 'Latest snapshot'}</span></div>
             <section class="phone-health-card" aria-labelledby="phone-health-title">
@@ -133,7 +136,7 @@
                 <p class="phone-health-context">${snapshot.stale ? 'Refresh failed; showing the last saved security snapshot.' : snapshot.refreshing ? 'Showing saved data while security evidence refreshes.' : snapshot.score === null ? 'A score appears only when core security coverage is complete.' : 'Assessment score, not a percentage of protected users or devices.'}${snapshot.limited ? ' Some evidence is missing.' : ''}</p>
                 <div class="phone-severity-chart" aria-label="Current findings by severity">
                     <div class="phone-section-topline"><h3>Finding severity</h3><span>${ready ? totals.all + ' returned' : alertState.loading ? 'Loading…' : 'Unavailable'}</span></div>
-                    ${ready && totals.all ? `<div class="phone-severity-track">${groups.filter(([, , amount]) => amount > 0).map(([key, label, amount]) => `<button type="button" class="${key}" style="flex-grow:${amount}" data-phone-severity="${key}" aria-label="${label}: ${amount} findings"></button>`).join('')}</div>` : `<div class="phone-chart-empty">${ready ? 'No findings returned' : alertState.loading ? 'Waiting for findings' : 'Findings could not be updated'}</div>`}
+                    ${ready && totals.all ? `<div class="phone-severity-track">${groups.filter(([, , amount]) => amount > 0).map(([key, label, amount]) => `<button type="button" class="${key}" style="flex-grow:${amount}" data-phone-severity="${key}" aria-label="${label}: ${amount} findings"></button>`).join('')}</div>` : `<div class="phone-chart-empty">${ready ? 'No findings returned' : alertState.loading ? alertState.progress || 'Collecting security evidence…' : 'Findings could not be updated'}</div>`}
                     <div class="phone-chart-legend">${groups.map(([key, label, amount]) => `<button type="button" data-phone-severity="${key}"><i class="phone-dot ${key}"></i><span>${label}</span><b>${ready ? amount : '—'}</b></button>`).join('')}</div>
                 </div>
                 <p class="phone-snapshot-time">${snapshot.demo ? 'Demo · ' : ''}${esc(snapshot.age)} · Current snapshot, not a trend</p>
@@ -220,6 +223,7 @@
     }
     function navigate(next, domain) {
         closeMobileMenu();
+        clearPhoneDashboardDisclosures(document.getElementById('dashboard-view'));
         document.body.removeAttribute('data-phone-panel');
         document.body.classList.remove('phone-full-dashboard');
         fullTarget = null;
@@ -233,17 +237,123 @@
         if (domain) activeDomain = domain;
         render(true);
     }
+    function renderPhoneDisclosure(state) {
+        state.items.forEach((item, index) => {
+            if (!item.classList.contains('phone-dashboard-disclosure-item')) item.classList.add('phone-dashboard-disclosure-item');
+            item.hidden = !state.expanded && index >= state.limit;
+        });
+        state.button.setAttribute('aria-expanded', String(state.expanded));
+        state.button.setAttribute('aria-controls', state.container.id);
+        const label = state.expanded ? 'Show less' : `Show more ${state.label} (${state.items.length - state.limit})`;
+        if (state.button.textContent !== label) state.button.textContent = label;
+    }
+    function clearPhoneDisclosure(state) {
+        state.items.forEach(item => {
+            if (!item.classList.contains('phone-dashboard-disclosure-item')) return;
+            item.hidden = false;
+            item.classList.remove('phone-dashboard-disclosure-item');
+        });
+        state.button.remove();
+        phoneDisclosureStates.delete(state);
+        phoneDisclosureByContainer.delete(state.container);
+    }
+    function syncPhoneDisclosure(dashboard, container, anchor, items, limit, label) {
+        let state = phoneDisclosureByContainer.get(container);
+        const visibleItems = items.filter(item => !item.hidden || item.classList.contains('phone-dashboard-disclosure-item'));
+        if (state) {
+            state.items.filter(item => !visibleItems.includes(item)).forEach(item => {
+                if (!item.classList.contains('phone-dashboard-disclosure-item')) return;
+                item.hidden = false;
+                item.classList.remove('phone-dashboard-disclosure-item');
+            });
+        }
+        if (visibleItems.length <= limit) {
+            if (state) clearPhoneDisclosure(state);
+            return;
+        }
+        if (!state) {
+            if (!container.id) container.id = `phone-dashboard-disclosure-${++phoneDisclosureId}`;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'phone-dashboard-disclosure';
+            button.addEventListener('click', () => {
+                state.expanded = !state.expanded;
+                renderPhoneDisclosure(state);
+            });
+            state = { dashboard, container, anchor, items: visibleItems, limit, label, button, expanded: false };
+            phoneDisclosureByContainer.set(container, state);
+            phoneDisclosureStates.add(state);
+        }
+        state.anchor = anchor;
+        state.items = visibleItems;
+        state.limit = limit;
+        state.label = label;
+        if (state.button.parentElement !== anchor.parentElement || state.button.previousElementSibling !== anchor) anchor.after(state.button);
+        renderPhoneDisclosure(state);
+    }
+    function clearPhoneDashboardDisclosures(dashboard) {
+        if (!dashboard) return;
+        [...phoneDisclosureStates].filter(state => state.dashboard === dashboard).forEach(clearPhoneDisclosure);
+    }
+    function enhancePhoneDashboard(dashboard) {
+        if (!phone.matches || !document.body.classList.contains('phone-full-dashboard')) return;
+        [...phoneDisclosureStates]
+            .filter(state => state.dashboard === dashboard && !dashboard.contains(state.container))
+            .forEach(clearPhoneDisclosure);
+        [
+            ['.sunbird-id-metrics', 4, 'metrics'],
+            ['.sunbird-id-insights', 2, 'insights'],
+            ['.sunbird-id-charts', 1, 'charts'],
+            ['.sunbird-id-signins', 2, 'panels'],
+            ['.network-dashboard-panels', 2, 'panels'],
+            ['.credential-kpi-grid', 4, 'metrics'],
+            ['.credential-chart-grid', 2, 'charts'],
+            ['.credential-summary-grid', 1, 'summaries'],
+            ['.credential-health-grid', 3, 'health checks']
+        ].forEach(([selector, limit, label]) => {
+            dashboard.querySelectorAll(selector).forEach(container => syncPhoneDisclosure(dashboard, container, container, [...container.children], limit, label));
+        });
+        dashboard.querySelectorAll('[class*="table-wrap"], .identity-users-table-container').forEach(wrapper => {
+            const body = wrapper.querySelector('tbody');
+            if (!body) return;
+            const rows = [...body.querySelectorAll('tr')].filter(row => !row.classList.contains('sunbird-empty-row') && !row.querySelector('.sunbird-empty-row'));
+            syncPhoneDisclosure(dashboard, body, wrapper, rows, 5, 'records');
+        });
+        if (dashboard.dataset.phoneDisclosureBound) return;
+        dashboard.dataset.phoneDisclosureBound = 'true';
+        const expandTablesForFilters = event => {
+            const target = event.target;
+            if (target.closest?.('.phone-dashboard-disclosure')) return;
+            const filterControl = event.type !== 'click' ||
+                target.closest?.('.sunbird-id-table-toolbar, .network-dashboard-tabs, [data-network-tab], .credential-analytics-toolbar');
+            if (!filterControl) return;
+            phoneDisclosureStates.forEach(state => {
+                if (state.container.matches('tbody') && dashboard.contains(state.anchor) && !state.expanded) {
+                    state.expanded = true;
+                    renderPhoneDisclosure(state);
+                }
+            });
+        };
+        dashboard.addEventListener('input', expandTablesForFilters);
+        dashboard.addEventListener('change', expandTablesForFilters);
+        dashboard.addEventListener('click', expandTablesForFilters);
+    }
     function applyFullTarget() {
         if (!phone.matches || !fullTarget) return;
         const dashboard = document.getElementById('dashboard-view');
         if (!dashboard || dashboard.style.display === 'none') return;
         let toolbar = document.getElementById('phone-full-toolbar');
-        if (!toolbar) {
+        const hasDashboardNavigation = dashboard.querySelector('.sunbird-id-header .sunbird-id-back-btn');
+        if (hasDashboardNavigation) {
+            toolbar?.remove();
+            toolbar = null;
+        } else if (!toolbar) {
             toolbar = document.createElement('div');
             toolbar.id = 'phone-full-toolbar';
             toolbar.innerHTML = `<button type="button" data-phone-action="domain-back">${icon('fa-arrow-left')} ${esc(activeDomain?.title || 'Overview')}</button><span>Full dashboard</span>`;
             dashboard.prepend(toolbar);
         }
+        enhancePhoneDashboard(dashboard);
         if (fullTarget === 'full') return;
         const networkLabel = fullTarget.startsWith('network:') ? fullTarget.slice(8) : null;
         const target = networkLabel
@@ -256,6 +366,16 @@
             target.focus({ preventScroll: true });
             fullTarget = 'full';
         }
+    }
+    function syncPhoneFullDashboardMode() {
+        if (!phone.matches) {
+            clearPhoneDashboardDisclosures(document.getElementById('dashboard-view'));
+            document.body.classList.remove('phone-full-dashboard');
+            return;
+        }
+        if (!fullTarget) return;
+        document.body.classList.add('phone-full-dashboard');
+        applyFullTarget();
     }
     function openFull(target = 'full') {
         if (!activeDomain) return;
@@ -389,12 +509,21 @@
                 case 'retry': refreshPortalMobileDashboard(); break;
             }
         });
+        document.addEventListener('click', event => {
+            const backButton = event.target.closest?.('#dashboard-view .sunbird-id-header .sunbird-id-back-btn');
+            if (!backButton) return;
+            clearPhoneDashboardDisclosures(document.getElementById('dashboard-view'));
+            fullTarget = null;
+            document.body.classList.remove('phone-full-dashboard');
+        }, true);
         new MutationObserver(() => { if (fullTarget && phone.matches) applyFullTarget(); }).observe(document.getElementById('dashboard-view'), { childList: true, subtree: true });
         phone.addEventListener('change', () => {
             closeMobileMenu();
-            if (!phone.matches) { document.body.removeAttribute('data-phone-panel'); document.body.classList.remove('phone-full-dashboard'); }
+            if (fullTarget) syncPhoneFullDashboardMode();
+            else if (!phone.matches) { clearPhoneDashboardDisclosures(document.getElementById('dashboard-view')); document.body.removeAttribute('data-phone-panel'); document.body.classList.remove('phone-full-dashboard'); }
             else refresh();
         });
+        window.addEventListener('resize', syncPhoneFullDashboardMode);
         render();
     }
     window.StackMobile = {
@@ -405,7 +534,12 @@
             alertState = { ...options, loading: false, items: items.map((item, index) => ({ ...rawFindings.find(raw => String(raw.id) === String(item.id)), ...item, id: item.id ?? `finding-${index}` })) };
             refresh();
         },
-        setLoading() { alertState.loading = true; refresh(); },
+        setLoading() { alertState.loading = true; alertState.error = false; alertState.progress = 'Connecting to security sources'; refresh(); },
+        setProgress(progress) {
+            if (!alertState.loading || !progress || alertState.progress === progress) return;
+            alertState.progress = progress;
+            refresh();
+        },
         navigate
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize);
