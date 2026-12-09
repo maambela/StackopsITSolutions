@@ -301,11 +301,13 @@
     function enhancePhoneDashboard(dashboard) {
         if (!phone.matches || !document.body.classList.contains('phone-full-dashboard')) return;
         [...phoneDisclosureStates]
+            .filter(state => state.dashboard === dashboard && state.container.matches('.sunbird-id-insights'))
+            .forEach(clearPhoneDisclosure);
+        [...phoneDisclosureStates]
             .filter(state => state.dashboard === dashboard && (!dashboard.contains(state.container) || !state.container.getClientRects().length))
             .forEach(clearPhoneDisclosure);
         [
             ['.sunbird-id-metrics', 4, 'metrics'],
-            ['.sunbird-id-insights', 2, 'insights'],
             ['.sunbird-id-charts', 1, 'charts'],
             ['.sunbird-id-signins', 2, 'panels'],
             ['.network-dashboard-kpis', 4, 'metrics'],
