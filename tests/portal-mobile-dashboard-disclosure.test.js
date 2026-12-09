@@ -88,7 +88,7 @@ test('phone full dashboards progressively disclose secondary cards and long tabl
     assert.match(styles, /prefers-reduced-motion: reduce/);
     assert.match(styles, /prefers-reduced-transparency: reduce/);
     assert.match(portal, /css\/portal-phone\.css\?v=20261209-full-dashboard-compact-v13/);
-    assert.match(portal, /js\/portal-phone\.js\?v=20261209-full-dashboard-compact-v11/);
+    assert.match(portal, /js\/portal-phone\.js\?v=20261209-full-dashboard-compact-v12/);
 });
 
 test('phone full dashboards use compact insight cards, evidence actions, and inline filters', () => {
@@ -181,9 +181,11 @@ test('mobile Compliance and Governance cards keep semantic tables and compact ev
 });
 
 test('mobile Compliance and Governance open their full-width tables directly', () => {
-    assert.match(script, /if \(domain\?\.panel\) \{[\s\S]*?activeDomain = domain;[\s\S]*?openFull\(\);[\s\S]*?fullReturn = returnView;/);
-    assert.match(script, /const button = event\.target\.closest\?\.\('\.mobile-control-panel-link'\);[\s\S]*?event\.stopImmediatePropagation\(\);[\s\S]*?openFull\(\);[\s\S]*?\}, true\);/);
+    assert.match(script, /if \(next === 'domain' && domain\?\.panel\) \{[\s\S]*?view = 'panel';[\s\S]*?openFull\(\);[\s\S]*?fullReturn = returnView;/);
+    assert.match(script, /const button = event\.target\.closest\?\.\('\.mobile-control-panel-link'\);[\s\S]*?event\.stopImmediatePropagation\(\);[\s\S]*?navigate\('domain', domain\);[\s\S]*?\}, true\);/);
     assert.match(script, /\['support-card', 'governance-card'\]\.includes\(document\.body\.dataset\.phonePanel\)\s*\? fullReturn/);
+    assert.match(script, /view === 'panel' \? renderPanel\(\)/);
+    assert.match(script, /document\.body\.dataset\.phonePanel = activeDomain\.panel;\s*view = 'panel';\s*render\(true\);/);
     assert.match(script, /Review the controls and select View Evidence to inspect a control\./);
     assert.match(script, /Review governance records and select View Evidence for details\./);
     assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card,\s*body\.phone-workspace-ready\[data-phone-panel="governance-card"\] #projects-view #governance-card\s*\{[^}]*padding:\s*0 !important;[^}]*border:\s*0 !important;[^}]*background:\s*transparent !important;[^}]*box-shadow:\s*none !important;/s);

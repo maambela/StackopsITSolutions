@@ -181,6 +181,14 @@
             <p class="phone-note">Values reflect the latest available data. Pending metrics have not been verified.</p>
             <button type="button" class="phone-full-link" data-phone-action="full"><span>${icon('fa-chart-line')} Open full ${domain.panel ? 'controls' : 'dashboard'}</span>${icon('fa-arrow-right')}</button>`;
     }
+    function renderPanel() {
+        if (!activeDomain?.panel) return renderModules();
+        document.body.dataset.phonePanel = activeDomain.panel;
+        const guidance = activeDomain.key === 'compliance'
+            ? 'Review the controls and select View Evidence to inspect a control.'
+            : 'Review governance records and select View Evidence for details.';
+        return `${title(activeDomain.title, activeDomain.icon)}<p class="phone-note">${guidance}</p>`;
+    }
     function renderAlerts() {
         const totals = counts();
         const filtered = alertState.items.filter(item => filter === 'all' || (filter === 'high' ? /^(high|critical)$/.test(severity(item)) : severity(item) === filter));
@@ -207,7 +215,7 @@
         const focusKey = focused && ['data-phone-severity', 'data-phone-domain', 'data-phone-evidence-domain', 'data-phone-filter', 'data-phone-action', 'data-phone-finding', 'data-phone-quick'].find(key => focused.hasAttribute(key));
         const focusValue = focusKey ? focused.getAttribute(focusKey) : null;
         const railScroll = root.querySelector('.phone-stat-rail')?.scrollLeft || 0;
-        root.innerHTML = view === 'domain' ? renderDomain() : view === 'alerts' ? renderAlerts() : view === 'finding' ? renderFinding() : view === 'modules' ? renderModules() : view === 'evidence' ? renderEvidence() : renderHome();
+        root.innerHTML = view === 'domain' ? renderDomain() : view === 'panel' ? renderPanel() : view === 'alerts' ? renderAlerts() : view === 'finding' ? renderFinding() : view === 'modules' ? renderModules() : view === 'evidence' ? renderEvidence() : renderHome();
         const rail = root.querySelector('.phone-stat-rail');
         if (rail) rail.scrollLeft = railScroll;
         document.getElementById('phone-alert-bell')?.setAttribute('aria-label', `Security alerts${alertState.loading ? ', loading' : alertState.error ? ', unavailable' : ', ' + counts().all + ' findings'}`);
@@ -234,8 +242,16 @@
         projects.classList.remove('portal-mobile-tab-control', 'portal-mobile-tab-profile', 'portal-mobile-tab-dashboard', 'portal-mobile-tab-alerts');
         projects.classList.add('portal-mobile-tab-home');
         if (typeof stopMicrosoftDashboardAutoRefresh === 'function') stopMicrosoftDashboardAutoRefresh();
-        view = next;
         if (domain) activeDomain = domain;
+        if (next === 'domain' && domain?.panel) {
+            const returnView = ['home', 'modules', 'evidence'].includes(view) ? view : 'home';
+            view = 'panel';
+            fullReturn = returnView;
+            openFull();
+            fullReturn = returnView;
+            return;
+        }
+        view = next;
         render(true);
     }
     function renderPhoneDisclosure(state) {
@@ -397,12 +413,8 @@
         fullReturn = 'domain';
         if (activeDomain.panel) {
             document.body.dataset.phonePanel = activeDomain.panel;
-            const guidance = activeDomain.key === 'compliance'
-                ? 'Review the controls and select View Evidence to inspect a control.'
-                : activeDomain.key === 'governance'
-                    ? 'Review governance records and select View Evidence for details.'
-                    : 'Swipe the table to review every column. Select View Evidence for a control.';
-            root.innerHTML = `${title(activeDomain.title, activeDomain.icon)}<p class="phone-note">${guidance}</p>`;
+            view = 'panel';
+            render(true);
             // Retain the original live card and all its evidence handlers.
             return;
         }
@@ -481,11 +493,7 @@
             if (!domain) return;
             event.preventDefault();
             event.stopImmediatePropagation();
-            const returnView = ['home', 'modules', 'evidence'].includes(view) ? view : 'home';
-            activeDomain = domain;
-            openFull();
-            fullReturn = returnView;
-            updateDock();
+            navigate('domain', domain);
         }, true);
         document.addEventListener('keydown', event => {
             if (!phone.matches || !nav.classList.contains('active')) return;
@@ -501,17 +509,7 @@
             if (!phone.matches) return;
             const button = event.target.closest('button');
             if (!button) return;
-            if (button.dataset.phoneDomain) {
-                const domain = domains.find(item => item.key === button.dataset.phoneDomain);
-                if (domain?.panel) {
-                    const returnView = ['home', 'modules', 'evidence'].includes(view) ? view : 'home';
-                    activeDomain = domain;
-                    openFull();
-                    fullReturn = returnView;
-                } else {
-                    navigate('domain', domain);
-                }
-            }
+            if (button.dataset.phoneDomain) navigate('domain', domains.find(item => item.key === button.dataset.phoneDomain));
             if (button.dataset.phoneSeverity) { filter = button.dataset.phoneSeverity; navigate('alerts'); }
             if (button.dataset.phoneEvidenceDomain) {
                 activeDomain = domains.find(domain => domain.key === button.dataset.phoneEvidenceDomain);
