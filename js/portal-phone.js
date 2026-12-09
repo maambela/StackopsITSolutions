@@ -91,7 +91,14 @@
         const updated = payload?.fetchedAt || payload?.assessmentMeta?.assessedAt;
         const timestamp = updated ? new Date(updated) : null;
         const age = timestamp && Number.isFinite(timestamp.getTime()) ? `${timestamp.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${timestamp.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` : 'Update time unavailable';
-        return { score, age, limited: alertState.limited || model?.coreCoverageComplete !== true, demo: /mock|demo/i.test(String(payload?.source || '') + ' ' + String(payload?.tenant || '')) };
+        return {
+            score,
+            age,
+            limited: alertState.limited || model?.coreCoverageComplete !== true,
+            demo: /mock|demo/i.test(String(payload?.source || '') + ' ' + String(payload?.tenant || '')),
+            stale: alertState.stale,
+            refreshing: alertState.refreshing
+        };
     }
     function domainRows(list) {
         return `<div class="phone-domain-list">${list.map(domain => {
@@ -110,7 +117,7 @@
         const groups = [['high', 'High / critical', totals.high], ['medium', 'Medium', totals.medium], ['low', 'Low', totals.low], ['unknown', 'Unrated', totals.unknown]];
         const scoreState = alertState.loading ? 'Loading evidence' : alertState.error ? 'Refresh unavailable' : snapshot.score === null ? 'Not fully assessed' : 'Evidence-based score';
         return `${title('Tenant overview', 'fa-home', false)}
-            <div class="phone-overview-caption"><span>Your security at a glance</span><span class="phone-snapshot-chip">${snapshot.demo ? 'Demo data' : 'Latest snapshot'}</span></div>
+            <div class="phone-overview-caption"><span>Your security at a glance</span><span class="phone-snapshot-chip">${snapshot.demo ? 'Demo data' : snapshot.refreshing ? 'Refreshing…' : snapshot.stale ? 'Saved snapshot' : 'Latest snapshot'}</span></div>
             <section class="phone-health-card" aria-labelledby="phone-health-title">
                 <div class="phone-section-topline"><h2 id="phone-health-title">Security health</h2><button type="button" class="phone-text-action" data-phone-action="security-dashboard">Inspect ${icon('fa-arrow-right')}</button></div>
                 <div class="phone-health-body">
@@ -123,14 +130,14 @@
                         <button type="button" data-phone-action="alerts"><span><i class="phone-dot neutral"></i>Findings returned</span><strong>${findingTotal}</strong><small>${snapshot.limited ? 'Partial coverage' : 'Current assessment'}</small></button>
                     </div>
                 </div>
-                <p class="phone-health-context">${snapshot.score === null ? 'A score appears only when core security coverage is complete.' : 'Assessment score, not a percentage of protected users or devices.'}${snapshot.limited ? ' Some evidence is missing.' : ''}</p>
+                <p class="phone-health-context">${snapshot.stale ? 'Refresh failed; showing the last saved security snapshot.' : snapshot.refreshing ? 'Showing saved data while security evidence refreshes.' : snapshot.score === null ? 'A score appears only when core security coverage is complete.' : 'Assessment score, not a percentage of protected users or devices.'}${snapshot.limited ? ' Some evidence is missing.' : ''}</p>
                 <div class="phone-severity-chart" aria-label="Current findings by severity">
                     <div class="phone-section-topline"><h3>Finding severity</h3><span>${ready ? totals.all + ' returned' : alertState.loading ? 'Loading…' : 'Unavailable'}</span></div>
                     ${ready && totals.all ? `<div class="phone-severity-track">${groups.filter(([, , amount]) => amount > 0).map(([key, label, amount]) => `<button type="button" class="${key}" style="flex-grow:${amount}" data-phone-severity="${key}" aria-label="${label}: ${amount} findings"></button>`).join('')}</div>` : `<div class="phone-chart-empty">${ready ? 'No findings returned' : alertState.loading ? 'Waiting for findings' : 'Findings could not be updated'}</div>`}
                     <div class="phone-chart-legend">${groups.map(([key, label, amount]) => `<button type="button" data-phone-severity="${key}"><i class="phone-dot ${key}"></i><span>${label}</span><b>${ready ? amount : '—'}</b></button>`).join('')}</div>
                 </div>
                 <p class="phone-snapshot-time">${snapshot.demo ? 'Demo · ' : ''}${esc(snapshot.age)} · Current snapshot, not a trend</p>
-                ${alertState.error ? '<button type="button" class="phone-text-action" data-phone-action="retry">Retry security refresh</button>' : ''}
+                ${alertState.error || snapshot.stale ? '<button type="button" class="phone-text-action" data-phone-action="retry">Retry security refresh</button>' : ''}
             </section>
             <div class="phone-inventory-grid" aria-label="Tenant inventory">${[
                 ['identity', 'Users', value(2, /total users/i), 'fa-users'],
@@ -174,10 +181,11 @@
     function renderAlerts() {
         const totals = counts();
         const filtered = alertState.items.filter(item => filter === 'all' || (filter === 'high' ? /^(high|critical)$/.test(severity(item)) : severity(item) === filter));
-        const noCount = alertState.loading || alertState.error;
+        const noCount = alertState.loading || (alertState.error && !alertState.items.length);
         return `${title('Security Alerts', 'fa-shield-alt')}
             <div class="phone-alert-filters" role="group" aria-label="Filter alerts by severity">${[['all', 'All'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['unknown', 'Unrated']].map(([key, label]) => `<button type="button" data-phone-filter="${key}" aria-pressed="${key === filter}">${label} (${noCount ? '—' : totals[key]})</button>`).join('')}</div>
             <div class="phone-alert-totals">${stat('Total findings', noCount ? '—' : totals.all, 'fa-shield-alt')}${stat('High / Critical', noCount ? '—' : totals.high, 'fa-exclamation-triangle')}</div>
+            ${alertState.stale ? '<p class="phone-note">Showing the last saved findings; refresh could not complete.</p>' : alertState.refreshing ? '<p class="phone-note">Showing saved findings while refreshing.</p>' : ''}
             ${alertState.limited ? '<p class="phone-note">Coverage is incomplete. These findings do not represent a full security assessment.</p>' : ''}
             <div class="phone-alert-list">${alertState.loading ? '<p class="phone-note" role="status">Loading security findings…</p>' : alertState.error ? '<p class="phone-note" role="status">Alerts could not be updated. <button type="button" data-phone-action="retry">Try again</button></p>' : !filtered.length ? `<p class="phone-note">${filter === 'all' ? 'No evidence-backed findings returned.' : 'No findings match this severity.'}</p>` : filtered.map(item => `<button type="button" class="phone-alert-card" data-phone-finding="${esc(item.id)}">${icon('fa-shield-alt')}<span><strong>${esc(item.title || item.message || 'Security finding')}</strong><small>${esc(item.source || item.category || 'Security activity')}</small><span class="phone-finding-status ${esc(severity(item))}">${esc(String(item.status || 'needs investigation').replace(/_/g, ' '))}</span></span><span class="phone-alert-age">${esc(typeof formatPortalMobileAlertTime === 'function' ? formatPortalMobileAlertTime(item.timestamp || item.createdAt) : '')}${icon('fa-chevron-right')}</span></button>`).join('')}</div>`;
     }
@@ -274,6 +282,18 @@
     function initialize() {
         const container = document.querySelector('#projects-view > .container');
         if (!container) return;
+        const cached = typeof cachedSunbirdSecurityData !== 'undefined' ? cachedSunbirdSecurityData : null;
+        if (cached && typeof getPortalMobileAlertItems === 'function') {
+            const payload = cached?.payload && typeof cached.payload === 'object' ? cached.payload : cached;
+            const coverage = payload?.scenarioCoverage && typeof payload.scenarioCoverage === 'object' ? Object.values(payload.scenarioCoverage) : [];
+            alertState = {
+                items: getPortalMobileAlertItems(cached),
+                loading: false,
+                error: false,
+                limited: typeof isSunbirdUser === 'function' && isSunbirdUser() && coverage.some(item => /partial|unavailable|not_assessed/i.test(String(item?.status || ''))),
+                refreshing: true
+            };
+        }
         root = document.createElement('section');
         root.id = 'phone-workspace';
         root.setAttribute('aria-label', 'Mobile security workspace');

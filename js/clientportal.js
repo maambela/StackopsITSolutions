@@ -16851,7 +16851,7 @@ function ensureSunbirdBillingCardDimensions() {
     }
 }
 
-async function fetchSunbirdSecurityEventsData({ onEvent, since, until } = {}) {
+async function fetchSunbirdSecurityEventsData({ onEvent, since, until, timeoutMs } = {}) {
     const token = localStorage.getItem('authToken');
     if (!token) throw new Error('Authentication required');
 
@@ -16861,8 +16861,10 @@ async function fetchSunbirdSecurityEventsData({ onEvent, since, until } = {}) {
     };
     let lastError;
     for (const endpoint of ['/api/security-events' + (onEvent ? '?stream=1' + (since ? '&since=' + encodeURIComponent(since) : '') + (until ? '&until=' + encodeURIComponent(until) : '') : '')]) {
+        const controller = Number.isFinite(timeoutMs) && timeoutMs > 0 ? new AbortController() : null;
+        const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
         try {
-            const response = await fetch(endpoint, { headers, cache: 'no-store' });
+            const response = await fetch(endpoint, { headers, cache: 'no-store', ...(controller ? { signal: controller.signal } : {}) });
             if (onEvent && response.ok && response.body?.getReader) {
                 const reader = response.body.getReader(), decoder = new TextDecoder();
                 let buffer = '', completed = null;
@@ -16890,7 +16892,11 @@ async function fetchSunbirdSecurityEventsData({ onEvent, since, until } = {}) {
             if (response.ok && data.success) return normalizeSunbirdSecurityData(data);
             lastError = new Error(data.message || `Security events request failed (${response.status})`);
         } catch (error) {
-            lastError = error;
+            lastError = controller?.signal.aborted
+                ? new Error(`Request timed out after ${timeoutMs} ms`)
+                : error;
+        } finally {
+            if (timeout) clearTimeout(timeout);
         }
     }
     throw new Error(`Security events data unavailable: ${lastError?.message || 'both sources failed'}`);
@@ -20818,42 +20824,69 @@ function renderPortalMobileQuickActions() {
     grid.dataset.ready = 'true';
 }
 
-let portalMobileDashboardRefreshId = 0;
+let portalMobileDashboardRefreshInFlight = false;
 
 async function refreshPortalMobileDashboard() {
-    if (!isPortalMobileLayout() || sessionStorage.getItem('isLoggedIn') !== 'true') return;
-    syncPortalMobileUserName(); renderPortalMobileQuickActions();
-    const refreshId = ++portalMobileDashboardRefreshId;
-    setPortalMobileDashboardLoading(true);
-    window.StackMobile?.setLoading();
+    if (!isPortalMobileLayout() || sessionStorage.getItem('isLoggedIn') !== 'true' || portalMobileDashboardRefreshInFlight) return;
+    portalMobileDashboardRefreshInFlight = true;
+    try {
+        syncPortalMobileUserName(); renderPortalMobileQuickActions();
+        const cachedSecurity = cachedSunbirdSecurityData || readSunbirdSecuritySnapshot();
+        if (cachedSecurity) {
+            cachedSunbirdSecurityData = cachedSecurity;
+            const payload = cachedSecurity?.payload && typeof cachedSecurity.payload === 'object' ? cachedSecurity.payload : cachedSecurity;
+            const coverage = payload?.scenarioCoverage && typeof payload.scenarioCoverage === 'object' ? Object.values(payload.scenarioCoverage) : [];
+            renderPortalMobileAlerts(getPortalMobileAlertItems(cachedSecurity), {
+                findingsOnly: isSunbirdUser(),
+                limited: isSunbirdUser() && coverage.some(item => /partial|unavailable|not_assessed/i.test(String(item?.status || ''))),
+                refreshing: true
+            });
+        } else {
+            setPortalMobileDashboardLoading(true);
+            window.StackMobile?.setLoading();
+        }
 
-    const [reportsResult, securityResult] = await Promise.allSettled([
-        isPortalPhoneLayout() ? Promise.resolve(null) : fetchSunbirdReportsData('30d'),
-        cachedSunbirdSecurityData ? Promise.resolve(cachedSunbirdSecurityData) : fetchSunbirdSecurityEventsData()
-    ]);
+        const [reportsResult, securityResult] = await Promise.allSettled([
+            isPortalPhoneLayout() ? Promise.resolve(null) : fetchSunbirdReportsData('30d'),
+            fetchSunbirdSecurityEventsData({ timeoutMs: 12000 })
+        ]);
 
-    if (refreshId !== portalMobileDashboardRefreshId) return;
+        if (reportsResult.status === 'fulfilled' && reportsResult.value) {
+            const reports = reportsResult.value;
+            renderPortalMobileHealth(getSunbirdReportIntelligence(reports).health);
+        } else if (!isPortalPhoneLayout()) {
+            console.warn('[Mobile Portal] Report health unavailable:', reportsResult.reason?.message);
+            renderPortalMobileHealthUnavailable();
+        }
 
-    if (reportsResult.status === 'fulfilled' && reportsResult.value) {
-        const reports = reportsResult.value;
-        renderPortalMobileHealth(getSunbirdReportIntelligence(reports).health);
-    } else if (!isPortalPhoneLayout()) {
-        console.warn('[Mobile Portal] Report health unavailable:', reportsResult.reason?.message);
-        renderPortalMobileHealthUnavailable();
+        if (securityResult.status === 'fulfilled') {
+            const security = securityResult.value;
+            cachedSunbirdSecurityData = security;
+            const payload = security?.payload && typeof security.payload === 'object' ? security.payload : security;
+            const coverage = payload?.scenarioCoverage && typeof payload.scenarioCoverage === 'object' ? Object.values(payload.scenarioCoverage) : [];
+            renderPortalMobileAlerts(getPortalMobileAlertItems(security), {
+                findingsOnly: isSunbirdUser(),
+                limited: isSunbirdUser() && coverage.some(item => /partial|unavailable|not_assessed/i.test(String(item?.status || '')))
+            });
+        } else {
+            console.warn('[Mobile Portal] Security alerts unavailable:', securityResult.reason?.message);
+            if (cachedSecurity) {
+                const payload = cachedSecurity?.payload && typeof cachedSecurity.payload === 'object' ? cachedSecurity.payload : cachedSecurity;
+                const coverage = payload?.scenarioCoverage && typeof payload.scenarioCoverage === 'object' ? Object.values(payload.scenarioCoverage) : [];
+                renderPortalMobileAlerts(getPortalMobileAlertItems(cachedSecurity), {
+                    findingsOnly: isSunbirdUser(),
+                    limited: isSunbirdUser() && coverage.some(item => /partial|unavailable|not_assessed/i.test(String(item?.status || ''))),
+                    stale: true
+                });
+            } else {
+                renderPortalMobileAlerts([], { error: true });
+            }
+        }
+
+    } finally {
+        portalMobileDashboardRefreshInFlight = false;
+        setPortalMobileDashboardLoading(false);
     }
-
-    if (securityResult.status === 'fulfilled') {
-        const security = securityResult.value;
-        cachedSunbirdSecurityData = security;
-        const payload = security?.payload && typeof security.payload === 'object' ? security.payload : security;
-        const coverage = payload?.scenarioCoverage && typeof payload.scenarioCoverage === 'object' ? Object.values(payload.scenarioCoverage) : [];
-        renderPortalMobileAlerts(getPortalMobileAlertItems(security), { findingsOnly: isSunbirdUser(), limited: isSunbirdUser() && coverage.some(item => /partial|unavailable|not_assessed/i.test(String(item?.status || ''))) });
-    } else {
-        console.warn('[Mobile Portal] Security alerts unavailable:', securityResult.reason?.message);
-        renderPortalMobileAlerts([], { error: true });
-    }
-
-    setPortalMobileDashboardLoading(false);
 }
 
 function initializePortalMobileDashboard() {
