@@ -13,6 +13,7 @@
         { key: 'applications', id: 8, title: 'Enterprise Apps', icon: 'fa-cubes', description: 'Application access & risk', open: 'openSunbirdApplicationsDashboard', actions: [['Inventory', 'fa-cubes', '.sunbird-id-table-section'], ['Access', 'fa-users', '#sunbird-applications-insights']] },
         { key: 'backup', id: 7, title: 'Backup & Recovery', icon: 'fa-database', description: 'Storage & data protection', open: 'openSunbirdBackupDashboard', actions: [['Storage', 'fa-database', '#sunbird-backup-metrics'], ['Recovery', 'fa-history', '.sunbird-id-table-section']] }
     ];
+    const securityDomains = domains.filter(domain => !domain.panel);
     let view = 'home';
     let activeDomain = null;
     let activePanelId = null;
@@ -151,23 +152,19 @@
                 ['applications', 'Apps', value(8, /total apps/i), 'fa-cubes'],
                 ['backup', 'Storage', typeof getMobileTotalStorageValue === 'function' ? getMobileTotalStorageValue() : 'Unavailable', 'fa-database']
             ].map(([key, label, amount, glyph]) => `<button type="button" data-phone-domain="${key}" class="phone-inventory-item">${icon(glyph)}<strong>${esc(amount)}</strong><span>${label}</span></button>`).join('')}</div>
-            <div class="phone-section-topline phone-modules-heading"><h2>Priority modules</h2><button type="button" class="phone-text-action" data-phone-action="modules">All modules ${icon('fa-arrow-right')}</button></div>
+            <div class="phone-section-topline phone-modules-heading"><h2>Priority security areas</h2><button type="button" class="phone-text-action" data-phone-action="modules">All security areas ${icon('fa-arrow-right')}</button></div>
             ${domainRows(domains.slice(0, 3))}`;
     }
     function renderModules() {
-        return `${title('Security modules', 'fa-layer-group', false)}<p class="phone-note">Review each protection layer. Available means data is present, not that every control is healthy.</p>${domainRows(domains)}`;
+        return `${title('Security Center', 'fa-layer-group', false)}<p class="phone-note">Review each protection area. Available means data is present, not that every control is healthy.</p>${domainRows(securityDomains)}`;
     }
-    function renderEvidence() {
-        const sources = domains.filter(domain => domain.actions.some(([, , target]) => /evidence|metrics|Logs|analytics|panel/.test(target)));
-        return `${title('Evidence desk', 'fa-file-alt', false)}<p class="phone-note">Go straight to the source records behind your security posture.</p><div class="phone-domain-list">${sources.map(domain => {
-            const action = domain.actions.findIndex(([, , target]) => /evidence|metrics|Logs|analytics|panel/.test(target));
-            return `<button type="button" class="phone-domain-row" data-phone-evidence-domain="${domain.key}" data-phone-evidence-action="${action}">${icon(domain.icon)}<span class="phone-domain-label"><strong>${domain.title}</strong><small>${esc(domain.actions[action][0])}</small></span>${icon('fa-chevron-right')}</button>`;
-        }).join('')}</div>`;
+    function renderAssurance() {
+        return `${title('Assurance', 'fa-certificate', false)}<p class="phone-note">Review governance oversight and compliance validation.</p><div class="phone-domain-list" aria-label="Assurance areas">${domains.filter(domain => domain.panel).map(domain => `<button type="button" class="phone-domain-row" data-phone-assurance="${domain.key}">${icon(domain.icon)}<span class="phone-domain-label"><strong>${domain.title}</strong><small>${esc(domain.description)}</small></span>${icon('fa-chevron-right')}</button>`).join('')}</div>`;
     }
     function updateDock() {
         const dock = document.getElementById('phone-workspace-dock');
         if (!dock) return;
-        const selected = document.body.hasAttribute('data-phone-panel') ? null : view === 'domain' ? 'modules' : view;
+        const selected = document.body.hasAttribute('data-phone-panel') ? (fullReturn === 'assurance' ? 'assurance' : null) : view === 'domain' ? 'modules' : view;
         dock.querySelectorAll('button').forEach(button => {
             if (button.dataset.phoneAction === selected) button.setAttribute('aria-current', 'page');
             else button.removeAttribute('aria-current');
@@ -218,10 +215,10 @@
     function render(focus = false) {
         if (!root || !phone.matches) return;
         const focused = root.contains(document.activeElement) ? document.activeElement : null;
-        const focusKey = focused && ['data-phone-severity', 'data-phone-domain', 'data-phone-evidence-domain', 'data-phone-filter', 'data-phone-action', 'data-phone-finding', 'data-phone-quick'].find(key => focused.hasAttribute(key));
+        const focusKey = focused && ['data-phone-severity', 'data-phone-domain', 'data-phone-assurance', 'data-phone-filter', 'data-phone-action', 'data-phone-finding', 'data-phone-quick'].find(key => focused.hasAttribute(key));
         const focusValue = focusKey ? focused.getAttribute(focusKey) : null;
         const railScroll = root.querySelector('.phone-stat-rail')?.scrollLeft || 0;
-        root.innerHTML = view === 'domain' ? renderDomain() : view === 'panel' ? renderPanel() : view === 'alerts' ? renderAlerts() : view === 'finding' ? renderFinding() : view === 'modules' ? renderModules() : view === 'evidence' ? renderEvidence() : renderHome();
+        root.innerHTML = view === 'domain' ? renderDomain() : view === 'panel' ? renderPanel() : view === 'alerts' ? renderAlerts() : view === 'finding' ? renderFinding() : view === 'modules' ? renderModules() : view === 'assurance' ? renderAssurance() : renderHome();
         const rail = root.querySelector('.phone-stat-rail');
         if (rail) rail.scrollLeft = railScroll;
         document.getElementById('phone-alert-bell')?.setAttribute('aria-label', `Security alerts${alertState.loading ? ', loading' : alertState.error ? ', unavailable' : ', ' + counts().all + ' findings'}`);
@@ -236,7 +233,7 @@
         requestAnimationFrame(() => { scheduled = false; render(); });
     }
     function navigate(next, domain) {
-        const returnView = ['home', 'modules', 'evidence', 'domain'].includes(view) ? view : 'home';
+        const returnView = ['home', 'modules', 'assurance', 'domain'].includes(view) ? view : 'home';
         closeMobileMenu();
         const dashboard = document.getElementById('dashboard-view');
         clearPhoneDashboardDisclosures(dashboard);
@@ -464,8 +461,8 @@
         container.prepend(root);
         const dock = document.createElement('nav');
         dock.id = 'phone-workspace-dock';
-        dock.setAttribute('aria-label', 'Security workspace');
-        dock.innerHTML = [['home', 'Overview', 'fa-home'], ['modules', 'Modules', 'fa-layer-group'], ['evidence', 'Evidence', 'fa-file-alt']].map(([action, label, glyph]) => `<button type="button" data-phone-action="${action}">${icon(glyph)}<span>${label}</span></button>`).join('');
+        dock.setAttribute('aria-label', 'Primary navigation');
+        dock.innerHTML = [['home', 'Overview', 'fa-home'], ['modules', 'Security Center', 'fa-layer-group'], ['assurance', 'Assurance', 'fa-certificate']].map(([action, label, glyph]) => `<button type="button" data-phone-action="${action}">${icon(glyph)}<span>${label}</span></button>`).join('');
         document.getElementById('dashboard-section').append(dock);
         document.body.classList.add('phone-workspace-ready');
         const header = document.querySelector('#dashboard-section .site-header');
@@ -523,10 +520,9 @@
             if (!button) return;
             if (button.dataset.phoneDomain) navigate('domain', domains.find(item => item.key === button.dataset.phoneDomain));
             if (button.dataset.phoneSeverity) { filter = button.dataset.phoneSeverity; navigate('alerts'); }
-            if (button.dataset.phoneEvidenceDomain) {
-                activeDomain = domains.find(domain => domain.key === button.dataset.phoneEvidenceDomain);
-                openFull(activeDomain.actions[Number(button.dataset.phoneEvidenceAction)][2]);
-                fullReturn = 'evidence';
+            if (button.dataset.phoneAssurance) {
+                const domain = domains.find(item => item.key === button.dataset.phoneAssurance);
+                if (domain?.panel) navigate('panel', { panelId: domain.panel, title: domain.title, icon: domain.icon });
             }
             if (button.dataset.phoneFilter) { filter = button.dataset.phoneFilter; render(); root.querySelector(`[data-phone-filter="${filter}"]`)?.focus(); }
             if (button.dataset.phoneFinding) { selectedFinding = button.dataset.phoneFinding; view = 'finding'; render(true); }
@@ -542,7 +538,7 @@
             switch (button.dataset.phoneAction) {
                 case 'home': navigate('home'); break;
                 case 'modules': navigate('modules'); break;
-                case 'evidence': navigate('evidence'); break;
+                case 'assurance': navigate('assurance'); break;
                 case 'security-dashboard':
                     activeDomain = { title: 'Security health', open: 'openSunbirdSecurityDashboard' };
                     openFull();

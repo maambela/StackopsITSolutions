@@ -87,8 +87,8 @@ test('phone full dashboards progressively disclose secondary cards and long tabl
     assert.match(styles, /body\.phone-full-dashboard #dashboard-view \{[^}]*padding: 8px 10px calc\(112px \+ env\(safe-area-inset-bottom\)\)/s);
     assert.match(styles, /prefers-reduced-motion: reduce/);
     assert.match(styles, /prefers-reduced-transparency: reduce/);
-    assert.match(portal, /css\/portal-phone\.css\?v=20261209-full-dashboard-compact-v13/);
-    assert.match(portal, /js\/portal-phone\.js\?v=20261209-full-dashboard-compact-v13/);
+    assert.match(portal, /css\/portal-phone\.css\?v=20261209-full-dashboard-compact-v14/);
+    assert.match(portal, /js\/portal-phone\.js\?v=20261209-full-dashboard-compact-v14/);
 });
 
 test('phone full dashboards use compact insight cards, evidence actions, and inline filters', () => {
@@ -196,4 +196,15 @@ test('mobile Compliance and Governance open their full-width tables directly', (
     assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card > \.secondary-card-header,\s*body\.phone-workspace-ready\[data-phone-panel="governance-card"\] #projects-view #governance-card > \.governance-card-header\s*\{[^}]*display:\s*none !important;/s);
     assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card \.sunbird-governance-table,\s*body\.phone-workspace-ready\[data-phone-panel="governance-card"\] #projects-view #governance-card \.sunbird-governance-table\s*\{[^}]*width:\s*100% !important;[^}]*min-width:\s*100% !important;[^}]*table-layout:\s*fixed !important;/s);
     assert.match(styles, /body\.phone-workspace-ready\[data-phone-panel="support-card"\] #projects-view #support-card \.sunbird-governance-table td,\s*body\.phone-workspace-ready\[data-phone-panel="governance-card"\] #projects-view #governance-card \.sunbird-governance-table td\s*\{[^}]*border-bottom:\s*1px solid rgba\(255, 255, 255, 0\.16\) !important;/s);
+});
+
+test('mobile navigation separates Security Center from Assurance destinations', () => {
+    assert.match(script, /const securityDomains = domains\.filter\(domain => !domain\.panel\);/);
+    assert.match(script, /title\('Security Center', 'fa-layer-group', false\).*?domainRows\(securityDomains\)/s);
+    assert.match(script, /function renderAssurance\(\)[\s\S]*?domains\.filter\(domain => domain\.panel\)[\s\S]*?data-phone-assurance="\$\{domain\.key\}"[\s\S]*?\$\{domain\.title\}/);
+    assert.match(script, /\['home', 'Overview', 'fa-home'\], \['modules', 'Security Center', 'fa-layer-group'\], \['assurance', 'Assurance', 'fa-certificate'\]/);
+    assert.match(script, /if \(button\.dataset\.phoneAssurance\)[\s\S]*?navigate\('panel', \{ panelId: domain\.panel, title: domain\.title, icon: domain\.icon \}\)/);
+    assert.match(script, /const returnView = \['home', 'modules', 'assurance', 'domain'\]/);
+    assert.match(script, /case 'assurance': navigate\('assurance'\); break;/);
+    assert.doesNotMatch(script, /function renderEvidence\(/);
 });
